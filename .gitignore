@@ -1,4 +1,7 @@
 /target
+/vendor/
+/packaging/dist/
+.flatpak-builder/
 __pycache__/
 /fuzz/target
 /fuzz/corpus

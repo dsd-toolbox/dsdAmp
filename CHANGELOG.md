@@ -17,6 +17,10 @@ every change to output is listed here with its measured effect.
 
 ### Added
 
+- Linux package recipes (#40): a Fedora source RPM that vendors its crates and builds
+  offline, a Flatpak of the terminal program, and a .deb recipe. CI builds each
+  package. Publishing is left for a later issue. No audio output changes.
+
 - Resampler lifecycle (#89): gapless playback across consecutive same-rate tracks sharing one
   resampler on the decoder thread (start delay trimmed once per stream, flushed only at stop,
   seek, rate change or end of queue); seeking (`Command::Seek`, `Source::seek` for WAV, FLAC,

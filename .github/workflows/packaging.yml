@@ -1,0 +1,109 @@
+# Build the Fedora RPM, the Flatpak and the .deb from this commit. Build only:
+# no COPR, Flathub or apt publishing, and no secrets.
+name: packaging
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}  # a new push supersedes the old PR run; main runs finish
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_STABLE: 1.100.0
+
+jobs:
+  # Documentation-only pull requests skip the builds (.github/scripts/changes.sh).
+  changes:
+    name: changes
+    runs-on: ubuntu-24.04
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Code or documentation only
+        id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: .github/scripts/changes.sh
+
+  rpm:
+    name: rpm (Fedora)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    container:
+      # Fedora 44, pinned by digest, the same image as the Linux test job.
+      # The source RPM is built here the way a later COPR build would build it.
+      image: registry.fedoraproject.org/fedora@sha256:a72f477f7aab1348dfba1ecfee1662f55e7ffe1de50ca48f25d5ea2dd69c06ac
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Packages
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc gcc-c++ make cmake pkgconf-pkg-config alsa-lib-devel cargo rust rpm-build xz gzip libappstream-glib findutils && dnf clean all
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Source RPM and binary RPM
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          packaging/make-srpm.sh HEAD "$RUNNER_TEMP/srpm"
+          srpm=$(echo "$RUNNER_TEMP"/srpm/dsdamp-*.src.rpm)
+          top="$RUNNER_TEMP/rpm"
+          mkdir -p "$top"
+          rpmbuild --define "_topdir $top" --rebuild "$srpm"
+          rpm=$(find "$top/RPMS" -type f -name 'dsdamp-*.rpm')
+          test -n "$rpm"
+          rpm -qpl "$rpm" | grep -q '/usr/bin/dsdamp-cli'
+          ls -l "$rpm"
+
+  flatpak:
+    name: flatpak
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Flatpak tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder ca-certificates
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+      - name: Build the Flatpak
+        run: packaging/flatpak/build.sh
+
+  deb:
+    name: deb
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libasound2-dev dpkg-dev appstream-util
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_STABLE" --profile minimal
+          rustup default "$RUST_STABLE"
+          rustc -vV
+      - name: Build the .deb
+        run: packaging/deb/build.sh

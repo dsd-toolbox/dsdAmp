@@ -19,6 +19,7 @@ as converted; nothing here is bit-perfect yet.
 | System | How | Guide |
 |---|---|---|
 | Linux, macOS, Windows | Built and tested in CI from source; no release yet (0.1 is planned after milestone M3) | [design](docs/design.md) |
+| Linux packages | Fedora RPM, Flatpak and .deb recipes, built in CI, not published | [packaging](docs/packaging.md) |
 
 Native DSD output will be claimed only for DAC and OS pairs tested on real hardware.
 

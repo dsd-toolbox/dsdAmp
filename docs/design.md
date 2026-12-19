@@ -56,6 +56,7 @@ apply from the first line of code.
 | 2026-12-19 | Edition 2024, MSRV 1.85; CI pins stable 1.100.0 (`RUST_STABLE`) | A new project takes the current edition, as sacdfs did (1.85). The libraries are checked at the MSRV on their own as well as with the whole workspace, so they can keep a lower MSRV if the GUI and TUI stacks later need a newer Rust. |
 | 2026-12-19 | `multiple-versions = "deny"` from the start | The toolbox rule. winit and the GUI stack will need a few `skip` entries, each with its reason beside it. |
 | 2026-12-19 | Nothing is published to crates.io before release 0.1 (after M3) | `publish = false` in the workspace until the release workflow with trusted publishing exists. |
+| 2026-12-19 | Linux packages install `dsdamp-cli` only, under the package name `dsdamp`. The Fedora source RPM vendors crates and builds offline with the distro Rust. The Flatpak is `org.dsdtoolbox.DsdAmp` on org.freedesktop.Platform 26.08. The .deb is a binary package that needs Rust 1.85 or newer. CI builds all three and does not publish them | The graphical program is still a placeholder, and the command name `dsdamp` stays free for it. Freedesktop SDK 26.08 supplies Rust 1.100 and ALSA. COPR, Flathub and an apt repository need accounts and, for Flathub, an offline Cargo source list, so they are a later issue. |
 
 ## Resampling limits (L1)
 

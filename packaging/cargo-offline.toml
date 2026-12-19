@@ -1,0 +1,10 @@
+# Written to .cargo/config.toml by the RPM and .deb builds after `cargo vendor`.
+# The Flatpak manifest fetches crates inside its SDK instead; it does not use this file.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"
+
+[net]
+offline = true
