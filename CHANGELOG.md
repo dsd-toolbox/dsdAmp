@@ -15,6 +15,9 @@ every change to output is listed here with its measured effect.
   or allocation on the callback) and keeps samples pushed after that mark. The seek still waits
   at most 250 ms for a prompt callback, then continues. When the callback runs within that
   wait, the played audio is unchanged.
+- Cast (#95): when the receiver app quits (idle timeout, another sender), its transport id and
+  media session are dropped, so the next track launches the app again instead of loading to
+  the dead session and timing out.
 
 ### Changed
 
