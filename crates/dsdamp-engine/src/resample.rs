@@ -143,4 +143,15 @@ mod tests {
         assert_eq!(out.len() / 2, (10_000.0f64 * 48_000.0 / 44_100.0).round() as usize);
         assert!(out.chunks_exact(2).all(|f| (f[0] + f[1]).abs() < 1e-4));
     }
+
+    #[test]
+    fn a_clip_shorter_than_the_filter_delay_keeps_its_length() {
+        for frames in [0usize, 1, 100, 1500] {
+            let mut r = Resampler32::new(44_100, 192_000, 1).unwrap();
+            let mut out = Vec::new();
+            r.push(&sine(44_100, frames, 440.0), &mut out).unwrap();
+            r.finish(&mut out).unwrap();
+            assert_eq!(out.len(), (frames as f64 * 192_000.0 / 44_100.0).round() as usize, "{frames} frames");
+        }
+    }
 }
