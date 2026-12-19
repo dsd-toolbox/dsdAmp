@@ -63,7 +63,7 @@ pub fn parse_description(xml: &str, authority: &str) -> Option<SonosDevice> {
 /// Finds the Sonos speakers that answer within `wait`, sorted by room name. Bridges and
 /// Boosts (which play nothing) are left out. Only a description URL that names the address
 /// the reply came from, on the local network, is fetched; the fetches run in parallel and the
-/// whole discovery ends at [`FETCH_DEADLINE`] after the search.
+/// whole discovery ends 10 s after the search.
 pub fn discover(wait: Duration) -> Result<Vec<SonosDevice>> {
     let urls: Vec<http::HttpUrl> =
         upnp::search(SEARCH_TARGET, wait)?.iter().filter_map(upnp::SsdpReply::trusted_location).collect();
