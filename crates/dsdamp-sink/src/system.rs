@@ -49,9 +49,7 @@ fn choose(device: &cpal::Device, spec: StreamSpec) -> Result<SupportedStreamConf
     if let Some(c) = exact.into_iter().next() {
         return Ok(c);
     }
-    device
-        .default_output_config()
-        .map_err(|e| Error::Device(e.to_string()))
+    device.default_output_config().map_err(|e| Error::Device(e.to_string()))
 }
 
 fn build<T>(
@@ -132,13 +130,9 @@ impl PcmSink for SystemSink {
                 })
                 .map_err(|e| Error::Device(format!("output thread: {e}")))?
         };
-        let running = Running {
-            stop,
-            thread: Some(thread),
-        };
-        let (info, producer) = rx
-            .recv()
-            .map_err(|_| Error::Device("the output thread stopped".to_owned()))??;
+        let running = Running { stop, thread: Some(thread) };
+        let (info, producer) =
+            rx.recv().map_err(|_| Error::Device("the output thread stopped".to_owned()))??;
         Ok(PcmStream::new(info, producer, shared, Box::new(running)))
     }
 }
@@ -148,19 +142,12 @@ fn start(
     shared: Arc<Shared>,
 ) -> Result<(cpal::Stream, StreamInfo, crate::rtrb::Producer<f32>)> {
     let host = cpal::default_host();
-    let device = host
-        .default_output_device()
-        .ok_or_else(|| Error::Device("no default output device".to_owned()))?;
-    let name = device
-        .description()
-        .map_or_else(|_| "default output".to_owned(), |d| d.to_string());
+    let device =
+        host.default_output_device().ok_or_else(|| Error::Device("no default output device".to_owned()))?;
+    let name = device.description().map_or_else(|_| "default output".to_owned(), |d| d.to_string());
     let supported = choose(&device, spec)?;
     let config = supported.config();
-    let info = StreamInfo {
-        channels: config.channels,
-        rate: config.sample_rate,
-        device: name,
-    };
+    let info = StreamInfo { channels: config.channels, rate: config.sample_rate, device: name };
     let (producer, consumer) = ring_for(&info);
     let stream = match supported.sample_format() {
         SampleFormat::F32 => build::<f32>(&device, config, consumer, shared),

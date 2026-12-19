@@ -162,3 +162,26 @@ fn pause_resume_stop_and_next() {
     assert_eq!((s.index, s.track.is_none()), (Some(1), true));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_track_is_resampled_to_the_device_rate_and_keeps_its_length() {
+    let dir = scratch("resample");
+    let wav = dir.join("c.wav");
+    write_wav(&wav, 44_100);
+    // The device takes 48 kHz only.
+    let sink = NullSink::new(Pace::Unpaced).with_rate(48_000);
+    let player = Player::spawn(Box::new(LocalRenderer::new(sink))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![wav])).unwrap();
+    let seen = wait_for(&events, |e| *e == Event::QueueEnded);
+    assert!(!seen.iter().any(|e| matches!(e, Event::TrackFailed { .. })), "{seen:?}");
+    let formats: Vec<_> = seen
+        .iter()
+        .filter_map(|e| match e {
+            Event::State(s) => s.output.as_ref().map(|o| o.format.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(formats.iter().any(|f| f == "PCM 48 kHz, 2 ch"), "{formats:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -10,6 +10,13 @@ every change to output is listed here with its measured effect.
 
 ### Added
 
+- System output (#75): `dsdamp-sink`'s `system` module (feature `cpal`) plays through the
+  operating system's default output with cpal 0.18.2, including Bluetooth devices the system
+  routes; `dsdamp-control`'s `outputs::system()` (feature `system`); `dsdamp-cli play` uses it by
+  default (`--output system`). The engine maps channels to the device (mono to both, missing
+  channels silent) and resamples to the device's rate with rubato 4.0.0 (FFT resampler, the
+  track keeps its exact length). The output is converted audio through the system mixer, never
+  bit-perfect. CI builds in Fedora 44 containers, because UBI 10 has no `alsa-lib-devel`.
 - The first slice of the shared core for the listenable prototype (#74): `dsdamp-engine` reads
   DSF and DFF (DSD64, converted to 24-bit PCM at 88.2 kHz with dsd2pcm 0.2.1's precise filter,
   frame runs with their neighbours so the samples equal a whole-file conversion), WAV and FLAC

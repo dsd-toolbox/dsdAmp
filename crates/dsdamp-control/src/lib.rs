@@ -72,4 +72,11 @@ pub mod outputs {
     pub fn null() -> Box<dyn Renderer> {
         Box::new(LocalRenderer::new(NullSink::new(Pace::RealTime)))
     }
+
+    /// Plays on the system's default output (Bluetooth earbuds and speakers included),
+    /// through the operating system's mixer. Converted to PCM and never bit-perfect.
+    #[cfg(feature = "system")]
+    pub fn system() -> Box<dyn Renderer> {
+        Box::new(LocalRenderer::new(dsdamp_sink::system::SystemSink::new()))
+    }
 }
