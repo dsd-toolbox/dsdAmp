@@ -8,6 +8,14 @@ every change to output is listed here with its measured effect.
 
 ## Unreleased
 
+### Fixed
+
+- Seeking while the output callback is slow or stalled no longer discards the audio decoded
+  after the seek. The callback drops only samples committed before the seek (atomics, no lock
+  or allocation on the callback) and keeps samples pushed after that mark. The seek still waits
+  at most 250 ms for a prompt callback, then continues. When the callback runs within that
+  wait, the played audio is unchanged.
+
 ### Changed
 
 - Network outputs (Sonos, Cast): hardened input handling. Device text is bounded and has control
