@@ -23,9 +23,13 @@ pub const MAX_HEAD: usize = 8 * 1024;
 pub const MAX_BODY: usize = 1 << 20;
 /// Connections served at once.
 const MAX_CONNECTIONS: usize = 32;
+/// Connections served at once for one peer address.
+const MAX_PER_PEER: usize = 4;
+/// How long a client may take to send one whole request head, however it paces its bytes.
+const HEAD_DEADLINE: Duration = Duration::from_secs(10);
 /// Requests served on one connection.
 const MAX_REQUESTS: usize = 1000;
-/// How long a connection may sit idle or a device may take to read.
+/// How long a connection may sit idle before a request starts, or a device may take to read.
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The request methods the server knows.
@@ -158,6 +162,62 @@ pub fn parse_request(buf: &[u8]) -> Result<Option<(Request, usize)>> {
     Ok(Some((Request { method, path: path.to_owned(), range, close }, end)))
 }
 
+/// The limits on the clients of a [`MediaServer`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The most time a client may take to send one request head, from its first byte.
+    pub head_deadline: Duration,
+    /// Connections served at once for one peer address; more are closed at once.
+    pub per_peer: usize,
+    /// Connections served at once in all.
+    pub total: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits { head_deadline: HEAD_DEADLINE, per_peer: MAX_PER_PEER, total: MAX_CONNECTIONS }
+    }
+}
+
+/// Counts the connections being served, in all and per peer address.
+#[derive(Debug)]
+struct Slots {
+    limits: Limits,
+    peers: Mutex<HashMap<IpAddr, usize>>,
+}
+
+/// A connection's place; it is given back on drop.
+#[derive(Debug)]
+struct Slot {
+    slots: Arc<Slots>,
+    ip: IpAddr,
+}
+
+impl Slots {
+    fn take(self: &Arc<Slots>, ip: IpAddr) -> Option<Slot> {
+        let mut peers = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
+        let total: usize = peers.values().sum();
+        let mine = peers.get(&ip).copied().unwrap_or(0);
+        if total >= self.limits.total || mine >= self.limits.per_peer {
+            return None;
+        }
+        peers.insert(ip, mine + 1);
+        Some(Slot { slots: Arc::clone(self), ip })
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut peers = self.slots.peers.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(n) = peers.get_mut(&self.ip) {
+            *n -= 1;
+            if *n == 0 {
+                peers.remove(&self.ip);
+            }
+        }
+    }
+}
+
 /// A file the server offers.
 #[derive(Debug)]
 struct Media {
@@ -180,6 +240,11 @@ pub struct MediaServer {
 impl MediaServer {
     /// Listens on `ip` (a free port) in a thread of its own.
     pub fn bind(ip: IpAddr) -> Result<MediaServer> {
+        MediaServer::bind_with(ip, Limits::default())
+    }
+
+    /// Like [`MediaServer::bind`], with the given limits on its clients.
+    pub fn bind_with(ip: IpAddr, limits: Limits) -> Result<MediaServer> {
         let listener = TcpListener::bind(SocketAddr::new(ip, 0))?;
         let addr = listener.local_addr()?;
         let files: Catalogue = Arc::default();
@@ -188,7 +253,7 @@ impl MediaServer {
             let (files, stop) = (Arc::clone(&files), Arc::clone(&stop));
             std::thread::Builder::new()
                 .name("dsdamp-media-server".to_owned())
-                .spawn(move || accept_loop(&listener, &files, &stop))?
+                .spawn(move || accept_loop(&listener, &files, &stop, limits))?
         };
         Ok(MediaServer { addr, files, stop, thread: Some(thread), counter: AtomicUsize::new(0) })
     }
@@ -238,36 +303,44 @@ fn random_u64() -> u64 {
     h.finish()
 }
 
-fn accept_loop(listener: &TcpListener, files: &Catalogue, stop: &AtomicBool) {
-    let active = Arc::new(AtomicUsize::new(0));
+fn accept_loop(listener: &TcpListener, files: &Catalogue, stop: &AtomicBool, limits: Limits) {
+    let slots = Arc::new(Slots { limits, peers: Mutex::default() });
     for conn in listener.incoming() {
         if stop.load(Ordering::Relaxed) {
             return;
         }
         let Ok(conn) = conn else { continue };
-        if active.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
+        let Some(slot) = conn.peer_addr().ok().and_then(|p| slots.take(p.ip())) else {
+            // Too many from this peer (or in all): closed at once, the others are unaffected.
             continue;
-        }
-        active.fetch_add(1, Ordering::Relaxed);
-        let (files, count) = (Arc::clone(files), Arc::clone(&active));
-        let spawned = std::thread::Builder::new().name("dsdamp-media-conn".to_owned()).spawn(move || {
+        };
+        let files = Arc::clone(files);
+        // If the thread cannot start, the closure and with it the slot are dropped.
+        let _ = std::thread::Builder::new().name("dsdamp-media-conn".to_owned()).spawn(move || {
             // A device that goes away mid-transfer is normal; nothing to report.
-            let _ = serve(conn, &files);
-            count.fetch_sub(1, Ordering::Relaxed);
+            let _ = serve(conn, &files, limits.head_deadline);
+            drop(slot);
         });
-        if spawned.is_err() {
-            active.fetch_sub(1, Ordering::Relaxed);
-        }
     }
 }
 
-fn serve(conn: TcpStream, files: &Catalogue) -> std::io::Result<()> {
-    conn.set_read_timeout(Some(IO_TIMEOUT))?;
+/// How long the next read may wait: the idle timeout before a head starts, the time left of
+/// the head's deadline once it has. `None` when the deadline has passed.
+fn read_wait(head_started: Option<Instant>, deadline: Duration) -> Option<Duration> {
+    match head_started {
+        None => Some(IO_TIMEOUT),
+        Some(t) => deadline.checked_sub(t.elapsed()).filter(|d| !d.is_zero()).map(|d| d.min(IO_TIMEOUT)),
+    }
+}
+
+fn serve(conn: TcpStream, files: &Catalogue, head_deadline: Duration) -> std::io::Result<()> {
     conn.set_write_timeout(Some(IO_TIMEOUT))?;
     let mut reader = BufReader::new(conn.try_clone()?);
     let mut out = conn;
     let mut buf = Vec::new();
     for _ in 0..MAX_REQUESTS {
+        // One deadline for the whole head, counted from its first byte.
+        let mut head_started = (!buf.is_empty()).then(Instant::now);
         let req = loop {
             match parse_request(&buf) {
                 Ok(Some((req, used))) => {
@@ -275,10 +348,13 @@ fn serve(conn: TcpStream, files: &Catalogue) -> std::io::Result<()> {
                     break req;
                 }
                 Ok(None) => {
+                    let Some(wait) = read_wait(head_started, head_deadline) else { return Ok(()) };
+                    out.set_read_timeout(Some(wait))?;
                     let chunk = reader.fill_buf()?;
                     if chunk.is_empty() {
                         return Ok(());
                     }
+                    head_started.get_or_insert_with(Instant::now);
                     let n = chunk.len().min(MAX_HEAD);
                     buf.extend_from_slice(&chunk[..n]);
                     reader.consume(n);
@@ -679,6 +755,95 @@ mod tests {
         let r = request(&addr.to_string(), "GET", "/", &[], b"", Duration::from_millis(500));
         assert!(r.is_err());
         assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
+    }
+
+    fn test_server(limits: Limits) -> (MediaServer, String) {
+        let dir = std::env::temp_dir().join(format!("dsdamp-netout-limits-{}", random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.bin");
+        std::fs::write(&path, b"0123456789").unwrap();
+        let server = MediaServer::bind_with(IpAddr::from([127, 0, 0, 1]), limits).unwrap();
+        let url = server.publish(path, "audio/flac", "flac");
+        (server, url)
+    }
+
+    /// True if the server has closed `c` (end of stream or a reset) within `within`.
+    fn closed_within(c: &mut TcpStream, within: Duration) -> bool {
+        c.set_read_timeout(Some(within)).unwrap();
+        let mut b = [0u8; 16];
+        match c.read(&mut b) {
+            Ok(n) => n == 0,
+            Err(e) => !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut),
+        }
+    }
+
+    #[test]
+    fn a_slow_head_is_dropped_at_the_deadline() {
+        let limits = Limits { head_deadline: Duration::from_millis(400), ..Limits::default() };
+        let (server, _) = test_server(limits);
+        let mut c = TcpStream::connect(server.addr()).unwrap();
+        let t = Instant::now();
+        // One byte every 100 ms keeps every single read well inside the 30 s idle timeout.
+        while t.elapsed() < Duration::from_secs(5) {
+            if c.write_all(b"G").is_err() || closed_within(&mut c, Duration::from_millis(100)) {
+                break;
+            }
+        }
+        let took = t.elapsed();
+        assert!(
+            took >= Duration::from_millis(300) && took < Duration::from_secs(2),
+            "dropped after {took:?}"
+        );
+    }
+
+    #[test]
+    fn a_fifth_connection_from_one_peer_is_refused() {
+        let (server, url) = test_server(Limits::default());
+        let u = parse_url(&url).unwrap();
+        let mut held: Vec<TcpStream> = (0..MAX_PER_PEER)
+            .map(|_| {
+                let mut c = TcpStream::connect(server.addr()).unwrap();
+                c.write_all(b"G").unwrap();
+                c
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(200));
+        let mut fifth = TcpStream::connect(server.addr()).unwrap();
+        assert!(closed_within(&mut fifth, Duration::from_secs(2)), "the fifth connection was kept");
+        // Those held are still open, and a slot freed is served again.
+        assert!(!closed_within(&mut held[0], Duration::from_millis(100)));
+        held.pop();
+        let t = Instant::now();
+        let served = loop {
+            match request(&u.authority, "GET", &u.path, &[], b"", Duration::from_secs(2)) {
+                Ok(r) => break r,
+                Err(_) if t.elapsed() < Duration::from_secs(5) => {
+                    std::thread::sleep(Duration::from_millis(50))
+                }
+                Err(e) => panic!("not served after a slot was freed: {e}"),
+            }
+        };
+        assert_eq!(served.status, 200);
+    }
+
+    #[test]
+    fn the_cap_is_per_peer() {
+        let slots = Arc::new(Slots {
+            limits: Limits { per_peer: 2, total: 5, ..Limits::default() },
+            peers: Mutex::default(),
+        });
+        let (a, b) = (IpAddr::from([10, 0, 0, 1]), IpAddr::from([10, 0, 0, 2]));
+        let held: Vec<_> = (0..2).map(|_| slots.take(a).unwrap()).collect();
+        assert!(slots.take(a).is_none());
+        // Another peer is still served, until the total is reached.
+        let others: Vec<_> = (0..2).map(|_| slots.take(b).unwrap()).collect();
+        assert!(slots.take(b).is_none());
+        let fifth = slots.take(IpAddr::from([10, 0, 0, 3]));
+        assert!(fifth.is_some());
+        assert!(slots.take(IpAddr::from([10, 0, 0, 4])).is_none(), "the total cap");
+        drop(held);
+        assert!(slots.take(a).is_some());
+        drop(others);
     }
 
     #[test]
