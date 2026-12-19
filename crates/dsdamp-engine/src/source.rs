@@ -399,20 +399,32 @@ impl Source for PcmSource {
     }
 
     fn read(&mut self, out: &mut Vec<f32>) -> Result<usize> {
-        let ch = self.chan.len().max(1);
-        if self.stash_off < self.stash.len() {
-            let slice = &self.stash[self.stash_off..];
-            let frames = slice.len() / ch;
-            out.extend_from_slice(slice);
+        let left = self.info.frames.saturating_sub(self.pos);
+        if left == 0 {
             self.stash.clear();
             self.stash_off = 0;
+            return Ok(0);
+        }
+        let max = usize::try_from(left).unwrap_or(usize::MAX);
+        let ch = self.chan.len().max(1);
+        if self.stash_off < self.stash.len() {
+            let avail = (self.stash.len() - self.stash_off) / ch;
+            let frames = avail.min(max);
+            let end = self.stash_off + frames * ch;
+            out.extend_from_slice(&self.stash[self.stash_off..end]);
+            self.stash_off = end;
+            if self.stash_off >= self.stash.len() || frames == max {
+                self.stash.clear();
+                self.stash_off = 0;
+            }
             self.pos += frames as u64;
             return Ok(frames);
         }
         for c in &mut self.chan {
             c.clear();
         }
-        let n = self.reader.read_frames(PCM_CHUNK, &mut self.chan)?;
+        let want = max.min(PCM_CHUNK);
+        let n = self.reader.read_frames(want, &mut self.chan)?.min(want);
         out.reserve(n * ch);
         for i in 0..n {
             out.extend(self.chan.iter().map(|c| c.get(i).copied().unwrap_or(0.0) as f32));
@@ -461,9 +473,11 @@ impl Source for PcmSource {
             } else {
                 let drop = skip as usize;
                 self.pos += skip;
+                let left = usize::try_from(self.info.frames.saturating_sub(self.pos)).unwrap_or(usize::MAX);
+                let end = n.min(drop.saturating_add(left));
                 self.stash.clear();
-                self.stash.reserve((n - drop) * ch);
-                for i in drop..n {
+                self.stash.reserve((end - drop) * ch);
+                for i in drop..end {
                     self.stash.extend(self.chan.iter().map(|c| c.get(i).copied().unwrap_or(0.0) as f32));
                 }
                 self.stash_off = 0;

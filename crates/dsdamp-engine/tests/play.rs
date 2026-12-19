@@ -78,6 +78,70 @@ fn write_wav_sine(path: &PathBuf, rate: u32, hz: f64, start_frame: usize, frames
     w.finish().unwrap();
 }
 
+fn flac_crc8(data: &[u8]) -> u8 {
+    let mut crc = 0u8;
+    for &b in data {
+        crc ^= b;
+        for _ in 0..8 {
+            crc = if crc & 0x80 != 0 { (crc << 1) ^ 0x07 } else { crc << 1 };
+        }
+    }
+    crc
+}
+
+fn flac_crc16(data: &[u8]) -> u16 {
+    let mut crc = 0u16;
+    for &b in data {
+        crc ^= u16::from(b) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 { (crc << 1) ^ 0x8005 } else { crc << 1 };
+        }
+    }
+    crc
+}
+
+/// Writes a valid 16-bit stereo 44.1 kHz FLAC file containing `blocks` fixed-size 256-frame
+/// verbatim blocks while stating `declared_frames` in STREAMINFO (0 means unknown length).
+/// Frame `i` carries `((i + 1) as i16)` on the left and `-((i + 1) as i16)` on the right.
+fn write_flac_blocks(path: &PathBuf, declared_frames: u64, blocks: usize) {
+    assert!(blocks < 128);
+    let block_size = 256u16;
+    let mut out = Vec::new();
+    out.extend_from_slice(b"fLaC");
+    // Last metadata block (0x80) of type STREAMINFO (0), length 34.
+    out.extend_from_slice(&[0x80, 0x00, 0x00, 34]);
+    out.extend_from_slice(&block_size.to_be_bytes());
+    out.extend_from_slice(&block_size.to_be_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+    let packed = (44_100u64 << 44) | (1u64 << 41) | (15u64 << 36) | (declared_frames & ((1u64 << 36) - 1));
+    out.extend_from_slice(&packed.to_be_bytes());
+    out.extend_from_slice(&[0u8; 16]);
+
+    for b in 0..blocks {
+        let mut frame = Vec::new();
+        // Sync + fixed blocksize, 256 samples @ 44.1 kHz, 2 independent channels 16-bit.
+        frame.extend_from_slice(&[0xFF, 0xF8, 0x89, 0x18, b as u8]);
+        frame.push(flac_crc8(&frame));
+        let base = b * usize::from(block_size);
+        // Left channel: verbatim subframe (0x02).
+        frame.push(0x02);
+        for k in 0..usize::from(block_size) {
+            let sample = (base + k + 1) as i16;
+            frame.extend_from_slice(&sample.to_be_bytes());
+        }
+        // Right channel: verbatim subframe (0x02).
+        frame.push(0x02);
+        for k in 0..usize::from(block_size) {
+            let sample = -((base + k + 1) as i16);
+            frame.extend_from_slice(&sample.to_be_bytes());
+        }
+        let crc = flac_crc16(&frame);
+        frame.extend_from_slice(&crc.to_be_bytes());
+        out.extend_from_slice(&frame);
+    }
+    std::fs::write(path, out).unwrap();
+}
+
 /// A test `PcmSink` that records every non-silence frame taken from the ring via `fill`.
 #[derive(Clone, Debug)]
 struct CaptureSink {
@@ -500,5 +564,86 @@ fn device_format_change_mid_track_rebuilds_at_new_rate_and_keeps_position() {
     assert!(!seen2.iter().any(|e| matches!(e, Event::TrackFailed { .. })), "{seen2:?}");
 
     player.send(Command::Stop).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn flac_stops_at_header_length_when_frames_exceed_streaminfo() {
+    let dir = scratch("flac-header-len");
+    let flac = dir.join("short.flac");
+    // STREAMINFO states 100 samples, while the single audio frame carries 256.
+    write_flac_blocks(&flac, 100, 1);
+
+    let mut src = source::open(&flac).unwrap();
+    let info = src.info().clone();
+    assert_eq!(info.container, Container::Flac);
+    assert_eq!((info.channels, info.rate, info.frames), (2, 44_100, 100));
+    let mut pcm = Vec::new();
+    while src.read(&mut pcm).unwrap() > 0 {}
+    assert_eq!(pcm.len(), 100 * 2, "read delivered {} frames, expected 100", pcm.len() / 2);
+    // Verify the first and last delivered samples match frames 0 and 99.
+    let scale = 1.0f32 / 32_768.0;
+    assert!((pcm[0] - scale).abs() < 1e-6);
+    assert!((pcm[1] + scale).abs() < 1e-6);
+    assert!((pcm[99 * 2] - 100.0 * scale).abs() < 1e-6);
+    assert!((pcm[99 * 2 + 1] + 100.0 * scale).abs() < 1e-6);
+
+    // Seeking within the declared length stops at the declared length too.
+    assert_eq!(src.seek(50).unwrap(), 50);
+    let mut tail = Vec::new();
+    while src.read(&mut tail).unwrap() > 0 {}
+    assert_eq!(tail.len(), 50 * 2, "read after seek(50) delivered {} frames", tail.len() / 2);
+    assert!((tail[0] - 51.0 * scale).abs() < 1e-6);
+
+    // Seeking past the declared length clamps to 100 and delivers nothing.
+    assert_eq!(src.seek(200).unwrap(), 100);
+    let mut empty = Vec::new();
+    assert_eq!(src.read(&mut empty).unwrap(), 0);
+
+    // Playing through the player stops at the declared 100 frames.
+    let (sink, captured, _) = CaptureSink::new(44_100, Pace::Unpaced);
+    let player = Player::spawn(Box::new(LocalRenderer::new(sink))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![flac])).unwrap();
+    let seen = wait_for(&events, |e| *e == Event::QueueEnded);
+    assert!(!seen.iter().any(|e| matches!(e, Event::TrackFailed { .. })), "{seen:?}");
+    assert_eq!(captured.lock().unwrap().len(), 100 * 2);
+
+    // Multi-block FLAC declaring 300 frames across two 256-frame blocks (512 encoded).
+    let multi = dir.join("multi.flac");
+    write_flac_blocks(&multi, 300, 2);
+    let mut src_m = source::open(&multi).unwrap();
+    assert_eq!(src_m.info().frames, 300);
+    let mut pcm_m = Vec::new();
+    while src_m.read(&mut pcm_m).unwrap() > 0 {}
+    assert_eq!(pcm_m.len(), 300 * 2, "read delivered {} frames, expected 300", pcm_m.len() / 2);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn flac_with_unknown_header_length_plays_every_frame() {
+    let dir = scratch("flac-unknown-len");
+    let flac = dir.join("unknown.flac");
+    // STREAMINFO states 0 (unknown total), while two 256-frame blocks carry 512 frames.
+    write_flac_blocks(&flac, 0, 2);
+
+    let mut src = source::open(&flac).unwrap();
+    let info = src.info().clone();
+    assert_eq!(info.container, Container::Flac);
+    // dsd2pcm counts all frames on open when STREAMINFO's total is 0.
+    assert_eq!((info.channels, info.rate, info.frames), (2, 44_100, 512));
+    let mut pcm = Vec::new();
+    while src.read(&mut pcm).unwrap() > 0 {}
+    assert_eq!(pcm.len(), 512 * 2);
+    let scale = 1.0f32 / 32_768.0;
+    assert!((pcm[511 * 2] - 512.0 * scale).abs() < 1e-6);
+
+    assert_eq!(src.seek(200).unwrap(), 200);
+    let mut tail = Vec::new();
+    while src.read(&mut tail).unwrap() > 0 {}
+    assert_eq!(tail.len(), 312 * 2);
+    assert!((tail[0] - 201.0 * scale).abs() < 1e-6);
+
     let _ = std::fs::remove_dir_all(dir);
 }
