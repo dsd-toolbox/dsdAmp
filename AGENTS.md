@@ -22,6 +22,9 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   `dsdamp-cli`, later `dsdamp-endpoint`) and the ASIO backend (`dsdamp-asio`) are
   GPL-3.0-or-later. No GPL or LGPL code, tables or coefficients in a library, and no library
   depends on a GPL crate (`deny.toml` enforces it; `deny-programs.toml` checks the GPL crates).
+  Which licence is allowed, which config it uses and which texts the crate directory must
+  carry is `.github/scripts/crate-policies.py`; the licence check, `deny.sh` and the MSRV
+  job read that script.
   Code ported from permissively licensed projects keeps its notice; record every source in
   `PROVENANCE.md` and `NOTICE`.
 - **Dependencies.** One `[workspace.dependencies]` table. Toolbox crates are pinned exactly

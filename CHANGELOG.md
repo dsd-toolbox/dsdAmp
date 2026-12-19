@@ -15,6 +15,9 @@ every change to output is listed here with its measured effect.
   says to move each version with its checksum.
 - NOTICE names the copied zizmor requirements file as well as `rust-setup.sh`,
   matching PROVENANCE.md.
+- The allowed crate licences live in `.github/scripts/crate-policies.py`. The licence
+  check, cargo-deny and the MSRV job read it, and it checks that each crate's licence
+  files match the root texts for its SPDX expression.
 - Each crate directory carries the licence text it will be published with:
   `LICENSE-MIT` and `LICENSE-APACHE` for the MIT OR Apache-2.0 crates, `COPYING` for
   the GPL-3.0-or-later crates. The copies match the texts at the repository root.
