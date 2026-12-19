@@ -1,7 +1,7 @@
 # CI: formatting, clippy, the docs and the unit tests (`make check`, the same script a
 # contributor runs), and the tests on Linux (x86_64, aarch64), macOS (arm64) and Windows
-# (x86_64). MSRV, cargo-deny, CodeQL and zizmor have their own workflows; fuzzing, sanitizers
-# and Miri arrive with the first parser and the first unsafe code (AGENTS.md).
+# (x86_64). MSRV, cargo-deny, CodeQL, zizmor, fuzzing (fuzz.yml) and Miri, ThreadSanitizer and
+# AddressSanitizer (sanitizers.yml) have their own workflows.
 name: ci
 
 on:
