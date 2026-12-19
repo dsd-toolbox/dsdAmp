@@ -27,7 +27,11 @@ mkdir -p "$work/SOURCES" "$work/SPECS" "$out"
 src=dsdamp-$version
 git -C "$root" archive --format=tar --prefix="$src/" "$commit" | gzip -n -9 > "$work/SOURCES/$src.tar.gz"
 tar -C "$work" -xzf "$work/SOURCES/$src.tar.gz"
-(cd "$work/$src" && cargo vendor --locked --versioned-dirs vendor > /dev/null)
+if ! (cd "$work/$src" && cargo vendor --locked --versioned-dirs vendor >"$work/vendor.log" 2>&1); then
+    cat "$work/vendor.log" >&2
+    echo "make-srpm.sh: cargo vendor failed" >&2
+    exit 1
+fi
 tar -C "$work/$src" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$mtime" \
     -cf - vendor | xz -T1 -6 > "$work/SOURCES/$src-vendor.tar.xz"
 date=$(LC_ALL=C date -u -d "@$mtime" '+%a %b %e %Y')

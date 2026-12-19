@@ -26,7 +26,8 @@ tar -C "$root" \
     --exclude fuzz/artifacts \
     --exclude fuzz/corpus \
     -cf - . | tar -C "$src" -xf -
-sed "s|path: ../..|path: $src|" "$manifest" > "$work/$app.yml"
+# `src` is beside this copy of the manifest, so the path stays relative.
+sed 's|path: ../..|path: src|' "$manifest" > "$work/$app.yml"
 
 user_flag=()
 if flatpak info --user org.freedesktop.Sdk//26.08 >/dev/null 2>&1; then

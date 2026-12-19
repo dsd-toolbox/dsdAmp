@@ -29,6 +29,7 @@ rpmbuild --define "_topdir $PWD/packaging/dist/rpm" \
 
 `make-srpm.sh` takes a git commit. The binary RPM is under `packaging/dist/rpm/RPMS/`.
 The filename uses the workspace version; the example above is version 0.0.0.
+Give `rpmbuild` an absolute top directory (`$PWD/...`); a relative one is not the checkout.
 
 ## Flatpak
 
