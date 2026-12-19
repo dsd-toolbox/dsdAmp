@@ -33,6 +33,9 @@ build-options:
 modules:
   - name: dsdamp
     buildsystem: simple
+    # flatpak-builder splits debug info with eu-strip on the host. Skip that
+    # and strip the binary in the SDK, where strip is available.
+    no-debuginfo: true
     build-options:
       append-path: /usr/lib/sdk/rust-stable/bin
       build-args:
@@ -44,6 +47,7 @@ modules:
       - cargo fetch --locked
       - cargo build --offline --locked --release -p dsdamp-cli
       - install -Dm755 target/release/dsdamp-cli /app/bin/dsdamp-cli
+      - strip --strip-unneeded /app/bin/dsdamp-cli
       - install -Dm644 packaging/dsdamp-cli.1 /app/share/man/man1/dsdamp-cli.1
       - install -Dm644 packaging/flatpak/org.dsdtoolbox.DsdAmp.metainfo.xml /app/share/metainfo/org.dsdtoolbox.DsdAmp.metainfo.xml
     sources:

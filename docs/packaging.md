@@ -45,7 +45,10 @@ not already. Then:
 packaging/flatpak/build.sh
 ```
 
-The bundle is `packaging/dist/org.dsdtoolbox.DsdAmp.flatpak`. To try it:
+The bundle is `packaging/dist/org.dsdtoolbox.DsdAmp.flatpak`. The module sets
+`no-debuginfo` and strips `dsdamp-cli` in the build. flatpak-builder would
+otherwise split debug info with `eu-strip` on the host, which a normal install
+does not provide. To try the bundle:
 
 ```sh
 flatpak install --user packaging/dist/org.dsdtoolbox.DsdAmp.flatpak

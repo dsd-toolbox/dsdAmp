@@ -15,6 +15,8 @@ grep -q '@RPMVERSION@' packaging/dsdamp.spec
 grep -q '@DATE@' packaging/dsdamp.spec
 grep -q -- '--device=all' packaging/flatpak/org.dsdtoolbox.DsdAmp.yml
 grep -q 'ReserveDevice1' packaging/flatpak/org.dsdtoolbox.DsdAmp.yml
+grep -q 'no-debuginfo: true' packaging/flatpak/org.dsdtoolbox.DsdAmp.yml
+grep -q 'strip --strip-unneeded /app/bin/dsdamp-cli' packaging/flatpak/org.dsdtoolbox.DsdAmp.yml
 grep -q 'dpkg-deb' packaging/deb/build.sh
 grep -q 'org.dsdtoolbox.DsdAmp' packaging/flatpak/org.dsdtoolbox.DsdAmp.metainfo.xml
 grep -q 'make-srpm.sh' .copr/Makefile
