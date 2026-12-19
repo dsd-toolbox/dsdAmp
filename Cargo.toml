@@ -20,10 +20,16 @@ publish = false
 repository = "https://github.com/dsd-toolbox/dsdamp"
 readme = "README.md"
 
-# [workspace.dependencies] arrives with the first dependency (M1). Toolbox crates are pinned
-# exactly there (dsd2pcm = "=0.2.x", default-features = false): their output bytes may change
-# between minor versions. Program-only dependencies (clap, ratatui, winit) stay in the program
-# crates and never enter a library's tree.
+# Toolbox crates are pinned exactly (dsd2pcm = "=0.2.x", default-features = false): their output
+# bytes may change between minor versions. Program-only dependencies (clap, ratatui, winit) stay
+# in the program crates and never enter a library's tree.
+[workspace.dependencies]
+dsdamp-sink = { path = "crates/dsdamp-sink" }
+dsdamp-engine = { path = "crates/dsdamp-engine" }
+dsdamp-control = { path = "crates/dsdamp-control" }
+dsd2pcm = { version = "=0.2.1", default-features = false, features = ["flac"] }
+rtrb = "0.4.1"
+thiserror = "2"
 
 [workspace.lints.rust]
 missing_debug_implementations = "warn"
