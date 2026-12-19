@@ -1,0 +1,330 @@
+//! Sources: files read by dsd2pcm and delivered as interleaved `f32` PCM.
+//!
+//! DSF and DFF (DSD64) are converted to 24-bit PCM at 88.2 kHz with dsd2pcm's precise filter,
+//! a run of Super Audio CD-sized frames at a time with their neighbours, so the samples are
+//! those of a whole-file conversion. WAV and FLAC are read as they are. Every source says in
+//! its [`TrackInfo`] whether it was converted, so no front end can show converted audio as
+//! the original.
+
+use crate::error::{Error, Result};
+use dsd2pcm::frames::{Converter, FRAME_BYTES_PER_CHANNEL, PcmConfig, PcmOut, Run};
+use dsd2pcm::io::{DsdRead, PcmRead};
+use dsd2pcm::{Cutoff, Input, PcmRate};
+use std::collections::VecDeque;
+use std::fmt;
+use std::fs::File;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The DSD64 rate: the only DSD rate dsd2pcm 0.2 converts.
+const DSD64: u32 = 2_822_400;
+/// Frames converted per call: about 0.1 s of audio.
+const RUN_FRAMES: usize = 8;
+/// PCM frames read per call from a WAV or FLAC file.
+const PCM_CHUNK: usize = 4096;
+/// Full scale of dsd2pcm's 24-bit output.
+const I24_SCALE: f32 = 8_388_608.0;
+
+/// The file format of a track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Container {
+    /// DSD Stream File.
+    Dsf,
+    /// DSDIFF.
+    Dff,
+    /// RIFF WAVE.
+    Wav,
+    /// FLAC.
+    Flac,
+}
+
+impl fmt::Display for Container {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Container::Dsf => "DSF",
+            Container::Dff => "DFF",
+            Container::Wav => "WAV",
+            Container::Flac => "FLAC",
+        })
+    }
+}
+
+/// What the file holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Encoding {
+    /// One-bit DSD at `rate` samples per second per channel.
+    Dsd {
+        /// Samples per second per channel.
+        rate: u32,
+    },
+    /// PCM at `rate` frames per second.
+    Pcm {
+        /// Frames per second.
+        rate: u32,
+    },
+}
+
+/// What a source is and what it delivers.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TrackInfo {
+    /// The file.
+    pub path: PathBuf,
+    /// A title for display: the file name without its extension.
+    pub title: String,
+    /// The file format.
+    pub container: Container,
+    /// What the file holds.
+    pub encoding: Encoding,
+    /// Channels delivered.
+    pub channels: u16,
+    /// PCM frames per second delivered.
+    pub rate: u32,
+    /// PCM frames delivered in all.
+    pub frames: u64,
+    /// Whether the delivered PCM was converted from DSD (never bit-perfect).
+    pub converted: bool,
+}
+
+impl TrackInfo {
+    /// The playing time.
+    pub fn duration(&self) -> Duration {
+        Duration::from_secs_f64(self.frames as f64 / f64::from(self.rate.max(1)))
+    }
+
+    /// One line for display, for example `DSF, DSD64, 2 ch, converted to PCM 88.2 kHz`.
+    pub fn describe(&self) -> String {
+        let what = match self.encoding {
+            Encoding::Dsd { rate } => format!("DSD{}", rate / 44_100),
+            Encoding::Pcm { rate } => format!("PCM {}", khz(rate)),
+        };
+        let mut s = format!("{}, {what}, {} ch", self.container, self.channels);
+        if self.converted {
+            s.push_str(&format!(", converted to PCM {}", khz(self.rate)));
+        }
+        s
+    }
+}
+
+/// `88.2 kHz`, `48 kHz`.
+pub fn khz(rate: u32) -> String {
+    let k = f64::from(rate) / 1000.0;
+    if rate % 1000 == 0 { format!("{k:.0} kHz") } else { format!("{k:.1} kHz") }
+}
+
+/// A track being read: interleaved `f32` PCM, full scale at +-1.0.
+pub trait Source: Send + fmt::Debug {
+    /// What the source is and delivers.
+    fn info(&self) -> &TrackInfo;
+    /// Appends interleaved frames to `out` and returns how many; 0 at the end.
+    fn read(&mut self, out: &mut Vec<f32>) -> Result<usize>;
+}
+
+/// Opens a DSF, DFF, WAV or FLAC file.
+pub fn open(path: &Path) -> Result<Box<dyn Source>> {
+    let container = sniff(path)?;
+    let title =
+        path.file_stem().map_or_else(|| path.display().to_string(), |s| s.to_string_lossy().into_owned());
+    match dsd2pcm::open_input(path)? {
+        Input::Dsd(r) => Ok(Box::new(DsdSource::new(r, path, title, container)?)),
+        Input::Pcm(r) => Ok(Box::new(PcmSource::new(r, path, title, container))),
+    }
+}
+
+fn sniff(path: &Path) -> Result<Container> {
+    let mut magic = [0u8; 4];
+    File::open(path)?.read_exact(&mut magic).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::UnexpectedEof {
+            Error::Unsupported("not a DSF, DFF, WAV or FLAC file (too short)".to_owned())
+        } else {
+            Error::Io(e)
+        }
+    })?;
+    Ok(match &magic {
+        b"DSD " => Container::Dsf,
+        b"FRM8" => Container::Dff,
+        b"RIFF" => Container::Wav,
+        _ => Container::Flac,
+    })
+}
+
+/// DSD64 converted to PCM at 88.2 kHz.
+struct DsdSource {
+    reader: Box<dyn DsdRead + Send>,
+    conv: Converter,
+    info: TrackInfo,
+    channels: usize,
+    /// Interleaved frames read but not converted yet.
+    queue: VecDeque<Vec<u8>>,
+    /// The last frame converted: the next run's left neighbour.
+    prev: Option<Vec<u8>>,
+    /// Per-channel read buffers.
+    chan: Vec<Vec<u8>>,
+    /// Converter output.
+    pcm: Vec<i32>,
+    eof: bool,
+    /// Frames still to deliver (the last frame is padded).
+    left: u64,
+}
+
+impl fmt::Debug for DsdSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DsdSource").field("info", &self.info).finish_non_exhaustive()
+    }
+}
+
+impl DsdSource {
+    fn new(
+        reader: Box<dyn DsdRead + Send>,
+        path: &Path,
+        title: String,
+        container: Container,
+    ) -> Result<DsdSource> {
+        let d = reader.info();
+        if d.sample_rate != DSD64 {
+            return Err(Error::Unsupported(format!(
+                "DSD{} (this build converts DSD64 only; higher rates need a newer dsd2pcm)",
+                d.sample_rate / 44_100
+            )));
+        }
+        let channels = u8::try_from(d.channels)
+            .ok()
+            .filter(|c| (1..=dsd2pcm::frames::MAX_CHANNELS).contains(c))
+            .ok_or_else(|| Error::Unsupported(format!("{} DSD channels", d.channels)))?;
+        let rate = PcmRate::Hz88200;
+        let conv = Converter::new(PcmConfig::new(rate, Cutoff::Standard, channels))?;
+        let frames = dsd2pcm::decimator::output_len(d.samples, rate);
+        Ok(DsdSource {
+            reader,
+            conv,
+            info: TrackInfo {
+                path: path.to_owned(),
+                title,
+                container,
+                encoding: Encoding::Dsd { rate: d.sample_rate },
+                channels: d.channels,
+                rate: rate.hz(),
+                frames,
+                converted: true,
+            },
+            channels: usize::from(channels),
+            queue: VecDeque::new(),
+            prev: None,
+            chan: vec![Vec::new(); usize::from(channels)],
+            pcm: Vec::new(),
+            eof: false,
+            left: frames,
+        })
+    }
+
+    /// Reads one frame (padded with the idle pattern at the end) into the queue. The reader
+    /// may return more than asked; the rest waits in `chan` for the next frame.
+    fn read_frame(&mut self) -> Result<()> {
+        while !self.eof && self.chan[0].len() < FRAME_BYTES_PER_CHANNEL {
+            let want = FRAME_BYTES_PER_CHANNEL - self.chan[0].len();
+            if self.reader.read_bytes(want, &mut self.chan)? == 0 {
+                self.eof = true;
+            }
+        }
+        let got = self.chan[0].len().min(FRAME_BYTES_PER_CHANNEL);
+        if got == 0 {
+            return Ok(());
+        }
+        let mut frame = vec![dsd2pcm::decimator::IDLE; FRAME_BYTES_PER_CHANNEL * self.channels];
+        for (c, bytes) in self.chan.iter_mut().enumerate() {
+            for (k, b) in bytes.drain(..got).enumerate() {
+                frame[k * self.channels + c] = b;
+            }
+        }
+        self.queue.push_back(frame);
+        Ok(())
+    }
+}
+
+impl Source for DsdSource {
+    fn info(&self) -> &TrackInfo {
+        &self.info
+    }
+
+    fn read(&mut self, out: &mut Vec<f32>) -> Result<usize> {
+        // Keep one frame beyond the run as its right neighbour.
+        while self.queue.len() <= RUN_FRAMES && !(self.eof && self.chan[0].is_empty()) {
+            self.read_frame()?;
+        }
+        if self.queue.is_empty() || self.left == 0 {
+            return Ok(0);
+        }
+        let n = if self.eof { self.queue.len().min(RUN_FRAMES) } else { RUN_FRAMES };
+        let per_frame = self.conv.samples_per_frame();
+        self.pcm.resize(n * per_frame * self.channels, 0);
+        {
+            let run: Vec<&[u8]> = self.queue.iter().take(n).map(Vec::as_slice).collect();
+            let run = Run::new(&run[..])
+                .with_before(self.prev.as_deref())
+                .with_after(self.queue.get(n).map(Vec::as_slice));
+            self.conv.convert(run, PcmOut::I32(&mut self.pcm), None)?;
+        }
+        for _ in 0..n {
+            self.prev = self.queue.pop_front();
+        }
+        let frames = ((n * per_frame) as u64).min(self.left);
+        self.left -= frames;
+        let samples = usize::try_from(frames).unwrap_or(usize::MAX) * self.channels;
+        out.extend(self.pcm[..samples].iter().map(|&v| v as f32 / I24_SCALE));
+        Ok(samples / self.channels)
+    }
+}
+
+/// WAV or FLAC, as it is.
+struct PcmSource {
+    reader: Box<dyn PcmRead + Send>,
+    info: TrackInfo,
+    chan: Vec<Vec<f64>>,
+}
+
+impl fmt::Debug for PcmSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PcmSource").field("info", &self.info).finish_non_exhaustive()
+    }
+}
+
+impl PcmSource {
+    fn new(reader: Box<dyn PcmRead + Send>, path: &Path, title: String, container: Container) -> PcmSource {
+        let p = reader.info();
+        PcmSource {
+            chan: vec![Vec::new(); usize::from(p.channels)],
+            reader,
+            info: TrackInfo {
+                path: path.to_owned(),
+                title,
+                container,
+                encoding: Encoding::Pcm { rate: p.sample_rate },
+                channels: p.channels,
+                rate: p.sample_rate,
+                frames: p.frames,
+                converted: false,
+            },
+        }
+    }
+}
+
+impl Source for PcmSource {
+    fn info(&self) -> &TrackInfo {
+        &self.info
+    }
+
+    fn read(&mut self, out: &mut Vec<f32>) -> Result<usize> {
+        for c in &mut self.chan {
+            c.clear();
+        }
+        let n = self.reader.read_frames(PCM_CHUNK, &mut self.chan)?;
+        out.reserve(n * self.chan.len());
+        for i in 0..n {
+            out.extend(self.chan.iter().map(|c| c.get(i).copied().unwrap_or(0.0) as f32));
+        }
+        Ok(n)
+    }
+}

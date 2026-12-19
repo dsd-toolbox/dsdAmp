@@ -9,5 +9,10 @@ publish.workspace = true
 repository.workspace = true
 readme.workspace = true
 
+[dependencies]
+dsd2pcm.workspace = true
+dsdamp-sink.workspace = true
+thiserror.workspace = true
+
 [lints]
 workspace = true

@@ -9,7 +9,9 @@ dsdamp is a bit-perfect audio player for native DSD up to DSD1024, with real-tim
 and DSD-to-DSD conversion, built on the DSD Toolbox libraries. It has two equal front ends over
 one shared core: a Winamp 2.x-style skinned GUI and a command line with a full-screen terminal UI.
 
-**Status: milestone M0 (scaffolding).** Nothing plays yet; the crates are placeholders.
+**Status: listenable prototype (milestone L1), in progress.** The command line plays DSF and DFF
+(DSD64, converted to PCM), WAV and FLAC files through the shared core. Converted audio is labelled
+as converted; nothing here is bit-perfect yet.
 
 ## Platforms
 
@@ -27,8 +29,13 @@ With Rust 1.85 or later:
 ```sh
 git clone https://github.com/dsd-toolbox/dsdamp
 cd dsdamp
-cargo run -p dsdamp-cli
+cargo run --release -p dsdamp-cli -- info "01 - Track.dsf"
+cargo run --release -p dsdamp-cli -- play "01 - Track.dsf" "02 - Track.flac"
 ```
+
+While it plays, type a key and Enter: `p` pause or resume, `s` stop, `n` next, `b` previous,
+`q` quit; Enter alone shows the position. Until the system output arrives (#75), `play` plays
+into a null output (`--output null`).
 
 ## Documentation
 

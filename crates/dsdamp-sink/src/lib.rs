@@ -4,6 +4,15 @@
 //! The packers turn per-channel DSD or PCM into the frame layout a driver takes (`DSD_U8`,
 //! `DSD_U16_LE/BE`, `DSD_U32_LE/BE`, DoP, ASIO `Int8` LSB/MSB). A capture sink records exactly
 //! the bytes a backend would hand to its driver, so bit-perfect output is tested without
-//! hardware. Platform backends sit behind features.
+//! hardware. Platform backends sit behind features. The packers arrive with milestone M1; see
+//! `docs/design.md`.
 //!
-//! Empty until milestone M1 (frame packers); see `docs/design.md`.
+//! What exists now is the PCM path of the listenable prototype (milestone L1): [`pcm`], an
+//! interleaved `f32` stream fed through a lock-free ring, and [`pcm::NullSink`], which plays
+//! into nothing for tests and headless runs.
+
+pub mod error;
+pub mod pcm;
+
+pub use error::{Error, Result};
+pub use rtrb;

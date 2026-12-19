@@ -1,15 +1,164 @@
-//! The terminal front end of dsdamp: command-line subcommands for scripts and headless hosts, and a full-screen TUI with keyboard and mouse control. A client of the control API, equal to the GUI.
-//!
-//! A placeholder until the engine exists (milestone M2 for the command line, M6 for the GUI):
-//! it prints its name and version.
+//! The terminal front end of dsdamp: command-line subcommands for scripts and headless hosts,
+//! and later a full-screen TUI with keyboard and mouse control. A client of the control API,
+//! equal to the GUI: it holds no playback logic, it sends commands and prints state.
 
-use std::io::Write as _;
+use clap::{Parser, Subcommand, ValueEnum};
+use dsdamp_control::{Command, Event, Session, State, Status, outputs};
+use std::io::{BufRead as _, Write as _};
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::mpsc;
+use std::time::Duration;
+
+#[derive(Parser, Debug)]
+#[command(version, about = "Play DSD and PCM files from the terminal")]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand, Debug)]
+enum Cmd {
+    /// Play files in order. Type a key and Enter while playing: p pause/resume, s stop,
+    /// n next, b previous, q quit; Enter alone shows the position.
+    Play {
+        /// Where to play.
+        #[arg(long, short, value_enum, default_value_t = Output::Null)]
+        output: Output,
+        /// DSF, DFF, WAV or FLAC files.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+    /// Show what files are and how they would play.
+    Info {
+        /// DSF, DFF, WAV or FLAC files.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Output {
+    /// Play into nothing (for testing).
+    Null,
+}
 
 fn main() -> ExitCode {
-    let mut out = std::io::stdout().lock();
-    match writeln!(out, "{} {}: nothing to play yet", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(_) => ExitCode::FAILURE,
+    let cli = Cli::parse();
+    let r = match cli.command {
+        Cmd::Play { output, files } => play(output, files),
+        Cmd::Info { files } => info(&files),
+    };
+    match r {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("dsdamp-cli: {e}");
+            ExitCode::FAILURE
+        }
     }
+}
+
+fn info(files: &[PathBuf]) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let mut code = ExitCode::SUCCESS;
+    let mut out = std::io::stdout().lock();
+    for f in files {
+        match dsdamp_control::probe(f) {
+            Ok(t) => writeln!(out, "{}: {}, {}", f.display(), t.describe(), clock(t.duration()))?,
+            Err(e) => {
+                eprintln!("{}: {e}", f.display());
+                code = ExitCode::FAILURE;
+            }
+        }
+    }
+    Ok(code)
+}
+
+/// Lines typed on standard input, read on their own thread.
+enum Input {
+    Line(String),
+    Closed,
+}
+
+fn play(output: Output, files: Vec<PathBuf>) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let renderer = match output {
+        Output::Null => outputs::null(),
+    };
+    let session = Session::start(renderer)?;
+    let events = session.subscribe();
+    let (tx, keys) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if tx.send(Input::Line(line)).is_err() {
+                return;
+            }
+        }
+        // Standard input closed (not a terminal): keep playing to the end.
+        let _ = tx.send(Input::Closed);
+    });
+    session.send(Command::Open(files))?;
+    let mut failed = false;
+    loop {
+        while let Ok(e) = events.try_recv() {
+            match e {
+                Event::State(s) => show(&s),
+                Event::TrackFailed { path, error } => {
+                    failed = true;
+                    eprintln!("skipped {}: {error}", path.display());
+                }
+                Event::QueueEnded => {
+                    return Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS });
+                }
+                _ => {}
+            }
+        }
+        match keys.recv_timeout(Duration::from_millis(50)) {
+            Ok(Input::Line(l)) => match l.trim() {
+                "p" | " " => session.send(Command::TogglePause)?,
+                "s" => session.send(Command::Stop)?,
+                "n" => session.send(Command::Next)?,
+                "b" => session.send(Command::Previous)?,
+                "q" => return Ok(ExitCode::SUCCESS),
+                "" => {
+                    let s = session.state();
+                    println!("  {} {}", status(s.status), clock(s.position));
+                }
+                other => eprintln!("unknown key {other:?}: p, s, n, b, q"),
+            },
+            Ok(Input::Closed) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {}
+        }
+    }
+}
+
+fn status(s: Status) -> &'static str {
+    match s {
+        Status::Playing => "playing",
+        Status::Paused => "paused",
+        _ => "stopped",
+    }
+}
+
+fn show(s: &State) {
+    match (&s.track, &s.output) {
+        (Some(t), Some(o)) => println!(
+            "{} [{}/{}] {} ({}, {})\n  {} -> {}: {}",
+            status(s.status),
+            s.index.map_or(0, |i| i + 1),
+            s.queue.len(),
+            t.title,
+            t.describe(),
+            clock(t.duration()),
+            s.renderer,
+            o.device,
+            o.format
+        ),
+        _ => println!("{}", status(s.status)),
+    }
+}
+
+/// `m:ss`.
+fn clock(d: Duration) -> String {
+    let s = d.as_secs();
+    format!("{}:{:02}", s / 60, s % 60)
 }
