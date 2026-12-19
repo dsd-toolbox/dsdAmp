@@ -10,6 +10,9 @@ every change to output is listed here with its measured effect.
 
 ### Changed
 
+- Dependabot also updates the hash-pinned zizmor requirement. AGENTS.md lists the pins
+  it cannot bump (container image digests, cargo-deny, rustup-init, `RUST_STABLE`) and
+  says to move each version with its checksum.
 - Network outputs (Sonos, Cast): hardened input handling. Device text is bounded and has control
   characters removed; description and coordinator URLs are checked; discovery runs in parallel
   under one deadline; the media server limits head time and connections per peer; track files
