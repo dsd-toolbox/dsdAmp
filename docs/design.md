@@ -55,8 +55,17 @@ apply from the first line of code.
 | 2026-12-19 | `multiple-versions = "deny"` from the start | The toolbox rule. winit and the GUI stack will need a few `skip` entries, each with its reason beside it. |
 | 2026-12-19 | Nothing is published to crates.io before release 0.1 (after M3) | `publish = false` in the workspace until the release workflow with trusted publishing exists. |
 
+## Resampling limits (L1)
+
+- The resampler runs on the decoder thread, behind the ring; the output callback never resamples and does not allocate after start.
+- One resampler per track. Playback is not gapless yet, so nothing is lost; gapless playback (later) keeps one resampler across tracks of the same rate and trims or flushes only at a rate change, stop or the end of the queue.
+- No seek yet. When seek arrives, it resets the resampler and pre-rolls, so it does not click.
+- The device format is fixed when a track starts. A change while a track plays (a Bluetooth profile switch, unplugging headphones) is not followed: the stream stalls and the next track opens the device again. Following a change is tracked as an open item.
+- The FFT resampler is kept; a comparison with rubato's sinc resampler (quality with dsd-measure, CPU) is open.
+
 ## Open
 
 - Which DAC and OS pair the S1 feasibility spike uses: no DAC is on hand yet (19 December 2026).
 - The binary name of the terminal front end (`dsdamp-cli` for now).
 - Whether the 2026-11-01 "no GPU offload" decision is reopened for real-time playback.
+- Resampler: compare rubato FFT against sinc at 44.1 to 48 kHz (quality with dsd-measure, CPU); follow a device format change mid-track.

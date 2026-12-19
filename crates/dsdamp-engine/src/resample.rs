@@ -154,4 +154,30 @@ mod tests {
             assert_eq!(out.len(), (frames as f64 * 192_000.0 / 44_100.0).round() as usize, "{frames} frames");
         }
     }
+
+    #[test]
+    fn frame_counts_are_exact_across_rates_and_block_sizes() {
+        // 44.1 to 48 kHz is 147:160, so a 1024-frame chunk gives a varying output count.
+        for (from, to) in [
+            (44_100, 48_000),
+            (48_000, 44_100),
+            (96_000, 48_000),
+            (32_000, 48_000),
+            (37_000, 48_000),
+            (88_200, 44_100),
+        ] {
+            for block in [1usize, 777, 4096] {
+                let frames = 20_000usize;
+                let mut r = Resampler32::new(from, to, 1).unwrap();
+                let input = sine(from, frames, 300.0);
+                let mut out = Vec::new();
+                for part in input.chunks(block) {
+                    r.push(part, &mut out).unwrap();
+                }
+                r.finish(&mut out).unwrap();
+                let want = (frames as f64 * f64::from(to) / f64::from(from)).round() as usize;
+                assert_eq!(out.len(), want, "{from} to {to}, blocks of {block}");
+            }
+        }
+    }
 }
