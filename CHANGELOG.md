@@ -10,6 +10,14 @@ every change to output is listed here with its measured effect.
 
 ### Added
 
+- The first slice of the shared core for the listenable prototype (#74): `dsdamp-engine` reads
+  DSF and DFF (DSD64, converted to 24-bit PCM at 88.2 kHz with dsd2pcm 0.2.1's precise filter,
+  frame runs with their neighbours so the samples equal a whole-file conversion), WAV and FLAC
+  (dsd2pcm's readers); a player thread with a queue, play, pause, stop, next, previous, state
+  and events; `dsdamp-sink`'s PCM stream (lock-free ring, real-time-safe `fill`) and a null
+  sink; `dsdamp-control`'s in-process `Session`; `dsdamp-cli play` and `dsdamp-cli info`.
+  Every track says whether it was converted. Multichannel files play their front pair.
+
 - The repository (milestone M0): a Cargo workspace with placeholder crates `dsdamp-sink`,
   `dsdamp-engine`, `dsdamp-control` (MIT OR Apache-2.0), `dsdamp-cli` and `dsdamp`
   (GPL-3.0-or-later); the workspace lints, `clippy.toml` and `rustfmt.toml`; cargo-deny with

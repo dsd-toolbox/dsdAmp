@@ -1,2 +1,6 @@
 # No function over 200 code lines (lint `too_many_lines` in Cargo.toml).
 too-many-lines-threshold = 200
+# Tests may unwrap, expect and panic: a failed test is the point.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true

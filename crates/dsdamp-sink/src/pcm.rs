@@ -1,0 +1,285 @@
+//! PCM output: an interleaved `f32` stream that a producer fills through a lock-free ring
+//! and an output callback (or thread) drains.
+//!
+//! The engine asks a [`PcmSink`] for a stream with [`PcmSink::open`]. The sink answers with
+//! the rate and channel count it will really play ([`StreamInfo`]); the engine converts to
+//! that and pushes samples into [`PcmStream::producer`]. The output side only copies whole
+//! frames out of the ring with [`fill`]: no allocation, no locks, no I/O. It counts the
+//! frames it played and the callbacks the ring ran dry in, and outputs silence while paused.
+
+use crate::error::Result;
+use rtrb::{Consumer, Producer, RingBuffer};
+use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+/// The format the engine would like: the source's rate and channel count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamSpec {
+    /// Interleaved channels, 1 or more.
+    pub channels: u16,
+    /// Frames per second.
+    pub rate: u32,
+}
+
+/// The format a sink really plays, and the device it plays on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamInfo {
+    /// Interleaved channels.
+    pub channels: u16,
+    /// Frames per second.
+    pub rate: u32,
+    /// A name for the device, for display.
+    pub device: String,
+}
+
+/// Counters and flags shared by the producer side and the output side.
+#[derive(Debug, Default)]
+pub struct Shared {
+    played: AtomicU64,
+    underruns: AtomicU64,
+    paused: AtomicBool,
+}
+
+impl Shared {
+    /// Frames the output has played (taken out of the ring) so far.
+    pub fn played_frames(&self) -> u64 {
+        self.played.load(Ordering::Acquire)
+    }
+
+    /// Output periods the ring could not fill while playing.
+    pub fn underruns(&self) -> u64 {
+        self.underruns.load(Ordering::Relaxed)
+    }
+
+    /// Whether the output plays silence instead of taking frames.
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
+    /// Pauses (silence, nothing taken from the ring) or resumes.
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Relaxed);
+    }
+}
+
+/// Copies whole frames from `ring` into `out` (interleaved, `channels` per frame), filling
+/// the rest with silence. Real-time safe: no allocation, no locks, no I/O. Returns the frames
+/// copied.
+pub fn fill(ring: &mut Consumer<f32>, shared: &Shared, channels: usize, out: &mut [f32]) -> usize {
+    let channels = channels.max(1);
+    if shared.is_paused() {
+        out.fill(0.0);
+        return 0;
+    }
+    let wanted = out.len() / channels;
+    let frames = (ring.slots() / channels).min(wanted);
+    let samples = frames * channels;
+    if let Ok(chunk) = ring.read_chunk(samples) {
+        let (a, b) = chunk.as_slices();
+        out[..a.len()].copy_from_slice(a);
+        out[a.len()..a.len() + b.len()].copy_from_slice(b);
+        chunk.commit_all();
+    }
+    out[samples..].fill(0.0);
+    if frames < wanted {
+        shared.underruns.fetch_add(1, Ordering::Relaxed);
+    }
+    shared.played.fetch_add(frames as u64, Ordering::Release);
+    frames
+}
+
+/// A ring for `info`: half a second of audio, at least 4,096 frames.
+pub fn ring_for(info: &StreamInfo) -> (Producer<f32>, Consumer<f32>) {
+    let frames = (info.rate as usize / 2).max(4096);
+    RingBuffer::new(frames * usize::from(info.channels.max(1)))
+}
+
+/// An open output stream. Dropping it stops the output.
+pub struct PcmStream {
+    /// What the output plays.
+    pub info: StreamInfo,
+    /// Where the engine pushes interleaved samples.
+    pub producer: Producer<f32>,
+    shared: Arc<Shared>,
+    _guard: Box<dyn Send>,
+}
+
+impl fmt::Debug for PcmStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PcmStream")
+            .field("info", &self.info)
+            .field("shared", &self.shared)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PcmStream {
+    /// A stream whose output side holds `shared` and the ring's consumer. `guard` keeps the
+    /// output running and stops it when dropped.
+    pub fn new(
+        info: StreamInfo,
+        producer: Producer<f32>,
+        shared: Arc<Shared>,
+        guard: Box<dyn Send>,
+    ) -> PcmStream {
+        PcmStream { info, producer, shared, _guard: guard }
+    }
+
+    /// The counters and the pause flag.
+    pub fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
+    /// The producer, and the guard that keeps the output running until it is dropped.
+    pub fn into_parts(self) -> (Producer<f32>, Box<dyn Send>) {
+        (self.producer, self._guard)
+    }
+}
+
+/// An output that the engine can open streams on.
+pub trait PcmSink: Send + fmt::Debug {
+    /// A name for the output, for display.
+    fn name(&self) -> String;
+    /// Opens a stream, as close to `spec` as the output allows.
+    fn open(&mut self, spec: StreamSpec) -> Result<PcmStream>;
+}
+
+/// How fast a [`NullSink`] takes frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    /// At the stream's rate, like a real device.
+    RealTime,
+    /// As fast as the producer delivers: for tests.
+    Unpaced,
+}
+
+/// Plays into nothing on its own thread: for tests and machines without audio.
+#[derive(Clone, Copy, Debug)]
+pub struct NullSink {
+    pace: Pace,
+    rate: Option<u32>,
+}
+
+impl NullSink {
+    /// A null sink taking frames at `pace`, at whatever rate the engine asks for.
+    pub fn new(pace: Pace) -> NullSink {
+        NullSink { pace, rate: None }
+    }
+
+    /// The same sink, always playing at `rate` (to test conversion to a device rate).
+    pub fn with_rate(self, rate: u32) -> NullSink {
+        NullSink { rate: Some(rate), ..self }
+    }
+}
+
+struct StopOnDrop {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            // A panicked drain thread has nothing left to clean up.
+            let _ = t.join();
+        }
+    }
+}
+
+impl PcmSink for NullSink {
+    fn name(&self) -> String {
+        "null output".to_owned()
+    }
+
+    fn open(&mut self, spec: StreamSpec) -> Result<PcmStream> {
+        let info = StreamInfo {
+            channels: spec.channels.max(1),
+            rate: self.rate.unwrap_or(spec.rate).max(1),
+            device: self.name(),
+        };
+        let (producer, mut consumer) = ring_for(&info);
+        let shared = Arc::new(Shared::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let channels = usize::from(info.channels);
+        let period_frames = 1024usize;
+        let period = Duration::from_secs_f64(period_frames as f64 / f64::from(info.rate));
+        let pace = self.pace;
+        let thread = {
+            let shared = Arc::clone(&shared);
+            let stop = Arc::clone(&stop);
+            std::thread::Builder::new()
+                .name("dsdamp-null-sink".to_owned())
+                .spawn(move || {
+                    let mut buf = vec![0.0f32; period_frames * channels];
+                    while !stop.load(Ordering::Relaxed) {
+                        let got = fill(&mut consumer, &shared, channels, &mut buf);
+                        if pace == Pace::RealTime || got == 0 {
+                            std::thread::sleep(if pace == Pace::RealTime {
+                                period
+                            } else {
+                                Duration::from_millis(1)
+                            });
+                        }
+                    }
+                })
+                .map_err(|e| crate::Error::Device(format!("null output thread: {e}")))?
+        };
+        let guard = StopOnDrop { stop, thread: Some(thread) };
+        Ok(PcmStream::new(info, producer, shared, Box::new(guard)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_copies_whole_frames_and_pads_with_silence() {
+        let (mut p, mut c) = RingBuffer::<f32>::new(16);
+        for v in [1.0, 2.0, 3.0, 4.0, 5.0] {
+            p.push(v).unwrap();
+        }
+        let shared = Shared::default();
+        let mut out = [9.0f32; 8];
+        let frames = fill(&mut c, &shared, 2, &mut out);
+        assert_eq!(frames, 2);
+        assert_eq!(out, [1.0, 2.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(shared.played_frames(), 2);
+        assert_eq!(shared.underruns(), 1);
+        // The odd sample stays for the next call.
+        assert_eq!(c.slots(), 1);
+    }
+
+    #[test]
+    fn paused_output_takes_nothing() {
+        let (mut p, mut c) = RingBuffer::<f32>::new(4);
+        p.push(1.0).unwrap();
+        p.push(1.0).unwrap();
+        let shared = Shared::default();
+        shared.set_paused(true);
+        let mut out = [9.0f32; 2];
+        assert_eq!(fill(&mut c, &shared, 2, &mut out), 0);
+        assert_eq!(out, [0.0, 0.0]);
+        assert_eq!(c.slots(), 2);
+        assert_eq!(shared.underruns(), 0);
+    }
+
+    #[test]
+    fn null_sink_drains_the_ring() {
+        let mut sink = NullSink::new(Pace::Unpaced).with_rate(48_000);
+        let mut stream = sink.open(StreamSpec { channels: 2, rate: 88_200 }).unwrap();
+        assert_eq!(stream.info.rate, 48_000);
+        for _ in 0..2000 {
+            stream.producer.push(0.5).unwrap();
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while stream.shared().played_frames() < 1000 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(stream.shared().played_frames(), 1000);
+    }
+}

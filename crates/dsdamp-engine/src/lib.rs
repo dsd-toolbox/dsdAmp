@@ -6,4 +6,19 @@
 //! gapless playback and telemetry. The command-line, terminal and graphical front ends only
 //! drive it. No platform code.
 //!
-//! Empty until milestone M2 (headless player); see `docs/design.md`.
+//! What exists now is the first slice for the listenable prototype (milestone L1):
+//! - [`source`]: DSF and DFF (DSD64, converted to PCM at 88.2 kHz by dsd2pcm), WAV and FLAC.
+//! - [`renderer`]: where a track plays; [`renderer::LocalRenderer`] feeds a
+//!   `dsdamp_sink::pcm::PcmSink`.
+//! - [`player`]: the queue and transport on its own thread, its state and events.
+//!
+//! Converted audio is always labelled as converted ([`source::TrackInfo::converted`]); this
+//! path makes no bit-perfect claim.
+
+mod decode;
+pub mod error;
+pub mod player;
+pub mod renderer;
+pub mod source;
+
+pub use error::{Error, Result};
