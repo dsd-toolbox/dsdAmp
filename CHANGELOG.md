@@ -16,3 +16,6 @@ every change to output is listed here with its measured effect.
   one policy for the libraries and one for the programs; `make check`; CI for formatting,
   clippy, docs, tests on Linux, macOS and Windows, MSRV, cargo-deny, CodeQL, zizmor,
   dependency review and Scorecard; the project's decisions in `docs/design.md`.
+- The licence checks accept MIT-only libraries (for `dsdamp-skin`); the rules for window chrome,
+  native file pickers (rfd, no egui) and the dsd-measure quality gate in AGENTS.md and
+  `docs/design.md`.

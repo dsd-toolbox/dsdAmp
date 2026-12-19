@@ -11,9 +11,11 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
 - **One core, thin front ends.** Every feature lives in the shared core (`dsdamp-engine` behind
   `dsdamp-control`). The command line, the TUI, the GUI and the Android remote hold no playback,
   library, playlist, conversion or settings logic: they send commands and render state and
-  telemetry. A feature is done when it is in the core and the control API with tests there;
+  telemetry. Window chrome (window positions, docking, shading, always-on-top, which windows
+  are open) belongs to each front end and stays out of `dsdamp-control`. A feature is done when it is in the core and the control API with tests there;
   then each front end exposes it.
-- **Licence boundary.** Library crates are MIT OR Apache-2.0; the programs (`dsdamp`,
+- **Licence boundary.** Library crates are MIT OR Apache-2.0, except `dsdamp-skin`, which is MIT
+  only and keeps g-amp's notice (it is forked from g-amp's MIT crates); the programs (`dsdamp`,
   `dsdamp-cli`, later `dsdamp-endpoint`) and the ASIO backend (`dsdamp-asio`) are
   GPL-3.0-or-later. No GPL or LGPL code, tables or coefficients in a library, and no library
   depends on a GPL crate (`deny.toml` enforces it; `deny-programs.toml` checks the GPL crates).
@@ -37,6 +39,9 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   function over 200 code lines. Local exceptions only as `#[expect(lint, reason = "...")]`.
 - **Unsafe code** lives only in named files (driver FFI, SIMD dispatch), listed here when they
   exist, each block with a `// SAFETY:` note. None exists yet.
+- **Audio quality gate.** Any change that alters audio output (conversion, volume, filters,
+  packers) passes a dsd-measure run at a pinned dsd-measure version, with the measured effect in
+  the CHANGELOG; the version is bumped only in its own pull request.
 - **Real-time path.** The sink thread or callback only copies prepared frames from an SPSC ring:
   no allocation, no locks, no I/O.
 - **Untrusted input** (audio files, `.wsz` skins, playlists, network streams): bounds-checked,
