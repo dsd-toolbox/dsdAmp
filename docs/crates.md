@@ -1,0 +1,264 @@
+[dsdamp](../README.md) › Crate notes
+
+# Crate notes
+
+Checked on 19 December 2026. The workspace MSRV is Rust 1.85. A dependency count is the number of
+other crate names in the normal and build graph (`cargo tree -e normal,build`), excluding the
+crate itself and excluding dev-dependencies. Counts differ by operating system because host
+backends are target-gated.
+
+cargo-deny is already in this repository: `deny.toml` for the libraries, `deny-programs.toml` for
+the GPL crates, `fuzz/deny.toml`, and `make deny` in CI. This note adds no second policy.
+MPL-2.0 is already on the library allow list. Its files stay unmodified in this tree.
+
+On 19 December 2026 the library policy was run on Linux against an isolated package depending on
+cpal 0.18.2 (default features off), rtrb 0.4.1, symphonia 0.6.1 (default features) and ratatui
+0.30.2 (default features). Advisories, bans, licences and sources passed. Unmatched skips for
+`windows-sys` 0.52, `thiserror` 1 and `jni-sys` 0.3 are expected: ring and the Android crates are
+absent from that graph. The same run did not cover Windows-only crates, and it did not cover
+optional features that were off: cpal's JACK, PipeWire, PulseAudio and ASIO hosts; symphonia's
+mp3, aac, alac and ISO MP4 codecs; ratatui's termwiz and termina backends. A later pull request
+that adds one of these crates re-runs `make deny` on the real workspace graph.
+
+The OSV database returned no advisories that day for cpal, symphonia, symphonia-core, ratatui,
+ratatui-core, crossterm or alsa. rtrb's one advisory is recorded below, and 0.4.1 is past it.
+
+## cpal 0.18.2
+
+**Verdict: adopt**, already in the tree, for PCM system output and for the ALSA DSD sample
+formats. WASAPI exclusive mode, ASIO DSD and CoreAudio DSD stay outside it. Stay on the published
+release.
+
+**Licence.** Apache-2.0. [crates.io](https://crates.io/crates/cpal/0.18.2).
+
+**Maintenance.** The 0.18.2 release is 16 August 2026 and contains real audio fixes, including
+WASAPI drop, play and pause no longer panicking after the device is lost. The repository was
+pushed on 19 December 2026. Fixes merged after the release (ASIO and WASAPI, pull request
+[1478](https://github.com/RustAudio/cpal/pull/1478), 18 December 2026) are not in 0.18.2. On
+19 December 2026 the tracker had 86 open issues and 38 open pull requests. The oldest open items
+are feature requests from 2015, including memory-mapped ALSA
+([48](https://github.com/RustAudio/cpal/issues/48)) and exclusive mode
+([106](https://github.com/RustAudio/cpal/issues/106)). The oldest defect-like report in that set
+is ALSA input crashes ([215](https://github.com/RustAudio/cpal/issues/215), 2018). Replies are
+mixed: some the same day, some after one or two weeks. Several reports from November and December
+2026 had no maintainer reply on the day of this note. The security policy covers master and the
+latest stable only.
+
+**Advisories.** None in RustSec or OSV on 19 December 2026.
+
+**Unsafe.** 203 `unsafe` keywords in the published sources, almost all in the host backends
+(WASAPI, CoreAudio, ALSA, ASIO, AAudio). This repository calls the typed output API with cpal's
+own sample types and an `f32` ring.
+
+**MSRV.** 1.85, the same as this workspace.
+
+**Dependencies.** With default features off: 7 on Linux, 16 on Windows, 14 on macOS. Linux is
+alsa, alsa-sys, libc, bitflags, cfg-if, dasp_sample, and pkg-config as a build dependency.
+
+**Issues that matter here.**
+
+- [106](https://github.com/RustAudio/cpal/issues/106), open since 2 March 2016: WASAPI exclusive
+  mode. The published host opens shared mode with automatic conversion. Exclusive mode is not
+  available from this crate.
+- DSD sample formats (`DsdU8`, `DsdU16`, `DsdU32`) are mapped on the ALSA host only.
+  [SampleFormat](https://docs.rs/cpal/0.18.2/cpal/enum.SampleFormat.html).
+- [1431](https://github.com/RustAudio/cpal/issues/1431), open, no comment since 23 November 2026:
+  `Data::as_slice` checks `T::FORMAT` and not the size of `T`. `SizedSample` is a public safe
+  trait, so a lying implementation can go out of bounds in a typed callback. This is not a
+  RustSec advisory. Playback here uses cpal's own `SizedSample` types. Do not implement
+  `SizedSample` for a local type.
+- [1473](https://github.com/RustAudio/cpal/issues/1473), opened 14 December 2026, no comments:
+  after an ALSA device disappears, the host reports `BackendError` in a tight loop. The system
+  output callback stores one atomic flag (`mark_needs_rebuild`) and returns. The renderer drops
+  the stream on its next poll. Until that poll the host can keep invoking the callback, so the
+  callback has to stay that single store.
+- [1428](https://github.com/RustAudio/cpal/issues/1428): an ALSA open that blocks also blocks
+  other devices. A maintainer reply arrived after about 17 days.
+- [1447](https://github.com/RustAudio/cpal/issues/1447) is a PipeWire `SIGXCPU` report. The
+  PipeWire feature is off.
+- [1432](https://github.com/RustAudio/cpal/issues/1432) is an ASIO buffer-size report. Native DSD
+  on Windows does not go through cpal's ASIO host.
+
+**Evidence.** [Repository](https://github.com/RustAudio/cpal) ·
+[0.18.2](https://crates.io/crates/cpal/0.18.2) ·
+[changelog](https://github.com/RustAudio/cpal/blob/master/CHANGELOG.md) ·
+[security policy](https://github.com/RustAudio/cpal/blob/master/SECURITY.md)
+
+## symphonia 0.6.1
+
+**Verdict: hold.** Do not add 0.6.1. WAV and FLAC stay on dsd2pcm. A later release is in range
+only once it fixes the known panics on hostile input and the unbounded Vorbis allocation
+([630](https://github.com/pdeljanov/Symphonia/issues/630)). Checking a size before decode does
+not stop one allocation large enough to abort the process.
+
+**Licence.** MPL-2.0, already allowed by `deny.toml`. [crates.io](https://crates.io/crates/symphonia/0.6.1).
+
+**Maintenance.** One primary author. The 0.6.1 release is 13 August 2026. Main was pushed on
+5 December 2026 and is four months ahead of that release. Fixes on main that 0.6.1 does not
+contain include the Ogg seek loop ([548](https://github.com/pdeljanov/Symphonia/issues/548)),
+mixed MP3 blocks ([613](https://github.com/pdeljanov/Symphonia/issues/613)), FLAC sample rates
+([597](https://github.com/pdeljanov/Symphonia/issues/597)), ID3 recursion
+([607](https://github.com/pdeljanov/Symphonia/issues/607), opened 6 November 2026 and fixed the
+next day), an MP3 block type ([557](https://github.com/pdeljanov/Symphonia/issues/557)), Vorbis
+channel mapping ([592](https://github.com/pdeljanov/Symphonia/issues/592)), a Vorbis codeword
+longer than 32 bits ([589](https://github.com/pdeljanov/Symphonia/issues/589)), Vorbis inverse
+coupling ([603](https://github.com/pdeljanov/Symphonia/issues/603), commit
+[0eac4c55](https://github.com/pdeljanov/Symphonia/commit/0eac4c55c1eda8844f9ae70dddade05ebecdcfe4)
+on 1 November 2026, so multichannel Vorbis can be wrong in the published crate) and AAC PNS
+([577](https://github.com/pdeljanov/Symphonia/issues/577)). On 19 December 2026 the tracker had
+72 open issues and 89 open pull requests. The oldest open items are enhancements, including Opus
+([8](https://github.com/pdeljanov/Symphonia/issues/8), 2020). Reports opened in December 2026
+were mostly unanswered that day.
+
+**Advisories.** None in RustSec or OSV on 19 December 2026.
+
+**Unsafe.** No `unsafe` keyword in the published 0.6.1 sources of symphonia, symphonia-core, the
+codec crates, the format crates or symphonia-metadata. The facade and symphonia-core set
+`forbid(unsafe_code)`. SIMD in the default tree comes from rustfft.
+
+**MSRV.** 1.85, the same as this workspace.
+
+**Dependencies.** 25 other crates with the default features, on every platform checked. Default
+features are opt-simd, metadata, adpcm, flac, mkv, ogg, pcm, vorbis and wav. mp3, aac, alac and
+ISO MP4 are off by default.
+
+**Issues that matter here.**
+
+- [630](https://github.com/pdeljanov/Symphonia/issues/630): a Vorbis input of about 1.5 KB asks
+  for an allocation of about 18 GB. Open.
+- [620](https://github.com/pdeljanov/Symphonia/issues/620): FLAC resync can buffer up to about
+  four 16 MiB blocks. Open.
+- [631](https://github.com/pdeljanov/Symphonia/issues/631): probing can treat an embedded RIFF
+  chunk inside an unsupported container as WAV and emit noise. The wav feature is on by default.
+  Open.
+- [650](https://github.com/pdeljanov/Symphonia/issues/650) and
+  [657](https://github.com/pdeljanov/Symphonia/issues/657): RIFF and WAV overflow panics. Open.
+  [659](https://github.com/pdeljanov/Symphonia/issues/659),
+  [658](https://github.com/pdeljanov/Symphonia/issues/658) and
+  [622](https://github.com/pdeljanov/Symphonia/issues/622): Vorbis panics. Open.
+  [674](https://github.com/pdeljanov/Symphonia/issues/674): ADPCM out of bounds. Open.
+  [676](https://github.com/pdeljanov/Symphonia/issues/676): a CAF overflow. Open.
+  [678](https://github.com/pdeljanov/Symphonia/issues/678): MKV `FlagDefault`, opened
+  18 December 2026. Open.
+- [638](https://github.com/pdeljanov/Symphonia/issues/638): an MP3 file with no Xing, Info or VBRI
+  header is cut short (a VBR file loses audio, a CBR file loses the last frame). Open data loss.
+  The mp3 feature is off by default; it matters only if that codec is enabled later.
+- [95](https://github.com/pdeljanov/Symphonia/issues/95): FLAC and WAV are always decoded to
+  `S32`. WAV and FLAC stay on dsd2pcm, so this does not affect those formats here.
+- [149](https://github.com/pdeljanov/Symphonia/issues/149): fuzzing is still an open enhancement.
+
+**Evidence.** [Repository](https://github.com/pdeljanov/Symphonia) ·
+[0.6.1](https://crates.io/crates/symphonia/0.6.1)
+
+## ratatui 0.30.2
+
+**Verdict: adopt later, in the GPL program only.** `dsdamp-cli` may take the 0.30 line once that
+program is built with Rust 1.88 or newer and `make deny` is run again. It does not go in a
+library. 0.29.0 is not a way to stay on Rust 1.85.
+
+**Licence.** MIT. The default backend is crossterm 0.29.0, also MIT.
+[crates.io](https://crates.io/crates/ratatui/0.30.2).
+
+**Maintenance.** 0.30.2 was published on 19 June 2026. Main was pushed on 18 December 2026 and
+carries panic fixes that are not in 0.30.2: a bar chart `u16`
+([2950](https://github.com/ratatui/ratatui/issues/2950)), a span past `u16::MAX`
+([2965](https://github.com/ratatui/ratatui/issues/2965)), chart layout
+([3039](https://github.com/ratatui/ratatui/issues/3039),
+[2951](https://github.com/ratatui/ratatui/issues/2951)), layout counts
+([3026](https://github.com/ratatui/ratatui/issues/3026)), highlight clamping
+([3008](https://github.com/ratatui/ratatui/issues/3008)) and colour parsing
+([3024](https://github.com/ratatui/ratatui/issues/3024)). Take the 0.30 release that is current
+when the terminal UI is built. On 19 December 2026 the tracker had 129 open issues and 58 open
+pull requests. Recent reports from outside the project usually get a reply within a day or a few
+days. The oldest open bug found while reading the tracker is inline viewport flicker
+([584](https://github.com/ratatui/ratatui/issues/584), 22 October 2023, labelled as a bug); that
+pass did not exhaust every bug label, so an older one may exist.
+[2826](https://github.com/ratatui/ratatui/issues/2826) (stale cells and unicode-width, opened
+12 October 2026) had no comments.
+[2813](https://github.com/ratatui/ratatui/issues/2813) (`Buffer::index` panics on a degenerate
+rectangle) is open and has a maintainer reply.
+[3000](https://github.com/ratatui/ratatui/issues/3000), an advisory-CI failure, was closed on
+12 December 2026. The crate is not on the audio path, so it has no audio data-loss bugs.
+
+**Advisories.** The isolated check of 0.30.2 on 19 December 2026 reported none. 0.29.0 failed
+the same policy that day: [RUSTSEC-2024-0436](https://rustsec.org/advisories/RUSTSEC-2024-0436)
+(`paste` is unmaintained, with no safe upgrade), plus two copies of unicode-width (0.1.14 via
+unicode-truncate, and 0.2.0) and two copies of windows-sys (0.59.0 via rustix 0.38 and crossterm
+0.28, and 0.61.2). The 0.29.0 licences themselves were acceptable. That is why 0.29.0 stays out.
+
+**Unsafe.** No `unsafe` keyword in the published sources of ratatui 0.30.2, ratatui-core 0.1.2,
+ratatui-widgets 0.3.2, ratatui-crossterm 0.1.2, ratatui-macros 0.7.2, ratatui-termina 0.1.0 or
+ratatui-termwiz 0.1.2.
+
+**MSRV.** 0.30.2 declares Rust 1.88.0. 0.30.0 declares 1.86. The last stable release that
+declares 1.85 or older is 0.29.0 (21 October 2024, Rust 1.74). The library MSRV of this
+workspace stays 1.85. The MSRV workflow installs that one compiler, from `rust-version` in the
+workspace manifest, and builds the libraries and then the whole workspace with it. A program
+that depends on ratatui 0.30 does not compile with 1.85, and a per-package `rust-version` does
+not change the compiler that job installs. The program build has to move to 1.88 or newer
+before the dependency is added. The library build can stay on 1.85. That split is what the
+workflow comment already describes, and the workflow does not do it yet.
+
+**Dependencies.** Default features (all widgets, crossterm, the layout cache, macros,
+underline colour): 69 other crates on Linux and 62 on Windows. The Windows tree adds
+crossterm_winapi, winapi 0.3.9 and windows-link. The calendar widget pulls `time`. Leaving
+`widget-calendar` off shrinks the tree; the terminal UI does not need a calendar.
+
+The termwiz and termina features stay off until a licence decision and a new deny run. terminfo
+0.9.0 is WTFPL. wezterm-bidi 0.2.3 is MIT AND Unicode-DFS-2016. Neither identifier is on the
+`deny.toml` allow list, and neither crate was in the default-feature graph that passed.
+winapi 0.3.9 publishes its licence as the string `MIT/Apache-2.0` (a slash). It is on the
+default Windows path and was not in the Linux graph, so the passing run does not cover it.
+
+**Evidence.** [Repository](https://github.com/ratatui/ratatui) ·
+[0.30.2](https://crates.io/crates/ratatui/0.30.2) ·
+[0.29.0](https://crates.io/crates/ratatui/0.29.0)
+
+## rtrb 0.4.1
+
+**Verdict: adopt**, already in the tree, for the real-time single-producer single-consumer ring.
+Stay on 0.4.1. The 0.3 line is still maintained (0.3.6 was published on the same day, and
+crates.io lists it as newer because it was published later). This repository uses 0.4.1.
+
+**Licence.** MIT OR Apache-2.0 on the published crate, which ships both licence files.
+[crates.io](https://crates.io/crates/rtrb/0.4.1). GitHub's licence detector reports the
+repository as Apache-2.0 only. The crate text is the one cargo-deny reads.
+
+**Maintenance.** Matthias Geier has maintained it since 2020 and usually answers the same day or
+within a few days. The first reply on [185](https://github.com/mgeier/rtrb/issues/185) took
+about five days. On 19 December 2026 the tracker had 8 open issues and 4 open pull requests, the
+same counts as on 25 October 2026. The open issues are API questions and requests: memory
+locking ([3](https://github.com/mgeier/rtrb/issues/3)), marker traits
+([4](https://github.com/mgeier/rtrb/issues/4)), benchmarks
+([39](https://github.com/mgeier/rtrb/issues/39)), allocation
+([67](https://github.com/mgeier/rtrb/issues/67)), a conditional pop
+([85](https://github.com/mgeier/rtrb/issues/85)), reading everything
+([97](https://github.com/mgeier/rtrb/issues/97)), a blocking pop
+([98](https://github.com/mgeier/rtrb/issues/98)) and two slices
+([113](https://github.com/mgeier/rtrb/issues/113)). None is an open data-loss or soundness bug.
+Closed history worth knowing: possible corruption
+([58](https://github.com/mgeier/rtrb/issues/58), 2021), an unsound public buffer field
+([26](https://github.com/mgeier/rtrb/issues/26), 2020), a leak
+([71](https://github.com/mgeier/rtrb/issues/71)) and the advisory below. The last library fixes
+are in 0.4.1 (25 October 2026): a cached index, an iterator that consumes a forgotten chunk,
+drop traversal and a fold change. Commits after that, through 1 November 2026, are benchmarks.
+Publishing uses crates.io trusted publishing. 0.4.0 changed `is_abandoned()`.
+
+**Advisories.** [RUSTSEC-2026-0274](https://rustsec.org/advisories/RUSTSEC-2026-0274.html): a
+double free in `ReadChunk::commit` and `commit_all` if `Drop` panics. Reported 4 August 2026,
+issued 1 September 2026, affecting versions before 0.3.5, patched in `^0.3.5` and in `>=0.4.0`.
+The same bug is closed issue [185](https://github.com/mgeier/rtrb/issues/185) (10 August 2026).
+0.4.1 includes the patch. The ring here carries `f32`, whose `Drop` does not panic.
+
+**Unsafe.** 69 `unsafe` keywords in the published 0.4.1 sources, in `chunks.rs`, `lib.rs`,
+`arc_ring_buffer.rs` and `cache_padded.rs`. They sit in the ring index and the chunk types.
+Continuous integration runs Miri, including the tree-borrows model (1 September 2026).
+
+**MSRV.** 1.38, below this workspace.
+
+**Dependencies.** None.
+
+**Evidence.** [Repository](https://github.com/mgeier/rtrb) ·
+[0.4.1](https://crates.io/crates/rtrb/0.4.1) ·
+[releases](https://github.com/mgeier/rtrb/releases) ·
+[RUSTSEC-2026-0274](https://rustsec.org/advisories/RUSTSEC-2026-0274.html)
