@@ -10,6 +10,15 @@ every change to output is listed here with its measured effect.
 
 ### Added
 
+- Bounded resampler and OS-mixer resampling reporting (#87): `Resampler32` caps the FFT block
+  size at 4,096 frames on the reduced ratio and falls back to rubato's windowed-sinc resampler
+  for odd or co-prime ratios (rejecting invalid rates, channel counts and ratios above 64:1),
+  with a co-prime rate test and a `resampler_rate` fuzz target in `fuzz/`. `dsdamp-sink` adds
+  `MixerResampling` on `StreamInfo` (WASAPI shared mode opens at the `GetMixFormat` rate and
+  reports the exact mixer rate; CoreAudio checks the device rate after opening; Linux ALSA
+  `default` / PipeWire / PulseAudio report `MayResample`), `OutputInfo::describe()` displays
+  both engine and OS-mixer resampling, and `dsdamp-cli` prints it.
+
 - Chromecast and other Cast devices (#77): `dsdamp-netout`'s `cast` module finds devices with
   mDNS (mdns-sd), speaks the Cast v2 protocol itself (length-prefixed protobuf messages with
   JSON payloads over TLS through rustls with the ring provider: connection, heartbeat,

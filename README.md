@@ -39,10 +39,12 @@ While it plays, type a key and Enter: `p` pause or resume, `s` stop, `n` next, `
 
 `play` uses the system's default output (`--output system`): speakers, headphones, or Bluetooth
 earbuds once the system routes them. The operating system's mixer handles the stream, so this
-path is never bit-perfect, and DSD is converted to PCM first (the output line says so). Tracks
-whose rate the device does not take are resampled, and a mono track plays on both channels of
-a stereo pair. Building needs the ALSA development files on Linux (`alsa-lib-devel` on Fedora
-and RHEL, `libasound2-dev` on Debian and Ubuntu). `--output null` plays into nothing, for tests.
+path is never bit-perfect, and DSD is converted to PCM first (the output line says so, along
+with whether dsdamp resampled and what is known about OS-mixer resampling). Tracks whose rate
+the device does not take are resampled (with a bounded FFT resampler for standard ratios and a
+windowed-sinc fallback for odd ratios), and a mono track plays on both channels of a stereo
+pair. Building needs the ALSA development files on Linux (`alsa-lib-devel` on Fedora and RHEL,
+`libasound2-dev` on Debian and Ubuntu). `--output null` plays into nothing, for tests.
 
 To play on a Sonos speaker on the same network:
 

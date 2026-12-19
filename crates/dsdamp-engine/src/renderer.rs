@@ -3,6 +3,7 @@
 
 use crate::error::Result;
 use crate::source::{Source, khz};
+pub use dsdamp_sink::pcm::MixerResampling;
 use dsdamp_sink::pcm::{PcmSink, Shared, StreamSpec};
 use std::fmt;
 use std::sync::Arc;
@@ -18,12 +19,47 @@ pub struct OutputInfo {
     pub device: String,
     /// What the device receives, for example `PCM 48 kHz, 2 ch`.
     pub format: String,
+    /// The stream's sample rate in frames per second, when known.
+    pub rate: Option<u32>,
+    /// The track's PCM rate when the engine resampled it to reach `rate`.
+    pub resampled_from: Option<u32>,
+    /// What is known about resampling in the operating system's mixer behind this output.
+    pub mixer: MixerResampling,
 }
 
 impl OutputInfo {
     /// The output `device` receiving `format`; for renderers outside this crate.
     pub fn new(device: impl Into<String>, format: impl Into<String>) -> OutputInfo {
-        OutputInfo { device: device.into(), format: format.into() }
+        OutputInfo {
+            device: device.into(),
+            format: format.into(),
+            rate: None,
+            resampled_from: None,
+            mixer: MixerResampling::None,
+        }
+    }
+
+    /// One line for display, including whether the engine resampled and what is known about
+    /// resampling in the operating system's mixer.
+    pub fn describe(&self) -> String {
+        let mut s = self.format.clone();
+        if let Some(from) = self.resampled_from {
+            s.push_str(&format!(", resampled from {}", khz(from)));
+        }
+        match self.mixer {
+            MixerResampling::None => {}
+            MixerResampling::Known { rate } if self.rate == Some(rate) => {
+                s.push_str(&format!(", OS mixer at {}", khz(rate)));
+            }
+            MixerResampling::Known { rate } => {
+                s.push_str(&format!(", OS mixer resamples to {}", khz(rate)));
+            }
+            MixerResampling::MayResample => {
+                s.push_str(", OS mixer may resample");
+            }
+            _ => {}
+        }
+        s
     }
 }
 
@@ -113,6 +149,9 @@ impl<S: PcmSink> Renderer for LocalRenderer<S> {
         let out = OutputInfo {
             device: stream.info.device.clone(),
             format: format!("PCM {}, {} ch", khz(stream.info.rate), stream.info.channels),
+            rate: Some(stream.info.rate),
+            resampled_from: (stream.info.rate != info.rate).then_some(info.rate),
+            mixer: stream.info.mixer,
         };
         let (shared, rate, stream_channels) =
             (Arc::clone(stream.shared()), stream.info.rate, stream.info.channels);
@@ -170,5 +209,58 @@ impl<S: PcmSink> Renderer for LocalRenderer<S> {
             position: Duration::from_secs_f64(played as f64 / f64::from(p.rate.max(1))),
             finished: pushed != u64::MAX && played >= pushed,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_info_describe_reports_engine_and_os_mixer_resampling() {
+        let direct = OutputInfo {
+            device: "null".to_owned(),
+            format: "PCM 44.1 kHz, 2 ch".to_owned(),
+            rate: Some(44_100),
+            resampled_from: None,
+            mixer: MixerResampling::None,
+        };
+        assert_eq!(direct.describe(), "PCM 44.1 kHz, 2 ch");
+
+        let engine_only = OutputInfo {
+            device: "null".to_owned(),
+            format: "PCM 48 kHz, 2 ch".to_owned(),
+            rate: Some(48_000),
+            resampled_from: Some(44_100),
+            mixer: MixerResampling::None,
+        };
+        assert_eq!(engine_only.describe(), "PCM 48 kHz, 2 ch, resampled from 44.1 kHz");
+
+        let mixer_same = OutputInfo {
+            device: "speakers".to_owned(),
+            format: "PCM 48 kHz, 2 ch".to_owned(),
+            rate: Some(48_000),
+            resampled_from: Some(44_100),
+            mixer: MixerResampling::Known { rate: 48_000 },
+        };
+        assert_eq!(mixer_same.describe(), "PCM 48 kHz, 2 ch, resampled from 44.1 kHz, OS mixer at 48 kHz");
+
+        let mixer_diff = OutputInfo {
+            device: "speakers".to_owned(),
+            format: "PCM 44.1 kHz, 2 ch".to_owned(),
+            rate: Some(44_100),
+            resampled_from: None,
+            mixer: MixerResampling::Known { rate: 48_000 },
+        };
+        assert_eq!(mixer_diff.describe(), "PCM 44.1 kHz, 2 ch, OS mixer resamples to 48 kHz");
+
+        let mixer_unknown = OutputInfo {
+            device: "default".to_owned(),
+            format: "PCM 44.1 kHz, 2 ch".to_owned(),
+            rate: Some(44_100),
+            resampled_from: None,
+            mixer: MixerResampling::MayResample,
+        };
+        assert_eq!(mixer_unknown.describe(), "PCM 44.1 kHz, 2 ch, OS mixer may resample");
     }
 }

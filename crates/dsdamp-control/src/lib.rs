@@ -18,7 +18,7 @@
 //! ```
 
 pub use dsdamp_engine::player::{Command, Event, State, Status};
-pub use dsdamp_engine::renderer::{OutputInfo, Renderer};
+pub use dsdamp_engine::renderer::{MixerResampling, OutputInfo, Renderer};
 pub use dsdamp_engine::source::{Container, Encoding, TrackInfo};
 pub use dsdamp_engine::{Error, Result};
 
