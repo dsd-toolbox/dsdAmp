@@ -7,11 +7,15 @@
 
 use crate::error::{Error, Result};
 use crate::http;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 /// The SSDP multicast address.
 const SSDP_ADDR: ([u8; 4], u16) = ([239, 255, 255, 250], 1900);
+/// How far from the `&` its `;` may be.
+const MAX_ENTITY: usize = 12;
+/// The most distinct descriptions kept from one address.
+const MAX_PER_SOURCE: usize = 4;
 /// The longest SSDP datagram read.
 const MAX_DATAGRAM: usize = 2048;
 
@@ -31,14 +35,36 @@ pub fn escape(s: &str) -> String {
     out
 }
 
-/// Undoes [`escape`], and numeric character references. Unknown entities stay as written.
+/// Makes text from a device safe to show: control characters (C0, DEL and C1, which include
+/// ESC, the start of terminal escape sequences) are removed. Tab, CR and LF become a space,
+/// so words stay apart.
+pub fn plain(s: &str) -> String {
+    s.chars()
+        .filter_map(|c| match c {
+            '\t' | '\r' | '\n' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect()
+}
+
+/// Undoes [`escape`], and numeric character references, and removes control characters (see
+/// [`plain`]) from the result, including any a numeric reference such as `&#27;` made.
+/// Unknown entities stay as written.
 pub fn unescape(s: &str) -> String {
+    plain(&decode(s))
+}
+
+fn decode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let Some(end) = rest.find(';').filter(|&e| e <= 12) else {
+        // Look ahead a bounded distance only: a scan to the end of the text for every `&`
+        // is quadratic on a hostile reply.
+        let window = &rest.as_bytes()[..rest.len().min(MAX_ENTITY + 1)];
+        let Some(end) = window.iter().position(|&b| b == b';') else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -185,6 +211,18 @@ pub struct SsdpReply {
     pub usn: String,
     /// The search target answered.
     pub st: String,
+    /// The address the datagram came from (`None` for a reply parsed without one).
+    pub source: Option<IpAddr>,
+}
+
+impl SsdpReply {
+    /// The description URL, if it can be trusted: an `http://` URL with no control character
+    /// whose host is an address on the local network and is the address the reply came from.
+    /// A device may not point the player at another host.
+    pub fn trusted_location(&self) -> Option<http::HttpUrl> {
+        let url = http::lan_url(&self.location)?;
+        (http::authority_ip(&url.authority) == self.source.filter(|s| http::is_lan_ip(*s))).then_some(url)
+    }
 }
 
 /// Parses an SSDP search answer (`HTTP/1.1 200 OK` and headers); `None` if it is not one.
@@ -205,7 +243,7 @@ pub fn parse_ssdp(datagram: &[u8]) -> Option<SsdpReply> {
             _ => {}
         }
     }
-    Some(SsdpReply { location: location?, usn, st })
+    Some(SsdpReply { location: location?, usn, st, source: None })
 }
 
 /// Searches the local network for `target` for `wait`, returning each answer once.
@@ -226,9 +264,12 @@ pub fn search(target: &str, wait: Duration) -> Result<Vec<SsdpReply>> {
     while let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) {
         sock.set_read_timeout(Some(left))?;
         match sock.recv_from(&mut buf) {
-            Ok((n, _)) => {
-                if let Some(r) = parse_ssdp(&buf[..n]) {
-                    if !found.iter().any(|f| f.location == r.location) && found.len() < 256 {
+            Ok((n, from)) => {
+                if let Some(mut r) = parse_ssdp(&buf[..n]) {
+                    r.source = Some(from.ip());
+                    let same = |f: &&SsdpReply| f.location == r.location;
+                    let from_here = found.iter().filter(|f| f.source == r.source).count();
+                    if found.iter().find(same).is_none() && found.len() < 256 && from_here < MAX_PER_SOURCE {
                         found.push(r);
                     }
                 }
@@ -253,6 +294,48 @@ mod tests {
         assert_eq!(unescape("&#65;&#x42;&bogus;&"), "AB&bogus;&");
     }
 
+    /// Work on hostile input must stay linear: a reply is at most 1 MiB.
+    fn assert_fast(what: &str, f: impl FnOnce()) {
+        // Quadratic work on these inputs takes tens of seconds even in a release build.
+        let limit = if cfg!(debug_assertions) { Duration::from_secs(2) } else { Duration::from_millis(100) };
+        let t = Instant::now();
+        f();
+        assert!(t.elapsed() < limit, "{what} took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn unescape_is_linear() {
+        let amps = "&".repeat(1 << 20);
+        assert_fast("unescape of 1 MiB of &", || assert_eq!(unescape(&amps).len(), amps.len()));
+        let long = format!("&{}; &#65;", "a".repeat(1 << 20));
+        assert_fast("unescape of a long entity", || assert_eq!(unescape(&long).len(), long.len() - 4));
+        // An entity of the longest accepted length still decodes; one byte more does not.
+        assert_eq!(unescape("&#x000000041;"), "A");
+        assert_eq!(unescape("&#x0000000041;"), "&#x0000000041;");
+    }
+
+    /// What a hostile device might send: a screen reset, a title change, a clipboard write.
+    const OSC: &str = "\x1b[2J\x1b]0;owned\x07\x1b]52;c;QUJD\x07\u{9b}31m\u{9d}0;x\u{9c}\0\x7f";
+
+    #[test]
+    fn control_characters_are_removed_from_device_text() {
+        assert_eq!(plain(OSC), "[2J]0;owned]52;c;QUJD31m0;x");
+        assert_eq!(plain("a\tb\r\nc"), "a b  c");
+        assert_eq!(plain("Wohnzimmer \u{fc}"), "Wohnzimmer \u{fc}");
+        // Raw, and made by a numeric reference.
+        assert_eq!(unescape(OSC), plain(OSC));
+        assert_eq!(unescape("a&#27;]52;c;AAAA&#7;&#x9b;b&#0;"), "a]52;c;AAAAb");
+        let xml = format!(
+            "<root><roomName>Den{OSC}&#27;[2J</roomName><errorDescription>x&#27;y</errorDescription></root>"
+        );
+        for name in ["roomName", "errorDescription"] {
+            let v = element_text(&xml, name).unwrap();
+            assert!(!v.chars().any(char::is_control), "{name}: {v:?}");
+        }
+        let tag = format!("<a v=\"x{OSC}&#27;\"");
+        assert!(!attribute(&tag, "v").unwrap().chars().any(char::is_control));
+    }
+
     #[test]
     fn elements_and_attributes() {
         let xml = "<root><device><s:roomName>Living &amp; Room</s:roomName><empty/>\
@@ -268,6 +351,34 @@ mod tests {
         assert_eq!(attribute(tags(xml, "ZoneGroupMember")[0].0, "UUID").as_deref(), Some("RINCON_2"));
     }
 
+    fn reply(location: &str, source: &str) -> SsdpReply {
+        SsdpReply {
+            location: location.to_owned(),
+            usn: String::new(),
+            st: String::new(),
+            source: source.parse().ok(),
+        }
+    }
+
+    #[test]
+    fn a_location_must_come_from_the_host_it_names() {
+        let ok = reply("http://10.0.0.2:1400/xml/d.xml", "10.0.0.2");
+        assert_eq!(ok.trusted_location().unwrap().authority, "10.0.0.2:1400");
+        // Another host, on the LAN or not.
+        assert!(reply("http://10.0.0.9:1400/x", "10.0.0.2").trusted_location().is_none());
+        assert!(reply("http://8.8.8.8:80/x", "10.0.0.2").trusted_location().is_none());
+        assert!(reply("http://8.8.8.8:80/x", "8.8.8.8").trusted_location().is_none());
+        // Loopback, even from loopback.
+        assert!(reply("http://127.0.0.1:80/x", "127.0.0.1").trusted_location().is_none());
+        // A name, and a reply with no source.
+        assert!(reply("http://speaker.local:1400/x", "10.0.0.2").trusted_location().is_none());
+        assert!(reply("http://10.0.0.2:1400/x", "").trusted_location().is_none());
+        // Control characters and spaces.
+        for p in ["/a\r\nHost: x", "/a\nGET /", "/a b", "/a\0", "/a\x1b"] {
+            assert!(reply(&format!("http://10.0.0.2:1400{p}"), "10.0.0.2").trusted_location().is_none());
+        }
+    }
+
     #[test]
     fn ssdp_answers() {
         let r = parse_ssdp(
@@ -277,6 +388,7 @@ mod tests {
         .unwrap();
         assert_eq!(r.location, "http://10.0.0.2:1400/xml/device_description.xml");
         assert_eq!(r.usn, "uuid:RINCON_1::urn:x");
+        assert_eq!(r.source, None);
         assert!(parse_ssdp(b"NOTIFY * HTTP/1.1\r\nLOCATION: x\r\n\r\n").is_none());
         assert!(parse_ssdp(b"HTTP/1.1 200 OK\r\n\r\n").is_none());
     }

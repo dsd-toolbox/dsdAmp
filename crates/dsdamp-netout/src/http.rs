@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The largest request or response head accepted.
 pub const MAX_HEAD: usize = 8 * 1024;
@@ -23,9 +23,13 @@ pub const MAX_HEAD: usize = 8 * 1024;
 pub const MAX_BODY: usize = 1 << 20;
 /// Connections served at once.
 const MAX_CONNECTIONS: usize = 32;
+/// Connections served at once for one peer address.
+const MAX_PER_PEER: usize = 4;
+/// How long a client may take to send one whole request head, however it paces its bytes.
+const HEAD_DEADLINE: Duration = Duration::from_secs(10);
 /// Requests served on one connection.
 const MAX_REQUESTS: usize = 1000;
-/// How long a connection may sit idle or a device may take to read.
+/// How long a connection may sit idle before a request starts, or a device may take to read.
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The request methods the server knows.
@@ -158,6 +162,62 @@ pub fn parse_request(buf: &[u8]) -> Result<Option<(Request, usize)>> {
     Ok(Some((Request { method, path: path.to_owned(), range, close }, end)))
 }
 
+/// The limits on the clients of a [`MediaServer`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// The most time a client may take to send one request head, from its first byte.
+    pub head_deadline: Duration,
+    /// Connections served at once for one peer address; more are closed at once.
+    pub per_peer: usize,
+    /// Connections served at once in all.
+    pub total: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits { head_deadline: HEAD_DEADLINE, per_peer: MAX_PER_PEER, total: MAX_CONNECTIONS }
+    }
+}
+
+/// Counts the connections being served, in all and per peer address.
+#[derive(Debug)]
+struct Slots {
+    limits: Limits,
+    peers: Mutex<HashMap<IpAddr, usize>>,
+}
+
+/// A connection's place; it is given back on drop.
+#[derive(Debug)]
+struct Slot {
+    slots: Arc<Slots>,
+    ip: IpAddr,
+}
+
+impl Slots {
+    fn take(self: &Arc<Slots>, ip: IpAddr) -> Option<Slot> {
+        let mut peers = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
+        let total: usize = peers.values().sum();
+        let mine = peers.get(&ip).copied().unwrap_or(0);
+        if total >= self.limits.total || mine >= self.limits.per_peer {
+            return None;
+        }
+        peers.insert(ip, mine + 1);
+        Some(Slot { slots: Arc::clone(self), ip })
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut peers = self.slots.peers.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(n) = peers.get_mut(&self.ip) {
+            *n -= 1;
+            if *n == 0 {
+                peers.remove(&self.ip);
+            }
+        }
+    }
+}
+
 /// A file the server offers.
 #[derive(Debug)]
 struct Media {
@@ -180,6 +240,11 @@ pub struct MediaServer {
 impl MediaServer {
     /// Listens on `ip` (a free port) in a thread of its own.
     pub fn bind(ip: IpAddr) -> Result<MediaServer> {
+        MediaServer::bind_with(ip, Limits::default())
+    }
+
+    /// Like [`MediaServer::bind`], with the given limits on its clients.
+    pub fn bind_with(ip: IpAddr, limits: Limits) -> Result<MediaServer> {
         let listener = TcpListener::bind(SocketAddr::new(ip, 0))?;
         let addr = listener.local_addr()?;
         let files: Catalogue = Arc::default();
@@ -188,7 +253,7 @@ impl MediaServer {
             let (files, stop) = (Arc::clone(&files), Arc::clone(&stop));
             std::thread::Builder::new()
                 .name("dsdamp-media-server".to_owned())
-                .spawn(move || accept_loop(&listener, &files, &stop))?
+                .spawn(move || accept_loop(&listener, &files, &stop, limits))?
         };
         Ok(MediaServer { addr, files, stop, thread: Some(thread), counter: AtomicUsize::new(0) })
     }
@@ -230,7 +295,7 @@ impl Drop for MediaServer {
 }
 
 /// 64 random bits from the standard library's per-process random hash keys and the clock.
-fn random_u64() -> u64 {
+pub(crate) fn random_u64() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
@@ -238,36 +303,44 @@ fn random_u64() -> u64 {
     h.finish()
 }
 
-fn accept_loop(listener: &TcpListener, files: &Catalogue, stop: &AtomicBool) {
-    let active = Arc::new(AtomicUsize::new(0));
+fn accept_loop(listener: &TcpListener, files: &Catalogue, stop: &AtomicBool, limits: Limits) {
+    let slots = Arc::new(Slots { limits, peers: Mutex::default() });
     for conn in listener.incoming() {
         if stop.load(Ordering::Relaxed) {
             return;
         }
         let Ok(conn) = conn else { continue };
-        if active.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
+        let Some(slot) = conn.peer_addr().ok().and_then(|p| slots.take(p.ip())) else {
+            // Too many from this peer (or in all): closed at once, the others are unaffected.
             continue;
-        }
-        active.fetch_add(1, Ordering::Relaxed);
-        let (files, count) = (Arc::clone(files), Arc::clone(&active));
-        let spawned = std::thread::Builder::new().name("dsdamp-media-conn".to_owned()).spawn(move || {
+        };
+        let files = Arc::clone(files);
+        // If the thread cannot start, the closure and with it the slot are dropped.
+        let _ = std::thread::Builder::new().name("dsdamp-media-conn".to_owned()).spawn(move || {
             // A device that goes away mid-transfer is normal; nothing to report.
-            let _ = serve(conn, &files);
-            count.fetch_sub(1, Ordering::Relaxed);
+            let _ = serve(conn, &files, limits.head_deadline);
+            drop(slot);
         });
-        if spawned.is_err() {
-            active.fetch_sub(1, Ordering::Relaxed);
-        }
     }
 }
 
-fn serve(conn: TcpStream, files: &Catalogue) -> std::io::Result<()> {
-    conn.set_read_timeout(Some(IO_TIMEOUT))?;
+/// How long the next read may wait: the idle timeout before a head starts, the time left of
+/// the head's deadline once it has. `None` when the deadline has passed.
+fn read_wait(head_started: Option<Instant>, deadline: Duration) -> Option<Duration> {
+    match head_started {
+        None => Some(IO_TIMEOUT),
+        Some(t) => deadline.checked_sub(t.elapsed()).filter(|d| !d.is_zero()).map(|d| d.min(IO_TIMEOUT)),
+    }
+}
+
+fn serve(conn: TcpStream, files: &Catalogue, head_deadline: Duration) -> std::io::Result<()> {
     conn.set_write_timeout(Some(IO_TIMEOUT))?;
     let mut reader = BufReader::new(conn.try_clone()?);
     let mut out = conn;
     let mut buf = Vec::new();
     for _ in 0..MAX_REQUESTS {
+        // One deadline for the whole head, counted from its first byte.
+        let mut head_started = (!buf.is_empty()).then(Instant::now);
         let req = loop {
             match parse_request(&buf) {
                 Ok(Some((req, used))) => {
@@ -275,10 +348,13 @@ fn serve(conn: TcpStream, files: &Catalogue) -> std::io::Result<()> {
                     break req;
                 }
                 Ok(None) => {
+                    let Some(wait) = read_wait(head_started, head_deadline) else { return Ok(()) };
+                    out.set_read_timeout(Some(wait))?;
                     let chunk = reader.fill_buf()?;
                     if chunk.is_empty() {
                         return Ok(());
                     }
+                    head_started.get_or_insert_with(Instant::now);
                     let n = chunk.len().min(MAX_HEAD);
                     buf.extend_from_slice(&chunk[..n]);
                     reader.consume(n);
@@ -430,9 +506,19 @@ pub struct HttpUrl {
     pub path: String,
 }
 
-/// Splits an `http://` URL; `None` for anything else.
+/// True if `s` holds a control character (CR, LF, NUL, anything below 0x20, DEL, C1) or a
+/// space: such text must never reach a request line or a header.
+fn has_control(s: &str) -> bool {
+    s.chars().any(|c| c.is_control() || c == ' ')
+}
+
+/// Splits an `http://` URL; `None` for anything else, and for a URL with a control character
+/// or a space in it (it would split or smuggle a request).
 pub fn parse_url(url: &str) -> Option<HttpUrl> {
-    let rest = url.trim().strip_prefix("http://")?;
+    if has_control(url) {
+        return None;
+    }
+    let rest = url.strip_prefix("http://")?;
     let (auth, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
@@ -448,7 +534,33 @@ pub fn parse_url(url: &str) -> Option<HttpUrl> {
     Some(HttpUrl { authority, path: path.to_owned() })
 }
 
-/// Sends one request (`Connection: close`) and reads the whole response.
+/// True for an address on the local network: private (10/8, 172.16/12, 192.168/16), link-local
+/// or unique-local IPv6. Loopback, unspecified, multicast and public addresses are not.
+pub fn is_lan_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => a.is_private() || a.is_link_local(),
+        IpAddr::V6(a) => {
+            let first = a.segments()[0];
+            (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// The IP address a `host:port` authority names; `None` for a host name.
+pub fn authority_ip(authority: &str) -> Option<IpAddr> {
+    authority.parse::<SocketAddr>().ok().map(|a| a.ip())
+}
+
+/// Like [`parse_url`], but only for a URL whose host is an IP address on the local network:
+/// what a device may point the player at.
+pub fn lan_url(url: &str) -> Option<HttpUrl> {
+    let u = parse_url(url)?;
+    authority_ip(&u.authority).is_some_and(is_lan_ip).then_some(u)
+}
+
+/// Sends one request (`Connection: close`) and reads the whole response, all within
+/// `timeout` (a slow trickle does not extend it). The method, path, authority and headers
+/// must hold no control character or space, so nothing can be added to the request.
 pub fn request(
     authority: &str,
     method: &str,
@@ -457,13 +569,26 @@ pub fn request(
     body: &[u8],
     timeout: Duration,
 ) -> Result<Response> {
+    let deadline = Instant::now() + timeout;
+    let clean = has_control(method)
+        || has_control(path)
+        || has_control(authority)
+        || headers.iter().any(|(k, v)| has_control(k) || v.chars().any(char::is_control));
+    if clean {
+        return Err(Error::Protocol("control character in a request".to_owned()));
+    }
+    let left = || {
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| Error::Protocol("the device took too long to answer".to_owned()))
+    };
     let addr = authority
         .to_socket_addrs()?
         .next()
         .ok_or_else(|| Error::Protocol(format!("no address for {authority}")))?;
-    let mut conn = TcpStream::connect_timeout(&addr, timeout)?;
-    conn.set_read_timeout(Some(timeout))?;
-    conn.set_write_timeout(Some(timeout))?;
+    let mut conn = TcpStream::connect_timeout(&addr, left()?)?;
+    conn.set_write_timeout(Some(left()?))?;
     let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n");
     for (k, v) in headers {
         head.push_str(&format!("{k}: {v}\r\n"));
@@ -474,7 +599,13 @@ pub fn request(
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
-        let n = conn.read(&mut chunk)?;
+        conn.set_read_timeout(Some(left()?))?;
+        let n = conn.read(&mut chunk).map_err(|e| match e.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+                Error::Protocol("the device took too long to answer".to_owned())
+            }
+            _ => e.into(),
+        })?;
         buf.extend_from_slice(&chunk[..n]);
         if let Some(r) = parse_response(&buf, n == 0)? {
             return Ok(r);
@@ -554,6 +685,165 @@ mod tests {
         assert_eq!(parse_url("http://host").unwrap().authority, "host:80");
         assert!(parse_url("https://host/").is_none());
         assert!(parse_url("http://user@host/").is_none());
+        // Anything that could end the request line or add a header is refused.
+        for bad in [
+            "http://10.0.0.2:1400/a\r\nX: y",
+            "http://10.0.0.2:1400/a\nGET /b",
+            "http://10.0.0.2:1400/a b",
+            "http://10.0.0.2:1400/a\0",
+            "http://10.0.0.2:1400/a\x1b[2J",
+            "http://10.0.0.2:1400/a\u{85}",
+            "http://10.0.0.2 :1400/",
+            "http://10.0.0.2:1400/a\x7f",
+        ] {
+            assert!(parse_url(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_lan_addresses_are_trusted() {
+        for good in [
+            "http://10.1.2.3:1400/d.xml",
+            "http://172.16.0.9:1400/d.xml",
+            "http://192.168.1.5/d.xml",
+            "http://169.254.3.4:80/",
+            "http://[fd00::1]:1400/",
+            "http://[fe80::1]:1400/",
+        ] {
+            assert!(lan_url(good).is_some(), "{good}");
+        }
+        for bad in [
+            "http://127.0.0.1:1400/",
+            "http://[::1]:1400/",
+            "http://0.0.0.0:1400/",
+            "http://8.8.8.8:1400/",
+            "http://172.32.0.1:1400/",
+            "http://224.0.0.251:1400/",
+            "http://[2001:db8::1]:1400/",
+            "http://speaker.example:1400/",
+            "http://192.168.1.5:1400/a b",
+        ] {
+            assert!(lan_url(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn requests_refuse_control_characters() {
+        let t = Duration::from_secs(1);
+        // Refused before any connection is made, so the address is never tried.
+        let a = "10.255.255.1:9";
+        for (m, p) in [("GET", "/a\r\nX: y"), ("GET", "/a b"), ("GE\nT", "/"), ("GET", "/\0")] {
+            assert!(matches!(request(a, m, p, &[], b"", t), Err(Error::Protocol(_))), "{m:?} {p:?}");
+        }
+        let hdr = [("X-A", "b\r\nX-B: c")];
+        assert!(matches!(request(a, "GET", "/", &hdr, b"", t), Err(Error::Protocol(_))));
+        assert!(matches!(request("10.0.0.1:80\r\nX: y", "GET", "/", &[], b"", t), Err(Error::Protocol(_))));
+    }
+
+    #[test]
+    fn a_request_has_one_deadline() {
+        // A server that sends a byte every 100 ms never finishes its head.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            while c.write_all(b"H").is_ok() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let t = Instant::now();
+        let r = request(&addr.to_string(), "GET", "/", &[], b"", Duration::from_millis(500));
+        assert!(r.is_err());
+        assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
+    }
+
+    fn test_server(limits: Limits) -> (MediaServer, String) {
+        let dir = std::env::temp_dir().join(format!("dsdamp-netout-limits-{}", random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.bin");
+        std::fs::write(&path, b"0123456789").unwrap();
+        let server = MediaServer::bind_with(IpAddr::from([127, 0, 0, 1]), limits).unwrap();
+        let url = server.publish(path, "audio/flac", "flac");
+        (server, url)
+    }
+
+    /// True if the server has closed `c` (end of stream or a reset) within `within`.
+    fn closed_within(c: &mut TcpStream, within: Duration) -> bool {
+        c.set_read_timeout(Some(within)).unwrap();
+        let mut b = [0u8; 16];
+        match c.read(&mut b) {
+            Ok(n) => n == 0,
+            Err(e) => !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut),
+        }
+    }
+
+    #[test]
+    fn a_slow_head_is_dropped_at_the_deadline() {
+        let limits = Limits { head_deadline: Duration::from_millis(400), ..Limits::default() };
+        let (server, _) = test_server(limits);
+        let mut c = TcpStream::connect(server.addr()).unwrap();
+        let t = Instant::now();
+        // One byte every 100 ms keeps every single read well inside the 30 s idle timeout.
+        while t.elapsed() < Duration::from_secs(5) {
+            if c.write_all(b"G").is_err() || closed_within(&mut c, Duration::from_millis(100)) {
+                break;
+            }
+        }
+        let took = t.elapsed();
+        assert!(
+            took >= Duration::from_millis(300) && took < Duration::from_secs(2),
+            "dropped after {took:?}"
+        );
+    }
+
+    #[test]
+    fn a_fifth_connection_from_one_peer_is_refused() {
+        let (server, url) = test_server(Limits::default());
+        let u = parse_url(&url).unwrap();
+        let mut held: Vec<TcpStream> = (0..MAX_PER_PEER)
+            .map(|_| {
+                let mut c = TcpStream::connect(server.addr()).unwrap();
+                c.write_all(b"G").unwrap();
+                c
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(200));
+        let mut fifth = TcpStream::connect(server.addr()).unwrap();
+        assert!(closed_within(&mut fifth, Duration::from_secs(2)), "the fifth connection was kept");
+        // Those held are still open, and a slot freed is served again.
+        assert!(!closed_within(&mut held[0], Duration::from_millis(100)));
+        held.pop();
+        let t = Instant::now();
+        let served = loop {
+            match request(&u.authority, "GET", &u.path, &[], b"", Duration::from_secs(2)) {
+                Ok(r) => break r,
+                Err(_) if t.elapsed() < Duration::from_secs(5) => {
+                    std::thread::sleep(Duration::from_millis(50))
+                }
+                Err(e) => panic!("not served after a slot was freed: {e}"),
+            }
+        };
+        assert_eq!(served.status, 200);
+    }
+
+    #[test]
+    fn the_cap_is_per_peer() {
+        let slots = Arc::new(Slots {
+            limits: Limits { per_peer: 2, total: 5, ..Limits::default() },
+            peers: Mutex::default(),
+        });
+        let (a, b) = (IpAddr::from([10, 0, 0, 1]), IpAddr::from([10, 0, 0, 2]));
+        let held: Vec<_> = (0..2).map(|_| slots.take(a).unwrap()).collect();
+        assert!(slots.take(a).is_none());
+        // Another peer is still served, until the total is reached.
+        let others: Vec<_> = (0..2).map(|_| slots.take(b).unwrap()).collect();
+        assert!(slots.take(b).is_none());
+        let fifth = slots.take(IpAddr::from([10, 0, 0, 3]));
+        assert!(fifth.is_some());
+        assert!(slots.take(IpAddr::from([10, 0, 0, 4])).is_none(), "the total cap");
+        drop(held);
+        assert!(slots.take(a).is_some());
+        drop(others);
     }
 
     #[test]

@@ -8,6 +8,13 @@ every change to output is listed here with its measured effect.
 
 ## Unreleased
 
+### Changed
+
+- Network outputs (Sonos, Cast): hardened input handling. Device text is bounded and has control
+  characters removed; description and coordinator URLs are checked; discovery runs in parallel
+  under one deadline; the media server limits head time and connections per peer; track files
+  live in a private per-run directory. No audio output changes.
+
 ### Added
 
 - Resampler lifecycle (#89): gapless playback across consecutive same-rate tracks sharing one

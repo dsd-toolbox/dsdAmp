@@ -8,13 +8,14 @@ use crate::encode::encode;
 use crate::error::{Error, Result};
 use crate::http::{self, MediaServer};
 use crate::upnp::{self, attribute, element_text, escape, tags};
+use crate::workdir::WorkDir;
 use dsdamp_engine::renderer::{OutputInfo, Progress, Renderer};
 use dsdamp_engine::source::{Source, khz};
-use std::fs::File;
 use std::io::BufWriter;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// What Sonos plays: FLAC up to 48 kHz.
@@ -25,6 +26,10 @@ const ZONE_TOPOLOGY: &str = "urn:schemas-upnp-org:service:ZoneGroupTopology:1";
 const ZONE_CONTROL: &str = "/ZoneGroupTopology/Control";
 const SEARCH_TARGET: &str = "urn:schemas-upnp-org:device:ZonePlayer:1";
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// How long fetching the descriptions of the speakers that answered may take, in all.
+const FETCH_DEADLINE: Duration = Duration::from_secs(10);
+/// Descriptions fetched at once.
+const FETCH_WORKERS: usize = 8;
 /// How often the speaker is asked how far it has got.
 const POLL_EVERY: Duration = Duration::from_secs(1);
 /// How long a speaker may take to start a track.
@@ -56,20 +61,52 @@ pub fn parse_description(xml: &str, authority: &str) -> Option<SonosDevice> {
 }
 
 /// Finds the Sonos speakers that answer within `wait`, sorted by room name. Bridges and
-/// Boosts (which play nothing) are left out.
+/// Boosts (which play nothing) are left out. Only a description URL that names the address
+/// the reply came from, on the local network, is fetched; the fetches run in parallel and the
+/// whole discovery ends 10 s after the search.
 pub fn discover(wait: Duration) -> Result<Vec<SonosDevice>> {
-    let mut found = Vec::new();
-    for reply in upnp::search(SEARCH_TARGET, wait)? {
-        let Some(url) = http::parse_url(&reply.location) else { continue };
-        let Ok(r) = http::request(&url.authority, "GET", &url.path, &[], b"", TIMEOUT) else { continue };
-        let Some(d) = parse_description(&String::from_utf8_lossy(&r.body), &url.authority) else { continue };
+    let urls: Vec<http::HttpUrl> =
+        upnp::search(SEARCH_TARGET, wait)?.iter().filter_map(upnp::SsdpReply::trusted_location).collect();
+    let mut found: Vec<SonosDevice> = Vec::new();
+    for d in fetch_descriptions(&urls, Instant::now() + FETCH_DEADLINE, FETCH_WORKERS) {
         let silent = ["Bridge", "Boost"].iter().any(|m| d.model.contains(m));
-        if !silent && !found.iter().any(|f: &SonosDevice| f.uuid == d.uuid) {
+        if !silent && !found.iter().any(|f| f.uuid == d.uuid) {
             found.push(d);
         }
     }
     found.sort_by_key(|a| a.name.to_lowercase());
     Ok(found)
+}
+
+/// Fetches and reads the descriptions at `urls`, `workers` at a time, starting no fetch after
+/// `deadline` and ending every fetch by it. Devices come back in the order of `urls`.
+fn fetch_descriptions(urls: &[http::HttpUrl], deadline: Instant, workers: usize) -> Vec<SonosDevice> {
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<(usize, SonosDevice)>> = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers.min(urls.len()) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(url) = urls.get(i) else { return };
+                    let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
+                    else {
+                        return;
+                    };
+                    let Ok(r) = http::request(&url.authority, "GET", &url.path, &[], b"", TIMEOUT.min(left))
+                    else {
+                        continue;
+                    };
+                    if let Some(d) = parse_description(&String::from_utf8_lossy(&r.body), &url.authority) {
+                        done.lock().unwrap_or_else(PoisonError::into_inner).push((i, d));
+                    }
+                }
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, d)| d).collect()
 }
 
 /// The speaker named `name` (case-insensitive), or the only one if `name` is `None`.
@@ -91,11 +128,12 @@ pub fn find(name: Option<&str>, wait: Duration) -> Result<SonosDevice> {
 /// In a `GetZoneGroupState` reply, the `host:port` of the coordinator of the group that
 /// `uuid` belongs to.
 pub fn coordinator_in(zone_state: &str, uuid: &str) -> Option<String> {
-    for (tag, after) in tags(zone_state, "ZoneGroup") {
-        let coord = attribute(tag, "Coordinator")?;
-        let end = zone_state[after..].find("</ZoneGroup>").map_or(zone_state.len(), |e| after + e);
-        let group = &zone_state[after..end];
-        let members = tags(group, "ZoneGroupMember");
+    let groups = tags(zone_state, "ZoneGroup");
+    for (i, &(tag, after)) in groups.iter().enumerate() {
+        // A group runs to the start of the next one, so every byte is scanned once.
+        let end = groups.get(i + 1).map_or(zone_state.len(), |&(_, next)| next);
+        let Some(coord) = attribute(tag, "Coordinator") else { continue };
+        let members = tags(&zone_state[after..end], "ZoneGroupMember");
         if !members.iter().any(|(m, _)| attribute(m, "UUID").as_deref() == Some(uuid)) {
             continue;
         }
@@ -103,7 +141,8 @@ pub fn coordinator_in(zone_state: &str, uuid: &str) -> Option<String> {
             .iter()
             .find(|(m, _)| attribute(m, "UUID").as_deref() == Some(coord.as_str()))
             .and_then(|(m, _)| attribute(m, "Location"))?;
-        return http::parse_url(&location).map(|u| u.authority);
+        // Like a reply's own URL, the coordinator's must be on the local network.
+        return http::lan_url(&location).map(|u| u.authority);
     }
     None
 }
@@ -182,7 +221,7 @@ pub struct SonosRenderer {
     /// Where AVTransport commands go.
     transport: String,
     server: Option<MediaServer>,
-    dir: PathBuf,
+    dir: Option<WorkDir>,
     current: Option<Current>,
     tracks: u64,
 }
@@ -191,8 +230,7 @@ impl SonosRenderer {
     /// A renderer for `device`.
     pub fn new(device: SonosDevice) -> SonosRenderer {
         let transport = transport_authority(&device);
-        let dir = std::env::temp_dir().join(format!("dsdamp-sonos-{}", std::process::id()));
-        SonosRenderer { device, transport, server: None, dir, current: None, tracks: 0 }
+        SonosRenderer { device, transport, server: None, dir: None, current: None, tracks: 0 }
     }
 
     fn call(&self, action: &str, args: &[(&str, &str)]) -> Result<String> {
@@ -209,11 +247,14 @@ impl SonosRenderer {
     }
 
     fn begin(&mut self, mut source: Box<dyn Source>) -> Result<OutputInfo> {
-        std::fs::create_dir_all(&self.dir)?;
+        if self.dir.is_none() {
+            self.dir = Some(WorkDir::create("sonos")?);
+        }
+        let dir = self.dir.as_ref().ok_or_else(|| Error::Protocol("work directory".to_owned()))?;
         self.tracks += 1;
-        let file = self.dir.join(format!("track-{}.flac", self.tracks));
+        let (created, file) = dir.create_file(&format!("track-{}.flac", self.tracks))?;
         let title = source.info().title.clone();
-        let out = BufWriter::new(File::create(&file)?);
+        let out = BufWriter::new(created);
         let encoded = encode(source.as_mut(), MAX_RATE, out, &AtomicBool::new(false));
         let enc = match encoded {
             Ok((enc, _)) => enc,
@@ -258,7 +299,6 @@ impl SonosRenderer {
 impl Drop for SonosRenderer {
     fn drop(&mut self) {
         self.stop();
-        let _ = std::fs::remove_dir(&self.dir);
     }
 }
 
@@ -353,6 +393,80 @@ mod tests {
         assert_eq!(coordinator_in(state, "RINCON_B").as_deref(), Some("10.0.0.5:1400"));
         assert_eq!(coordinator_in(state, "RINCON_C").as_deref(), Some("10.0.0.7:1400"));
         assert_eq!(coordinator_in(state, "RINCON_Z"), None);
+    }
+
+    #[test]
+    fn group_coordinators_are_found_in_linear_time() {
+        let state = "<ZoneGroup Coordinator=\"a\">".repeat(1_000_000 / 26);
+        let t = Instant::now();
+        assert_eq!(coordinator_in(&state, "RINCON_X"), None);
+        let limit = if cfg!(debug_assertions) { Duration::from_secs(2) } else { Duration::from_millis(100) };
+        assert!(t.elapsed() < limit, "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn a_coordinator_location_must_be_on_the_lan() {
+        let state = |loc: &str| {
+            format!(
+                "<ZoneGroup Coordinator=\"RINCON_A\"><ZoneGroupMember UUID=\"RINCON_A\" Location=\"{loc}\"/>\
+                 <ZoneGroupMember UUID=\"RINCON_B\" Location=\"http://10.0.0.6:1400/x\"/></ZoneGroup>"
+            )
+        };
+        assert!(coordinator_in(&state("http://10.0.0.5:1400/x"), "RINCON_B").is_some());
+        for bad in [
+            "http://8.8.8.8:1400/x",
+            "http://127.0.0.1:631/x",
+            "http://speaker:1400/x",
+            "http://10.0.0.5:1400/a b",
+            "http://10.0.0.5:1400/a&#10;GET /",
+        ] {
+            assert_eq!(coordinator_in(&state(bad), "RINCON_B"), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn descriptions_are_fetched_in_parallel_under_one_deadline() {
+        // Twenty servers that accept and never answer: one after another they would take
+        // twenty timeouts; in parallel under a deadline the whole fetch ends with it.
+        let listeners: Vec<_> =
+            (0..20).map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap()).collect();
+        let urls: Vec<http::HttpUrl> = listeners
+            .iter()
+            .map(|l| http::HttpUrl {
+                authority: l.local_addr().unwrap().to_string(),
+                path: "/d.xml".to_owned(),
+            })
+            .collect();
+        let t = Instant::now();
+        let found = fetch_descriptions(&urls, Instant::now() + Duration::from_millis(400), 8);
+        assert!(found.is_empty());
+        assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn descriptions_from_several_speakers_are_all_read() {
+        let servers: Vec<_> = (0..6)
+            .map(|n| {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let addr = listener.local_addr().unwrap();
+                std::thread::spawn(move || {
+                    let (mut c, _) = listener.accept().unwrap();
+                    let mut buf = [0u8; 1024];
+                    let _ = std::io::Read::read(&mut c, &mut buf);
+                    let xml = format!(
+                        "<root><device><roomName>R{n}</roomName><UDN>uuid:RINCON_{n}</UDN></device></root>"
+                    );
+                    let _ = std::io::Write::write_all(
+                        &mut c,
+                        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{xml}", xml.len()).as_bytes(),
+                    );
+                });
+                http::HttpUrl { authority: addr.to_string(), path: "/d.xml".to_owned() }
+            })
+            .collect();
+        let found = fetch_descriptions(&servers, Instant::now() + Duration::from_secs(10), 3);
+        let names: Vec<&str> = found.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["R0", "R1", "R2", "R3", "R4", "R5"]);
     }
 
     #[test]

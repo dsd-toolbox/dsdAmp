@@ -11,13 +11,14 @@
 use crate::encode::encode;
 use crate::error::{Error, Result};
 use crate::http::MediaServer;
+use crate::upnp::plain;
+use crate::workdir::WorkDir;
 use dsdamp_engine::renderer::{OutputInfo, Progress, Renderer};
 use dsdamp_engine::source::{Source, khz};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
 use serde_json::{Value, json};
-use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::PathBuf;
@@ -178,9 +179,9 @@ pub fn apply_media(payload: &str, view: &mut MediaView) -> Option<i64> {
                     continue;
                 }
                 if let Some(st) = s.get("playerState").and_then(Value::as_str) {
-                    view.state = st.to_owned();
+                    view.state = plain(st);
                 }
-                view.idle_reason = s.get("idleReason").and_then(Value::as_str).unwrap_or_default().to_owned();
+                view.idle_reason = plain(s.get("idleReason").and_then(Value::as_str).unwrap_or_default());
                 if let Some(t) =
                     s.get("currentTime").and_then(Value::as_f64).filter(|t| t.is_finite() && *t >= 0.0)
                 {
@@ -191,7 +192,7 @@ pub fn apply_media(payload: &str, view: &mut MediaView) -> Option<i64> {
         }
         t @ ("LOAD_FAILED" | "LOAD_CANCELLED" | "INVALID_REQUEST") => {
             let reason = v.get("reason").and_then(Value::as_str).unwrap_or_default();
-            view.error = Some(format!("{t} {reason}").trim().to_owned());
+            view.error = Some(format!("{t} {}", plain(reason)).trim().to_owned());
         }
         _ => {}
     }
@@ -545,8 +546,8 @@ pub fn discover(wait: Duration) -> Result<Vec<CastDevice>> {
         let Ok(event) = events.recv_timeout(left) else { break };
         if let mdns_sd::ServiceEvent::ServiceResolved(s) = event {
             let Some(ip) = s.get_addresses_v4().into_iter().next() else { continue };
-            let txt = |k: &str| s.txt_properties.get_property_val_str(k).map(str::to_owned);
-            let name = txt("fn").unwrap_or_else(|| s.get_fullname().to_owned());
+            let txt = |k: &str| s.txt_properties.get_property_val_str(k).map(plain);
+            let name = txt("fn").unwrap_or_else(|| plain(s.get_fullname()));
             let d = CastDevice {
                 name,
                 model: txt("md").unwrap_or_default(),
@@ -591,7 +592,7 @@ pub struct CastRenderer {
     device: CastDevice,
     session: Option<Session>,
     server: Option<MediaServer>,
-    dir: PathBuf,
+    dir: Option<WorkDir>,
     current: Option<Current>,
     tracks: u64,
     connector: Connector,
@@ -606,12 +607,11 @@ impl std::fmt::Debug for CastRenderer {
 impl CastRenderer {
     /// A renderer for `device`; it connects when the first track starts.
     pub fn new(device: CastDevice) -> CastRenderer {
-        let dir = std::env::temp_dir().join(format!("dsdamp-cast-{}", std::process::id()));
         CastRenderer {
             device,
             session: None,
             server: None,
-            dir,
+            dir: None,
             current: None,
             tracks: 0,
             connector: connect,
@@ -626,12 +626,14 @@ impl CastRenderer {
     }
 
     fn begin(&mut self, mut source: Box<dyn Source>) -> Result<OutputInfo> {
-        std::fs::create_dir_all(&self.dir)?;
+        if self.dir.is_none() {
+            self.dir = Some(WorkDir::create("cast")?);
+        }
+        let dir = self.dir.as_ref().ok_or_else(|| Error::Protocol("work directory".to_owned()))?;
         self.tracks += 1;
-        let file = self.dir.join(format!("track-{}.flac", self.tracks));
+        let (created, file) = dir.create_file(&format!("track-{}.flac", self.tracks))?;
         let title = source.info().title.clone();
-        let encoded =
-            encode(source.as_mut(), MAX_RATE, BufWriter::new(File::create(&file)?), &AtomicBool::new(false));
+        let encoded = encode(source.as_mut(), MAX_RATE, BufWriter::new(created), &AtomicBool::new(false));
         let enc = match encoded {
             Ok((enc, _)) => enc,
             Err(e) => {
@@ -671,7 +673,6 @@ impl Drop for CastRenderer {
     fn drop(&mut self) {
         self.stop();
         self.session = None;
-        let _ = std::fs::remove_dir(&self.dir);
     }
 }
 
@@ -730,6 +731,7 @@ impl Renderer for CastRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
 
     #[test]
     fn messages_round_trip() {
@@ -775,6 +777,25 @@ mod tests {
         apply_media(r#"{"type":"LOAD_FAILED","requestId":2}"#, &mut v);
         assert_eq!(v.error.as_deref(), Some("LOAD_FAILED"));
         assert_eq!(apply_media("not json", &mut v), None);
+
+        // Escape sequences in a device's text never reach the terminal.
+        let payload = serde_json::json!({
+            "type": "LOAD_FAILED",
+            "reason": "bad\u{1b}]52;c;QUJD\u{7}\u{1b}[2J\u{9b}x",
+        })
+        .to_string();
+        let mut v = MediaView::default();
+        apply_media(&payload, &mut v);
+        assert_eq!(v.error.as_deref(), Some("LOAD_FAILED bad]52;c;QUJD[2Jx"));
+        let payload = serde_json::json!({
+            "type": "MEDIA_STATUS",
+            "requestId": 1,
+            "status": [{"mediaSessionId": 1, "playerState": "IDLE\u{1b}c", "idleReason": "ERR\u{1b}]0;x\u{7}"}],
+        })
+        .to_string();
+        let mut v = MediaView::default();
+        apply_media(&payload, &mut v);
+        assert_eq!((v.state.as_str(), v.idle_reason.as_str()), ("IDLEc", "ERR]0;x"));
     }
 
     #[test]

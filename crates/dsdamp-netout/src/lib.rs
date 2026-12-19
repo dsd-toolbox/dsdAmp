@@ -18,5 +18,6 @@ pub mod flac;
 pub mod http;
 pub mod sonos;
 pub mod upnp;
+mod workdir;
 
 pub use error::{Error, Result};
