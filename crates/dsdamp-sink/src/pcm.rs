@@ -6,6 +6,8 @@
 //! that and pushes samples into [`PcmStream::producer`]. The output side only copies whole
 //! frames out of the ring with [`fill`]: no allocation, no locks, no I/O. It counts the
 //! frames it played and the callbacks the ring ran dry in, and outputs silence while paused.
+//! A seek marks the samples already committed; [`fill`] drops only that prefix, so samples
+//! pushed after the mark stay even when the callback runs late.
 
 use crate::error::Result;
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -64,7 +66,14 @@ pub struct Shared {
     played: AtomicU64,
     underruns: AtomicU64,
     paused: AtomicBool,
-    flush: AtomicBool,
+    /// Interleaved samples the producer has committed. Only the producer writes this.
+    produced: AtomicU64,
+    /// Interleaved samples the callback has removed, played or discarded. Only the callback
+    /// writes this.
+    consumed: AtomicU64,
+    /// Samples with a write index below this are discarded, not played. The producer stores
+    /// it; the callback loads it.
+    discard_before: AtomicU64,
     needs_rebuild: AtomicBool,
 }
 
@@ -89,15 +98,37 @@ impl Shared {
         self.paused.store(paused, Ordering::Relaxed);
     }
 
-    /// Asks the output callback to discard every frame currently buffered in the ring on its
-    /// next period (used when seeking without reopening the output).
+    /// Records that the producer committed `samples` interleaved samples to the ring.
+    ///
+    /// [`Self::request_flush`] drops samples recorded before the call and keeps samples
+    /// recorded after it. Every commit has to be recorded, or a later flush leaves the
+    /// unrecorded tail in the ring. The output callback does not call this.
+    pub fn record_written(&self, samples: u64) {
+        if samples != 0 {
+            self.produced.fetch_add(samples, Ordering::Release);
+        }
+    }
+
+    /// Asks the output callback to discard samples [recorded](Self::record_written) before
+    /// this call. Samples recorded afterwards stay in the ring and are played, including when
+    /// the callback does not run until after they were pushed.
+    ///
+    /// Call this on the producer thread (the thread that calls [`Self::record_written`]).
+    /// The counters are `u64` sample indexes. The callback carries the discard out with
+    /// atomics only: no allocation, no locks, no I/O. It drops the exact sample count, so a
+    /// partial frame committed before the call is removed with the prefix and the next sample
+    /// is the first one committed after it.
     pub fn request_flush(&self) {
-        self.flush.store(true, Ordering::Release);
+        // Sequenced after this thread's `record_written` releases, so the callback's Acquire
+        // load also sees those commits in the ring.
+        let end = self.produced.load(Ordering::Relaxed);
+        self.discard_before.store(end, Ordering::Release);
     }
 
     /// Whether a requested ring flush has not yet been carried out by the output callback.
     pub fn flush_pending(&self) -> bool {
-        self.flush.load(Ordering::Acquire)
+        let discard_before = self.discard_before.load(Ordering::Acquire);
+        self.consumed.load(Ordering::Acquire) < discard_before
     }
 
     /// Marks the stream as invalidated (for example after a device change or format switch) so
@@ -112,36 +143,67 @@ impl Shared {
     }
 }
 
+/// Drops samples committed before the latest [`Shared::request_flush`].
+///
+/// The count is in samples, not whole frames, so a partial frame at the mark is dropped
+/// with the prefix. Returns how many samples were dropped. Real-time safe: no allocation,
+/// no locks, no I/O.
+fn discard_prefix(ring: &mut Consumer<f32>, shared: &Shared) -> u64 {
+    let discard_before = shared.discard_before.load(Ordering::Acquire);
+    let consumed = shared.consumed.load(Ordering::Relaxed);
+    if consumed >= discard_before {
+        return 0;
+    }
+    let want = usize::try_from(discard_before - consumed).unwrap_or(usize::MAX);
+    let n = want.min(ring.slots());
+    if n == 0 {
+        return 0;
+    }
+    let Ok(chunk) = ring.read_chunk(n) else {
+        return 0;
+    };
+    chunk.commit_all();
+    shared.consumed.fetch_add(n as u64, Ordering::Release);
+    n as u64
+}
+
+/// Whether samples marked for discard are still in the ring, or not yet visible to it.
+fn discard_outstanding(shared: &Shared) -> bool {
+    let discard_before = shared.discard_before.load(Ordering::Acquire);
+    shared.consumed.load(Ordering::Relaxed) < discard_before
+}
+
 /// Copies whole frames from `ring` into `out` (interleaved, `channels` per frame), filling
 /// the rest with silence. Real-time safe: no allocation, no locks, no I/O. Returns the frames
 /// copied.
+///
+/// Samples committed before the latest [`Shared::request_flush`] are dropped first and are
+/// not counted as played or as an underrun. Samples committed after that mark are copied.
 pub fn fill(ring: &mut Consumer<f32>, shared: &Shared, channels: usize, out: &mut [f32]) -> usize {
     let channels = channels.max(1);
-    if shared.flush.swap(false, Ordering::AcqRel) {
-        let avail = ring.slots();
-        if avail > 0 {
-            if let Ok(chunk) = ring.read_chunk(avail) {
-                chunk.commit_all();
-            }
-        }
-        out.fill(0.0);
-        return 0;
-    }
-    if shared.is_paused() {
+    let discarded = discard_prefix(ring, shared);
+    // Still-marked samples that could not be dropped yet must not be played, and neither
+    // must anything past them: that would put the read cursor into the middle of the prefix.
+    if discard_outstanding(shared) || shared.is_paused() {
         out.fill(0.0);
         return 0;
     }
     let wanted = out.len() / channels;
     let frames = (ring.slots() / channels).min(wanted);
     let samples = frames * channels;
-    if let Ok(chunk) = ring.read_chunk(samples) {
-        let (a, b) = chunk.as_slices();
-        out[..a.len()].copy_from_slice(a);
-        out[a.len()..a.len() + b.len()].copy_from_slice(b);
-        chunk.commit_all();
+    if samples > 0 {
+        if let Ok(chunk) = ring.read_chunk(samples) {
+            let (a, b) = chunk.as_slices();
+            out[..a.len()].copy_from_slice(a);
+            out[a.len()..a.len() + b.len()].copy_from_slice(b);
+            chunk.commit_all();
+            shared.consumed.fetch_add(samples as u64, Ordering::Release);
+        }
     }
     out[samples..].fill(0.0);
-    if frames < wanted {
+    // Silence written in place of a discarded prefix is not an underrun. A short read that
+    // also played some kept frames is.
+    if frames < wanted && (frames > 0 || discarded == 0) {
         shared.underruns.fetch_add(1, Ordering::Relaxed);
     }
     shared.played.fetch_add(frames as u64, Ordering::Release);
@@ -404,6 +466,7 @@ mod tests {
             p.push(v).unwrap();
         }
         let shared = Shared::default();
+        shared.record_written(4);
         shared.request_flush();
         assert!(shared.flush_pending());
         let mut out = [9.0f32; 4];
@@ -413,6 +476,77 @@ mod tests {
         assert_eq!(c.slots(), 0);
         assert_eq!(shared.played_frames(), 0);
         assert_eq!(shared.underruns(), 0);
+    }
+
+    #[test]
+    fn fill_keeps_samples_written_after_a_flush_the_callback_has_not_run() {
+        // The seek race: the producer marks a flush, then pushes the post-seek audio, and
+        // only then does the callback run. The prefix is dropped; the new samples play.
+        let (mut p, mut c) = RingBuffer::<f32>::new(16);
+        let shared = Shared::default();
+        for v in [1.0, 1.0] {
+            p.push(v).unwrap();
+        }
+        shared.record_written(2);
+        let mut played = [9.0f32; 2];
+        assert_eq!(fill(&mut c, &shared, 2, &mut played), 1);
+        assert_eq!(played, [1.0, 1.0]);
+
+        for v in [3.0, 3.0] {
+            p.push(v).unwrap();
+        }
+        shared.record_written(2);
+        shared.request_flush();
+        assert!(shared.flush_pending());
+        for v in [2.0, 2.0, 2.0, 2.0] {
+            p.push(v).unwrap();
+        }
+        shared.record_written(4);
+
+        let mut out = [9.0f32; 4];
+        assert_eq!(fill(&mut c, &shared, 2, &mut out), 2);
+        assert_eq!(out, [2.0, 2.0, 2.0, 2.0]);
+        assert!(!shared.flush_pending());
+        assert_eq!(shared.played_frames(), 3);
+        assert_eq!(shared.underruns(), 0);
+        assert_eq!(c.slots(), 0);
+    }
+
+    #[test]
+    fn fill_drops_a_partial_frame_committed_before_the_flush() {
+        let (mut p, mut c) = RingBuffer::<f32>::new(8);
+        let shared = Shared::default();
+        for v in [1.0, 1.0, 1.0] {
+            p.push(v).unwrap();
+        }
+        shared.record_written(3);
+        shared.request_flush();
+        for v in [2.0, 2.0] {
+            p.push(v).unwrap();
+        }
+        shared.record_written(2);
+        let mut out = [9.0f32; 2];
+        assert_eq!(fill(&mut c, &shared, 2, &mut out), 1);
+        assert_eq!(out, [2.0, 2.0]);
+        assert_eq!(c.slots(), 0);
+        assert_eq!(shared.played_frames(), 1);
+        assert!(!shared.flush_pending());
+    }
+
+    #[test]
+    fn flush_before_any_commit_does_not_drop_samples_written_later() {
+        let (mut p, mut c) = RingBuffer::<f32>::new(8);
+        let shared = Shared::default();
+        shared.request_flush();
+        assert!(!shared.flush_pending());
+        for v in [4.0, 5.0] {
+            p.push(v).unwrap();
+        }
+        shared.record_written(2);
+        let mut out = [9.0f32; 2];
+        assert_eq!(fill(&mut c, &shared, 2, &mut out), 1);
+        assert_eq!(out, [4.0, 5.0]);
+        assert_eq!(shared.played_frames(), 1);
     }
 
     #[test]
