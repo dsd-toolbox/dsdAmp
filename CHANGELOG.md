@@ -15,10 +15,19 @@ every change to output is listed here with its measured effect.
   or allocation on the callback) and keeps samples pushed after that mark. The seek still waits
   at most 250 ms for a prompt callback, then continues. When the callback runs within that
   wait, the played audio is unchanged.
+- Cast (#95): when the receiver app quits (idle timeout, another sender), its transport id and
+  media session are dropped, so the next track launches the app again instead of loading to
+  the dead session and timing out.
 - Sonos (#99): a speaker's zone group reply is followed only to a coordinator that discovery
   found (same UUID and address); otherwise commands go to the speaker itself.
 
 ### Changed
+
+- Playback keys (#92): one keymap table (`crates/dsdamp-cli/keymap.toml`) drives the command
+  line and the help text, and lists the terminal UI and the skin window for when they are
+  built. The command line keeps `b` previous, `s` stop and `f`/`r` seek 10 s, and gains `z`
+  previous, `v` stop, `x` play and `c` pause. `R` repeat and `S` shuffle are recognized and
+  reported as not available yet. Space then Enter toggles pause. No audio output changes.
 
 - Network outputs (Sonos, Cast): hardened input handling. Device text is bounded and has control
   characters removed; description and coordinator URLs are checked; discovery runs in parallel
