@@ -1,5 +1,8 @@
 //! What a UPnP device sends back: SSDP answers, device descriptions, SOAP replies and Sonos
 //! zone group state.
+//!
+//! Run it with a time limit, so a quadratic parser fails the run instead of hanging it:
+//! `cargo +nightly fuzz run upnp_reply -- -timeout=5 -max_len=1048576`.
 #![no_main]
 
 use dsdamp_netout::sonos::{coordinator_in, parse_clock, parse_description};

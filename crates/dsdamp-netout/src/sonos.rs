@@ -91,11 +91,12 @@ pub fn find(name: Option<&str>, wait: Duration) -> Result<SonosDevice> {
 /// In a `GetZoneGroupState` reply, the `host:port` of the coordinator of the group that
 /// `uuid` belongs to.
 pub fn coordinator_in(zone_state: &str, uuid: &str) -> Option<String> {
-    for (tag, after) in tags(zone_state, "ZoneGroup") {
-        let coord = attribute(tag, "Coordinator")?;
-        let end = zone_state[after..].find("</ZoneGroup>").map_or(zone_state.len(), |e| after + e);
-        let group = &zone_state[after..end];
-        let members = tags(group, "ZoneGroupMember");
+    let groups = tags(zone_state, "ZoneGroup");
+    for (i, &(tag, after)) in groups.iter().enumerate() {
+        // A group runs to the start of the next one, so every byte is scanned once.
+        let end = groups.get(i + 1).map_or(zone_state.len(), |&(_, next)| next);
+        let Some(coord) = attribute(tag, "Coordinator") else { continue };
+        let members = tags(&zone_state[after..end], "ZoneGroupMember");
         if !members.iter().any(|(m, _)| attribute(m, "UUID").as_deref() == Some(uuid)) {
             continue;
         }
@@ -353,6 +354,15 @@ mod tests {
         assert_eq!(coordinator_in(state, "RINCON_B").as_deref(), Some("10.0.0.5:1400"));
         assert_eq!(coordinator_in(state, "RINCON_C").as_deref(), Some("10.0.0.7:1400"));
         assert_eq!(coordinator_in(state, "RINCON_Z"), None);
+    }
+
+    #[test]
+    fn group_coordinators_are_found_in_linear_time() {
+        let state = "<ZoneGroup Coordinator=\"a\">".repeat(1_000_000 / 26);
+        let t = Instant::now();
+        assert_eq!(coordinator_in(&state, "RINCON_X"), None);
+        let limit = if cfg!(debug_assertions) { Duration::from_secs(2) } else { Duration::from_millis(100) };
+        assert!(t.elapsed() < limit, "took {:?}", t.elapsed());
     }
 
     #[test]

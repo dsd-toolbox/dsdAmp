@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 /// The SSDP multicast address.
 const SSDP_ADDR: ([u8; 4], u16) = ([239, 255, 255, 250], 1900);
+/// How far from the `&` its `;` may be.
+const MAX_ENTITY: usize = 12;
 /// The longest SSDP datagram read.
 const MAX_DATAGRAM: usize = 2048;
 
@@ -38,7 +40,10 @@ pub fn unescape(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let Some(end) = rest.find(';').filter(|&e| e <= 12) else {
+        // Look ahead a bounded distance only: a scan to the end of the text for every `&`
+        // is quadratic on a hostile reply.
+        let window = &rest.as_bytes()[..rest.len().min(MAX_ENTITY + 1)];
+        let Some(end) = window.iter().position(|&b| b == b';') else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -251,6 +256,26 @@ mod tests {
         let s = "a<b>&\"c'd";
         assert_eq!(unescape(&escape(s)), s);
         assert_eq!(unescape("&#65;&#x42;&bogus;&"), "AB&bogus;&");
+    }
+
+    /// Work on hostile input must stay linear: a reply is at most 1 MiB.
+    fn assert_fast(what: &str, f: impl FnOnce()) {
+        // Quadratic work on these inputs takes tens of seconds even in a release build.
+        let limit = if cfg!(debug_assertions) { Duration::from_secs(2) } else { Duration::from_millis(100) };
+        let t = Instant::now();
+        f();
+        assert!(t.elapsed() < limit, "{what} took {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn unescape_is_linear() {
+        let amps = "&".repeat(1 << 20);
+        assert_fast("unescape of 1 MiB of &", || assert_eq!(unescape(&amps).len(), amps.len()));
+        let long = format!("&{}; &#65;", "a".repeat(1 << 20));
+        assert_fast("unescape of a long entity", || assert_eq!(unescape(&long).len(), long.len() - 4));
+        // An entity of the longest accepted length still decodes; one byte more does not.
+        assert_eq!(unescape("&#x000000041;"), "A");
+        assert_eq!(unescape("&#x0000000041;"), "&#x0000000041;");
     }
 
     #[test]
