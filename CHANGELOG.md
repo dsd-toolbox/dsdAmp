@@ -18,6 +18,12 @@ every change to output is listed here with its measured effect.
 
 ### Changed
 
+- Playback keys (#92): one keymap table (`crates/dsdamp-cli/keymap.toml`) drives the command
+  line and the help text, and lists the terminal UI and the skin window for when they are
+  built. The command line keeps `b` previous, `s` stop and `f`/`r` seek 10 s, and gains `z`
+  previous, `v` stop, `x` play and `c` pause. `R` repeat and `S` shuffle are recognized and
+  reported as not available yet. Space then Enter toggles pause. No audio output changes.
+
 - Network outputs (Sonos, Cast): hardened input handling. Device text is bounded and has control
   characters removed; description and coordinator URLs are checked; discovery runs in parallel
   under one deadline; the media server limits head time and connections per peer; track files
