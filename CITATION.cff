@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use dsdamp in your work, please cite it as below."
+title: "dsdamp"
+type: software
+authors:
+  - name: "The dsdamp authors"
+repository-code: "https://github.com/dsd-toolbox/dsdamp"
+url: "https://github.com/dsd-toolbox/dsdamp"
+abstract: "A bit-perfect native DSD player up to DSD1024 with real-time conversion, a Winamp 2.x-style skinned GUI and a terminal UI over one shared core."
+# The libraries are MIT OR Apache-2.0 and the programs GPL-3.0-or-later (README.md, "Licence
+# and credits"). Zenodo reads `license` as a single string, so the programs' licence is given.
+license: GPL-3.0-or-later
+version: "0.0.0"
+keywords:
+  - DSD
+  - DSF
+  - DSDIFF
+  - SACD
+  - audio
+  - player
+  - bit-perfect
+  - Rust

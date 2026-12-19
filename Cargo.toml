@@ -1,0 +1,56 @@
+[workspace]
+resolver = "3"
+# Libraries are MIT OR Apache-2.0; the programs (and later the ASIO backend) are
+# GPL-3.0-or-later. Each crate states its own licence; .github/scripts/deny.sh checks the
+# libraries with deny.toml (permissive only) and the programs with deny-programs.toml.
+members = [
+    "crates/dsdamp-sink",
+    "crates/dsdamp-engine",
+    "crates/dsdamp-control",
+    "crates/dsdamp-cli",
+    "crates/dsdamp",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+# Nothing is published before release 0.1 (after M3); each crate opts in then.
+publish = false
+repository = "https://github.com/dsd-toolbox/dsdamp"
+readme = "README.md"
+
+# [workspace.dependencies] arrives with the first dependency (M1). Toolbox crates are pinned
+# exactly there (dsd2pcm = "=0.2.x", default-features = false): their output bytes may change
+# between minor versions. Program-only dependencies (clap, ratatui, winit) stay in the program
+# crates and never enter a library's tree.
+
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+# unsafe lives in named files only (driver FFI, SIMD dispatch), each allowed there with
+# #[expect(unsafe_code, reason = "...")] and every block carrying a SAFETY comment.
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+# Panics on hostile input are bugs; these catch the common sources.
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+# Every unsafe block and unsafe impl says why it is sound, in a SAFETY comment.
+undocumented_unsafe_blocks = "deny"
+# No function over 200 code lines (clippy.toml).
+too_many_lines = "warn"
+# Local exceptions only as #[expect(lint, reason = "...")], never #[allow].
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+# Preventive performance lints.
+needless_collect = "warn"
+large_enum_variant = "warn"
+large_stack_arrays = "warn"
+large_futures = "warn"
+large_types_passed_by_value = "warn"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"

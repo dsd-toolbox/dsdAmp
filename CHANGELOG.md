@@ -1,0 +1,18 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses
+[semantic versioning](https://semver.org/). Output is deterministic within a release (the
+same version, input and settings give the same bytes on every platform and build profile);
+every change to output is listed here with its measured effect.
+
+## Unreleased
+
+### Added
+
+- The repository (milestone M0): a Cargo workspace with placeholder crates `dsdamp-sink`,
+  `dsdamp-engine`, `dsdamp-control` (MIT OR Apache-2.0), `dsdamp-cli` and `dsdamp`
+  (GPL-3.0-or-later); the workspace lints, `clippy.toml` and `rustfmt.toml`; cargo-deny with
+  one policy for the libraries and one for the programs; `make check`; CI for formatting,
+  clippy, docs, tests on Linux, macOS and Windows, MSRV, cargo-deny, CodeQL, zizmor,
+  dependency review and Scorecard; the project's decisions in `docs/design.md`.

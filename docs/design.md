@@ -1,0 +1,55 @@
+[dsdamp](../README.md) › Design
+
+# Design and decisions
+
+The full plan, with the review of the original proposal, the reuse inventory and the
+milestones, is the dsdAmp development plan (19 December 2026). This page records what the
+repository has decided, each with its reason. Major decisions also get a row in the DSD
+Toolbox's DECISIONS.md.
+
+## Architecture: one core, thin front ends
+
+Every feature lives in the shared core: `dsdamp-engine`, behind the versioned control API in
+`dsdamp-control`. The command line and terminal UI (`dsdamp-cli`), the Winamp-style GUI
+(`dsdamp`) and later the Android remote are clients of that API and hold no playback, library,
+playlist, conversion or settings logic. A feature is done when it is in the core and the
+control API with tests there; each front end then exposes it, and a parity checklist in CI
+fails while one lacks it. The command line's subcommands double as the core's integration
+tests.
+
+## Crates
+
+| Crate | Kind | Licence | Milestone |
+|---|---|---|---|
+| `dsdamp-sink` | library: DSD and PCM frame formats, packers, the `Sink` trait, capture and null sinks; backends behind features | MIT OR Apache-2.0 | M1 |
+| `dsdamp-engine` | library: sources, conversion chain, threads, telemetry; no platform code | MIT OR Apache-2.0 | M2 |
+| `dsdamp-control` | library: the versioned control API | MIT OR Apache-2.0 | M2 |
+| `dsdamp-cli` | program: command line and TUI | GPL-3.0-or-later | M2, M4 |
+| `dsdamp` | program: the skinned GUI (winit + softbuffer + tiny-skia) | GPL-3.0-or-later | M6a |
+| `dsdamp-skin` | library: `.wsz` skins, pixel-exact drawing and hit-testing (fork of g-amp's `gamp-skin` and `gamp-ui`), size-limited and fuzzed | MIT OR Apache-2.0 | M6a, added then |
+| `dsdamp-asio` | library: the ASIO backend, native DSD on Windows | GPL-3.0-or-later | M6b, added then |
+| `dsdamp-net`, `dsdamp-endpoint` | library and program: the network endpoint | MIT OR Apache-2.0; GPL-3.0-or-later | after 1.0 |
+
+The crates that M0 creates are placeholders, so the CI, the lints and both licence policies
+apply from the first line of code.
+
+## Decisions
+
+| Date | Decision | Why |
+|---|---|---|
+| 2026-12-19 | A new repository, `dsd-toolbox/dsdamp`, public, not the empty `dsd-toolbox-app` | The owner decided. dsdamp is its own product; every toolbox repository is public, and CodeQL, Scorecard and rulesets need a public repository on the organisation's plan. |
+| 2026-12-19 | The name is `dsdamp`; the GUI and the CLI/TUI are equal front ends developed side by side over one core | The owner decided, from the lesson of the dsdbox project: one shared core driving every front end is what keeps them at feature parity. |
+| 2026-12-19 | Licence split: libraries MIT OR Apache-2.0; the programs and the ASIO backend GPL-3.0-or-later; enforced by two cargo-deny policies | The owner confirmed. It is the toolbox's own pattern (permissive libraries, GPL sacdfs). Since late 2025 the ASIO SDK is GPL-3.0-or-later or proprietary, so the code built on it must be GPL; keeping it in its own crate leaves every library permissive. The GPL keeps the programs and their derivatives open, while DAC makers and other projects can reuse the libraries. Apache-2.0 is compatible with GPL-3.0 but not GPL-2.0, so the programs take version 3. AGPL is not needed. |
+| 2026-12-19 | cargo-deny runs once per crate, with `deny.toml` (permissive only) for the libraries and `deny-programs.toml` (GPL-3.0-or-later allowed) for the GPL crates; `.github/scripts/deny.sh` picks the policy from each crate's licence | cargo-deny applies one policy per run. With each crate as its own graph root, a library that depends on a GPL crate fails its own run (checked by hand on 2026-12-19 with a throwaway GPL crate). A crate with any other licence fails the script, so a new licence needs a decision first. |
+| 2026-12-19 | GUI: g-amp's MIT `gamp-skin` and `gamp-ui` crates, forked and owned as `dsdamp-skin`, drawn into a winit window through softbuffer and tiny-skia (a pixel buffer); egui only for optional unskinned settings dialogs. Not Tauri, though Tauri is the toolbox's usual desktop UI | The owner decided. Winamp skins are bitmaps with region masks, and g-amp's crates already parse `.wsz` skins and draw and hit-test every window pixel-exactly with no window system and no audio code: a View state in, a Control out, which fits the control API directly. That reuses about 3,400 lines of working Rust instead of rebuilding the skin engine in a web view, keeps the GUI in one language with the core, and the same renderer runs on Android through winit for the remote. The crates are forked rather than depended on because g-amp has one maintainer and they are not on crates.io; the fork adds size limits and a fuzz target (untrusted skins). NeoAmp has no licence, so it is a behaviour reference only; Webamp (MIT) is the reference for skin parsing and layout. Not chosen: Tauri (a second language and a web view for bitmap skins), slint (GPL-3.0-only or its own licences). |
+| 2026-12-19 | Audio output: cpal for PCM; native DSD through direct backends where cpal has none (ALSA, ASIO, CoreAudio) | cpal is the toolbox's decided audio output. Its native DSD formats work on the ALSA host only, and the ASIO host cannot switch a driver into DSD mode, so `dsdamp-sink` adds native-DSD backends beside it and uses cpal for every PCM path. |
+| 2026-12-19 | Before any crate is adopted, its issue tracker is read (response time, oldest unanswered bug, open data-loss bugs, last real fix) and a short vetting note goes in the pull request | The toolbox rule, after a crate with unanswered data-loss bugs cost a day elsewhere. |
+| 2026-12-19 | Edition 2024, MSRV 1.85; CI pins stable 1.100.0 (`RUST_STABLE`) | A new project takes the current edition, as sacdfs did (1.85). The libraries are checked at the MSRV on their own as well as with the whole workspace, so they can keep a lower MSRV if the GUI and TUI stacks later need a newer Rust. |
+| 2026-12-19 | `multiple-versions = "deny"` from the start | The toolbox rule. winit and the GUI stack will need a few `skip` entries, each with its reason beside it. |
+| 2026-12-19 | Nothing is published to crates.io before release 0.1 (after M3) | `publish = false` in the workspace until the release workflow with trusted publishing exists. |
+
+## Open
+
+- Which DAC and OS pair the S1 feasibility spike uses: no DAC is on hand yet (19 December 2026).
+- The binary name of the terminal front end (`dsdamp-cli` for now).
+- Whether the 2026-11-01 "no GPU offload" decision is reopened for real-time playback.

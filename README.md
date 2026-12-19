@@ -1,0 +1,48 @@
+# dsdamp
+
+[![CI](https://github.com/dsd-toolbox/dsdamp/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dsd-toolbox/dsdamp/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/dsd-toolbox/dsdamp/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/dsd-toolbox/dsdamp/actions/workflows/codeql.yml)
+[![MSRV 1.85](https://img.shields.io/badge/MSRV-1.85-orange)](Cargo.toml)
+[![Licence: MIT OR Apache-2.0 / GPL-3.0-or-later](https://img.shields.io/badge/licence-MIT%20OR%20Apache--2.0%20%2F%20GPL--3.0--or--later-blue)](#licence-and-credits)
+
+dsdamp is a bit-perfect audio player for native DSD up to DSD1024, with real-time PCM-to-DSD
+and DSD-to-DSD conversion, built on the DSD Toolbox libraries. It has two equal front ends over
+one shared core: a Winamp 2.x-style skinned GUI and a command line with a full-screen terminal UI.
+
+**Status: milestone M0 (scaffolding).** Nothing plays yet; the crates are placeholders.
+
+## Platforms
+
+| System | How | Guide |
+|---|---|---|
+| Linux, macOS, Windows | Built and tested in CI from source; no release yet (0.1 is planned after milestone M3) | [design](docs/design.md) |
+
+Native DSD output will be claimed only for DAC and OS pairs tested on real hardware.
+
+## Quick start
+
+With Rust 1.85 or later:
+
+<!-- docs-run: skip="no release yet: builds from a clone; the docs tools arrive with 0.1" -->
+```sh
+git clone https://github.com/dsd-toolbox/dsdamp
+cd dsdamp
+cargo run -p dsdamp-cli
+```
+
+## Documentation
+
+- [Design and decisions](docs/design.md): the crates, the architecture and each decision with its reason
+- [Rules for contributors and agents](AGENTS.md)
+- [Changelog](CHANGELOG.md) · [Security policy](SECURITY.md) · [Provenance](PROVENANCE.md)
+
+## Licence and credits
+
+The library crates (`dsdamp-sink`, `dsdamp-engine`, `dsdamp-control`) are licensed under either
+of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. The programs (`dsdamp`,
+`dsdamp-cli`) and, later, the ASIO backend `dsdamp-asio` are licensed under
+[GPL-3.0-or-later](COPYING). The documentation is licensed under
+[CC BY 4.0](LICENSES/CC-BY-4.0.txt). [NOTICE](NOTICE) and [PROVENANCE.md](PROVENANCE.md) list
+what comes from elsewhere.
+
+Part of the [DSD Toolbox](https://github.com/dsd-toolbox/dsd-toolbox).

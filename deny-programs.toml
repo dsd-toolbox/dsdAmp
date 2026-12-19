@@ -1,0 +1,43 @@
+# cargo-deny for the PROGRAM crates (GPL-3.0-or-later: dsdamp, dsdamp-cli, later
+# dsdamp-endpoint) and the GPL library dsdamp-asio. Same rules as deny.toml, plus
+# GPL-3.0-or-later for our own GPL crates. Libraries are checked with deny.toml.
+# .github/scripts/deny.sh runs both: `make deny` locally, the cargo-deny workflow in CI.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+# The libraries' list plus GPL-3.0-or-later (our programs). Apache-2.0 is GPL-3.0 compatible,
+# so the programs take version 3 (not GPL-2.0). MPL-2.0 is file-level
+# copyleft and allowed as a dependency (symphonia, triple_buffer) as long as its files are
+# not modified in our tree.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Unicode-3.0",
+    "Zlib",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MPL-2.0",
+    "GPL-3.0-or-later",
+]
+confidence-threshold = 0.9
+# The list is the policy, not an inventory: a licence no dependency uses yet is fine.
+unused-allowed-license = "allow"
+
+[bans]
+# One version of each crate. Every exception is a `skip` entry with the reason beside it.
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+skip = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

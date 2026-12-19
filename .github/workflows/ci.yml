@@ -1,0 +1,111 @@
+# CI: formatting, clippy, the docs and the unit tests (`make check`, the same script a
+# contributor runs), and the tests on Linux (x86_64, aarch64), macOS (arm64) and Windows
+# (x86_64). MSRV, cargo-deny, CodeQL and zizmor have their own workflows; fuzzing, sanitizers
+# and Miri arrive with the first parser and the first unsafe code (AGENTS.md).
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}  # a new push supersedes the old PR run; main runs finish
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The pinned stable toolchain for CI and releases (bumped by a pull request).
+  RUST_STABLE: 1.100.0
+
+jobs:
+  lint:
+    name: fmt + clippy + docs
+    runs-on: ubuntu-24.04
+    container:
+      # UBI 10 (ubi10/ubi 10.3), pinned by digest.
+      image: registry.access.redhat.com/ubi10/ubi@sha256:1e9193f051ac70582821c8a941325c5053488c54c75cd0c31b577d871ac29dba
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Packages
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc make python3 && dnf clean all
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust (.github/scripts/rust-setup.sh)
+        run: .github/scripts/rust-setup.sh "$RUST_STABLE" rustfmt,clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}  # PRs read main's cache, only main writes it
+          prefix-key: v0-rust-ubi10
+      - name: make check (format, clippy, docs with every warning an error, licences, scripts parse, unit tests)
+        run: make check
+
+  # Linux x86_64 and aarch64 (native arm64 runner), in UBI 10.
+  test-linux:
+    name: tests (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: x86_64-linux, runner: ubuntu-24.04}
+          - {name: aarch64-linux, runner: ubuntu-24.04-arm}
+    container:
+      # UBI 10 (ubi10/ubi 10.3), pinned by digest (an index: amd64 and arm64).
+      image: registry.access.redhat.com/ubi10/ubi@sha256:1e9193f051ac70582821c8a941325c5053488c54c75cd0c31b577d871ac29dba
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Packages
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc && dnf clean all
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust (.github/scripts/rust-setup.sh)
+        run: .github/scripts/rust-setup.sh "$RUST_STABLE"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          prefix-key: v0-rust-ubi10
+      - name: Tests (debug)
+        run: cargo test --workspace --locked
+      - name: Tests (release)
+        run: cargo test --workspace --locked --release
+
+  # macOS arm64 and Windows x86_64, on the runners' own rustup.
+  test-other:
+    name: tests (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: aarch64-macos, runner: macos-15}
+          - {name: x86_64-windows, runner: windows-2025}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_STABLE" --profile minimal
+          rustup default "$RUST_STABLE"
+          rustc -vV
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Tests (debug)
+        run: cargo test --workspace --locked
+      - name: Tests (release)
+        run: cargo test --workspace --locked --release
