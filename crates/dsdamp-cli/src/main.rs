@@ -20,7 +20,7 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Cmd {
     /// Play files in order. Type a key and Enter while playing: p pause/resume, s stop,
-    /// n next, b previous, q quit; Enter alone shows the position.
+    /// n next, b previous, f forward 10s, r back 10s, q quit; Enter alone shows the position.
     Play {
         /// Where to play.
         #[arg(long, short, value_enum, default_value_t = Output::System)]
@@ -162,12 +162,20 @@ fn play(
                 "s" => session.send(Command::Stop)?,
                 "n" => session.send(Command::Next)?,
                 "b" => session.send(Command::Previous)?,
+                "f" => {
+                    let pos = session.state().position.saturating_add(Duration::from_secs(10));
+                    session.send(Command::Seek(pos))?;
+                }
+                "r" => {
+                    let pos = session.state().position.saturating_sub(Duration::from_secs(10));
+                    session.send(Command::Seek(pos))?;
+                }
                 "q" => return Ok(ExitCode::SUCCESS),
                 "" => {
                     let s = session.state();
                     println!("  {} {}", status(s.status), clock(s.position));
                 }
-                other => eprintln!("unknown key {other:?}: p, s, n, b, q"),
+                other => eprintln!("unknown key {other:?}: p, s, n, b, f, r, q"),
             },
             Ok(Input::Closed) | Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {}

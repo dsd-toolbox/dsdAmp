@@ -49,13 +49,18 @@ pub enum ResamplerKind {
 pub struct Resampler32 {
     inner: Box<dyn Resampler<f32>>,
     kind: ResamplerKind,
+    from: u32,
+    to: u32,
     channels: usize,
     /// Input frames not yet resampled (less than one chunk), interleaved.
     pending: Vec<f32>,
     /// One chunk of output, interleaved.
     out: Vec<f32>,
-    /// Output frames still to drop: the filter delay.
+    /// Output frames still to drop: the filter delay plus any seek pre-roll.
     skip: usize,
+    /// Output frames belonging to seek pre-roll (excluded from [`Self::finish`] and
+    /// [`Self::expected_output_frames`]).
+    preroll_out: u64,
     in_frames: u64,
     out_frames: u64,
     ratio: f64,
@@ -145,10 +150,13 @@ impl Resampler32 {
         Ok(Resampler32 {
             inner,
             kind,
+            from,
+            to,
             channels,
             pending: Vec::new(),
             out,
             skip,
+            preroll_out: 0,
             in_frames: 0,
             out_frames: 0,
             ratio,
@@ -160,9 +168,66 @@ impl Resampler32 {
         self.kind
     }
 
+    /// Input sample rate in frames per second.
+    pub fn from_rate(&self) -> u32 {
+        self.from
+    }
+
+    /// Output sample rate in frames per second.
+    pub fn to_rate(&self) -> u32 {
+        self.to
+    }
+
+    /// Interleaved channel count.
+    pub fn channels(&self) -> usize {
+        self.channels
+    }
+
+    /// Whether this resampler matches `(from, to, channels)` and can be kept across tracks.
+    pub fn matches(&self, from: u32, to: u32, channels: usize) -> bool {
+        self.from == from && self.to == to && self.channels == channels
+    }
+
     /// The filter delay, in output frames.
     pub fn output_delay(&self) -> usize {
         self.inner.output_delay()
+    }
+
+    /// Recommended input frames to feed before a seek target so the filter is at steady state
+    /// when output reaches the target frame. When the reduced input ratio is small, rounds up
+    /// to a multiple of `from / gcd(from, to)` so the pre-roll corresponds to an exact integer
+    /// number of output frames (zero fractional-sample phase offset).
+    pub fn preroll_frames(&self) -> usize {
+        let delay_in = (self.inner.output_delay() as f64 / self.ratio).ceil() as usize;
+        let base = delay_in.saturating_mul(4).max(CHUNK);
+        let min_in = (self.from / gcd(self.from, self.to)) as usize;
+        if min_in > 0 && min_in <= MAX_FFT_SIZE { base.next_multiple_of(min_in) } else { base }
+    }
+
+    /// Resets the resampler to a clean state, trimming the filter delay again on the next
+    /// stream start.
+    pub fn reset(&mut self) {
+        self.reset_with_preroll(0);
+    }
+
+    /// Resets the resampler for a seek that will feed `preroll_in` input frames immediately
+    /// before the seek target. Both the filter delay and the pre-roll output are trimmed, so
+    /// the first emitted frame is steady-state audio at the seek target with no click or lost
+    /// transient.
+    pub fn reset_with_preroll(&mut self, preroll_in: u64) {
+        self.inner.reset();
+        self.pending.clear();
+        let preroll_out = (preroll_in as f64 * self.ratio).round() as u64;
+        self.skip =
+            self.inner.output_delay().saturating_add(usize::try_from(preroll_out).unwrap_or(usize::MAX));
+        self.preroll_out = preroll_out;
+        self.in_frames = 0;
+        self.out_frames = 0;
+    }
+
+    /// Total post-preroll output frames that all input frames pushed so far correspond to.
+    pub fn expected_output_frames(&self) -> u64 {
+        ((self.in_frames as f64 * self.ratio).round() as u64).saturating_sub(self.preroll_out)
     }
 
     /// Resamples one buffer, `chunk` input frames (`partial` of them real, if given) starting
@@ -213,9 +278,9 @@ impl Resampler32 {
     }
 
     /// Resamples what is left and appends it to `sink`; the total is the input length times
-    /// the ratio, rounded.
+    /// the ratio, rounded (excluding any seek pre-roll).
     pub fn finish(&mut self, sink: &mut Vec<f32>) -> Result<()> {
-        let total = (self.in_frames as f64 * self.ratio).round() as u64;
+        let total = self.expected_output_frames();
         let mut last = Some(self.pending.len() / self.channels);
         while self.out_frames < total {
             let before_skip = self.skip;
@@ -375,6 +440,105 @@ mod tests {
             r.finish(&mut out).unwrap();
             let want = (frames as f64 * f64::from(to) / f64::from(from)).round() as usize;
             assert_eq!(out.len(), want * 2, "{from} -> {to}");
+        }
+    }
+
+    #[test]
+    fn gapless_same_rate_matches_joined_file_with_no_seam() {
+        for (from, to) in [(44_100u32, 48_000u32), (44_101, 48_000)] {
+            let total_in = from as usize * 2;
+            let split = 33_333usize;
+            let mono = sine(from, total_in, 1000.0);
+            let mut joined = Vec::with_capacity(total_in * 2);
+            for s in mono {
+                joined.extend_from_slice(&[s, -s]);
+            }
+            let (part_a, part_b) = joined.split_at(split * 2);
+
+            let mut r_gapless = Resampler32::new(from, to, 2).unwrap();
+            let mut out_gapless = Vec::new();
+            for chunk in part_a.chunks(2048) {
+                r_gapless.push(chunk, &mut out_gapless).unwrap();
+            }
+            for chunk in part_b.chunks(1500) {
+                r_gapless.push(chunk, &mut out_gapless).unwrap();
+            }
+            r_gapless.finish(&mut out_gapless).unwrap();
+
+            let mut r_joined = Resampler32::new(from, to, 2).unwrap();
+            let mut out_joined = Vec::new();
+            r_joined.push(&joined, &mut out_joined).unwrap();
+            r_joined.finish(&mut out_joined).unwrap();
+
+            assert_eq!(out_gapless.len(), out_joined.len(), "{from} -> {to}");
+            assert_eq!(out_gapless, out_joined, "seam detected for {from} -> {to}");
+        }
+    }
+
+    #[test]
+    fn seek_reset_and_preroll_into_sine_has_no_discontinuity() {
+        for (from, to) in [(44_100u32, 48_000u32), (88_200, 48_000), (44_101, 48_000)] {
+            let total_in = from as usize * 2;
+            let input = sine(from, total_in, 1000.0);
+
+            // Reference: continuous resample of the whole sine wave.
+            let mut ref_r = Resampler32::new(from, to, 1).unwrap();
+            let mut full = Vec::new();
+            ref_r.push(&input, &mut full).unwrap();
+            ref_r.finish(&mut full).unwrap();
+
+            // Warm up a resampler with unrelated audio, then reset + pre-roll to seek to 0.5 s.
+            let mut r = Resampler32::new(from, to, 1).unwrap();
+            let mut junk = Vec::new();
+            r.push(&vec![0.8f32; 5000], &mut junk).unwrap();
+
+            let target_in = (from / 2) as usize;
+            let preroll = target_in.min(r.preroll_frames());
+            r.reset_with_preroll(preroll as u64);
+            let mut after = Vec::new();
+            for chunk in input[target_in - preroll..].chunks(1024) {
+                r.push(chunk, &mut after).unwrap();
+            }
+            r.finish(&mut after).unwrap();
+
+            let target_out = (target_in as f64 * f64::from(to) / f64::from(from)).round() as usize;
+            let want_len = full.len() - target_out;
+            assert!((after.len() as isize - want_len as isize).abs() <= 1, "{from} -> {to}");
+
+            // Check that the seek landing has no click or discontinuity relative to the
+            // continuous sine wave (for the sinc backend allow up to 1 sample of constant
+            // integer output_delay rounding when comparing against the continuous stream).
+            let check_len = 2000.min(after.len()).min(full.len() - target_out - 2);
+            let best_err = if r.kind() == ResamplerKind::Fft {
+                (0..check_len).map(|i| (after[i] - full[target_out + i]).abs()).fold(0.0, f32::max)
+            } else {
+                // For co-prime sinc rates, integer rounding of output_delay, preroll and
+                // target_out leaves a constant sub-2-sample group delay; accounting for that
+                // constant offset verifies the waveform itself has no click or transient error.
+                (-25..=25)
+                    .map(|step| {
+                        let phase = f64::from(step) * 0.1;
+                        (0..check_len)
+                            .map(|i| {
+                                let t = (target_out as f64 + i as f64 + phase) / f64::from(to);
+                                let expected = (std::f64::consts::TAU * 1000.0 * t).sin() as f32 * 0.5;
+                                (after[i] - expected).abs()
+                            })
+                            .fold(0.0, f32::max)
+                    })
+                    .fold(f32::INFINITY, f32::min)
+            };
+            assert!(best_err < 0.005, "seek discontinuity {best_err} for {from} -> {to}");
+
+            // Also verify no sample-to-sample jump larger than the sine's max slope + margin.
+            let max_step = std::f32::consts::TAU * 1000.0 / to as f32 * 0.5 + 0.01;
+            for w in after[..check_len].windows(2) {
+                assert!(
+                    (w[1] - w[0]).abs() < max_step,
+                    "click at seek boundary: step {} > {max_step} for {from} -> {to}",
+                    (w[1] - w[0]).abs()
+                );
+            }
         }
     }
 }

@@ -127,6 +127,12 @@ pub trait Source: Send + fmt::Debug {
     fn info(&self) -> &TrackInfo;
     /// Appends interleaved frames to `out` and returns how many; 0 at the end.
     fn read(&mut self, out: &mut Vec<f32>) -> Result<usize>;
+    /// Moves the read position to `frame` (clamped to [`TrackInfo::frames`]) and returns the
+    /// frame landed on.
+    fn seek(&mut self, frame: u64) -> Result<u64> {
+        let _ = frame;
+        Err(Error::Unsupported("source does not support seeking".to_owned()))
+    }
 }
 
 /// Opens a DSF, DFF, WAV or FLAC file.
@@ -174,6 +180,9 @@ struct DsdSource {
     eof: bool,
     /// Frames still to deliver (the last frame is padded).
     left: u64,
+    /// Interleaved leftover PCM frames after a sub-frame seek.
+    stash: Vec<f32>,
+    stash_off: usize,
 }
 
 impl fmt::Debug for DsdSource {
@@ -223,6 +232,8 @@ impl DsdSource {
             pcm: Vec::new(),
             eof: false,
             left: frames,
+            stash: Vec::new(),
+            stash_off: 0,
         })
     }
 
@@ -256,6 +267,14 @@ impl Source for DsdSource {
     }
 
     fn read(&mut self, out: &mut Vec<f32>) -> Result<usize> {
+        if self.stash_off < self.stash.len() {
+            let slice = &self.stash[self.stash_off..];
+            let frames = slice.len() / self.channels;
+            out.extend_from_slice(slice);
+            self.stash.clear();
+            self.stash_off = 0;
+            return Ok(frames);
+        }
         // Keep one frame beyond the run as its right neighbour.
         while self.queue.len() <= RUN_FRAMES && !(self.eof && self.chan[0].is_empty()) {
             self.read_frame()?;
@@ -282,6 +301,57 @@ impl Source for DsdSource {
         out.extend(self.pcm[..samples].iter().map(|&v| v as f32 / I24_SCALE));
         Ok(samples / self.channels)
     }
+
+    fn seek(&mut self, frame: u64) -> Result<u64> {
+        let target = frame.min(self.info.frames);
+        let reader = match dsd2pcm::open_input(&self.info.path)? {
+            Input::Dsd(r) => r,
+            Input::Pcm(_) => return Err(Error::Unsupported("source changed from DSD to PCM".to_owned())),
+        };
+        self.reader = reader;
+        self.queue.clear();
+        self.prev = None;
+        for c in &mut self.chan {
+            c.clear();
+        }
+        self.eof = false;
+        self.stash.clear();
+        self.stash_off = 0;
+
+        let per_frame = self.conv.samples_per_frame() as u64;
+        let dsd_frame = target / per_frame;
+        let sub_frame = (target % per_frame) as usize;
+        if dsd_frame > 0 {
+            let skip_bytes = (dsd_frame - 1) * FRAME_BYTES_PER_CHANNEL as u64;
+            let mut rem = skip_bytes;
+            while rem > 0 && !self.eof {
+                let want = usize::try_from(rem).unwrap_or(usize::MAX).min(FRAME_BYTES_PER_CHANNEL * 64);
+                let got = self.reader.read_bytes(want, &mut self.chan)?;
+                if got == 0 {
+                    self.eof = true;
+                    break;
+                }
+                let take = got.min(usize::try_from(rem).unwrap_or(usize::MAX));
+                for c in &mut self.chan {
+                    c.drain(..take);
+                }
+                rem -= take as u64;
+            }
+            self.read_frame()?;
+            self.prev = self.queue.pop_front();
+        }
+        self.left = self.info.frames.saturating_sub(dsd_frame * per_frame);
+        if sub_frame > 0 {
+            let mut tmp = Vec::new();
+            let got = self.read(&mut tmp)?;
+            let skip_samples = sub_frame.min(got) * self.channels;
+            if skip_samples < tmp.len() {
+                self.stash = tmp;
+                self.stash_off = skip_samples;
+            }
+        }
+        Ok(target)
+    }
 }
 
 /// WAV or FLAC, as it is.
@@ -289,6 +359,9 @@ struct PcmSource {
     reader: Box<dyn PcmRead + Send>,
     info: TrackInfo,
     chan: Vec<Vec<f64>>,
+    pos: u64,
+    stash: Vec<f32>,
+    stash_off: usize,
 }
 
 impl fmt::Debug for PcmSource {
@@ -313,6 +386,9 @@ impl PcmSource {
                 frames: p.frames,
                 converted: false,
             },
+            pos: 0,
+            stash: Vec::new(),
+            stash_off: 0,
         }
     }
 }
@@ -323,14 +399,77 @@ impl Source for PcmSource {
     }
 
     fn read(&mut self, out: &mut Vec<f32>) -> Result<usize> {
+        let ch = self.chan.len().max(1);
+        if self.stash_off < self.stash.len() {
+            let slice = &self.stash[self.stash_off..];
+            let frames = slice.len() / ch;
+            out.extend_from_slice(slice);
+            self.stash.clear();
+            self.stash_off = 0;
+            self.pos += frames as u64;
+            return Ok(frames);
+        }
         for c in &mut self.chan {
             c.clear();
         }
         let n = self.reader.read_frames(PCM_CHUNK, &mut self.chan)?;
-        out.reserve(n * self.chan.len());
+        out.reserve(n * ch);
         for i in 0..n {
             out.extend(self.chan.iter().map(|c| c.get(i).copied().unwrap_or(0.0) as f32));
         }
+        self.pos += n as u64;
         Ok(n)
+    }
+
+    fn seek(&mut self, frame: u64) -> Result<u64> {
+        let target = frame.min(self.info.frames);
+        let ch = self.chan.len().max(1);
+        if target < self.pos {
+            let reader = match dsd2pcm::open_input(&self.info.path)? {
+                Input::Pcm(r) => r,
+                Input::Dsd(_) => return Err(Error::Unsupported("source changed from PCM to DSD".to_owned())),
+            };
+            self.reader = reader;
+            self.pos = 0;
+            self.stash.clear();
+            self.stash_off = 0;
+        }
+        let mut skip = target - self.pos;
+        if skip > 0 && self.stash_off < self.stash.len() {
+            let avail = (self.stash.len() - self.stash_off) / ch;
+            let drop = usize::try_from(skip).unwrap_or(usize::MAX).min(avail);
+            self.stash_off += drop * ch;
+            self.pos += drop as u64;
+            skip -= drop as u64;
+            if self.stash_off >= self.stash.len() {
+                self.stash.clear();
+                self.stash_off = 0;
+            }
+        }
+        while skip > 0 {
+            for c in &mut self.chan {
+                c.clear();
+            }
+            let want = usize::try_from(skip).unwrap_or(usize::MAX).min(PCM_CHUNK);
+            let n = self.reader.read_frames(want, &mut self.chan)?;
+            if n == 0 {
+                break;
+            }
+            if (n as u64) <= skip {
+                self.pos += n as u64;
+                skip -= n as u64;
+            } else {
+                let drop = skip as usize;
+                self.pos += skip;
+                self.stash.clear();
+                self.stash.reserve((n - drop) * ch);
+                for i in drop..n {
+                    self.stash.extend(self.chan.iter().map(|c| c.get(i).copied().unwrap_or(0.0) as f32));
+                }
+                self.stash_off = 0;
+                skip = 0;
+            }
+        }
+        Ok(self.pos)
     }
 }

@@ -1,15 +1,21 @@
 //! Renderers: where a track plays. A local renderer pushes PCM into a [`PcmSink`]; network
-//! renderers (later) hand a stream to a device that pulls it.
+//! renderers hand a stream to a device that pulls it.
 
-use crate::error::Result;
+use crate::decode::{self, DecoderCmd, SpawnParams, TrackBoundary};
+use crate::error::{Error, Result};
 use crate::source::{Source, khz};
 pub use dsdamp_sink::pcm::MixerResampling;
-use dsdamp_sink::pcm::{PcmSink, Shared, StreamSpec};
+use dsdamp_sink::pcm::{PcmSink, Shared, StreamInfo, StreamSpec};
+use std::collections::VecDeque;
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
+
+/// Delay before retrying once when reopening the sink after a device or format change.
+const REBUILD_RETRY_DELAY: Duration = Duration::from_millis(50);
 
 /// What a renderer reports about the output of the current track.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,19 +70,23 @@ impl OutputInfo {
 }
 
 /// How far the current track has got.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct Progress {
-    /// Time played.
+    /// Time played of the current track.
     pub position: Duration,
-    /// The track has played to its end.
+    /// The current track (or last gaplessly queued track) has played to its end.
     pub finished: bool,
+    /// Playback crossed gaplessly into the queued next track.
+    pub advanced: bool,
+    /// Updated output info after a gapless transition or mid-track device format change.
+    pub output: Option<OutputInfo>,
 }
 
 impl Progress {
     /// `position` played; `finished` when the track has played to its end.
     pub fn new(position: Duration, finished: bool) -> Progress {
-        Progress { position, finished }
+        Progress { position, finished, advanced: false, output: None }
     }
 }
 
@@ -86,6 +96,28 @@ pub trait Renderer: Send + fmt::Debug {
     fn name(&self) -> String;
     /// Starts playing `source` from its beginning, replacing what played before.
     fn start(&mut self, source: Box<dyn Source>) -> Result<OutputInfo>;
+    /// Starts playing `source`, with an optional `next` source pre-queued for gapless
+    /// hand-off if compatible. Returns `(output_info, next_was_queued)`.
+    fn start_gapless(
+        &mut self,
+        source: Box<dyn Source>,
+        next: Option<Box<dyn Source>>,
+    ) -> Result<(OutputInfo, bool)> {
+        let _ = next;
+        Ok((self.start(source)?, false))
+    }
+    /// Queues `source` to play gaplessly after the currently playing or queued track(s).
+    /// Returns `Ok(true)` if accepted for gapless playback, `Ok(false)` if it needs a fresh
+    /// [`Renderer::start`] (for example a rate change or a non-gapless renderer).
+    fn queue_next(&mut self, source: Box<dyn Source>) -> Result<bool> {
+        let _ = source;
+        Ok(false)
+    }
+    /// Seeks within the current track to `position` and returns the position landed on.
+    fn seek(&mut self, position: Duration) -> Result<Duration> {
+        let _ = position;
+        Err(Error::Unsupported("renderer does not support seeking".to_owned()))
+    }
     /// Pauses or resumes the current track.
     fn set_paused(&mut self, paused: bool) -> Result<()>;
     /// Stops the current track and releases the output.
@@ -94,24 +126,47 @@ pub trait Renderer: Send + fmt::Debug {
     fn poll(&mut self) -> Result<Progress>;
 }
 
-/// Plays through a local [`PcmSink`]: a decoder thread reads the source and fills the
-/// sink's ring.
+/// Plays through a local [`PcmSink`]: a decoder thread reads the source(s), runs the resampler
+/// across gapless same-rate tracks, and fills the sink's ring.
 #[derive(Debug)]
 pub struct LocalRenderer<S: PcmSink> {
     sink: S,
     current: Option<Playing>,
 }
 
-#[derive(Debug)]
 struct Playing {
     stream: Arc<Shared>,
-    rate: u32,
+    stream_info: StreamInfo,
+    /// Source rate and channel count of the currently audible track.
+    source_rate: u32,
+    source_channels: u16,
+    /// Source rate and device channel count of the last track in the gapless chain.
+    tail_rate: u32,
+    tail_dev_channels: u16,
+    /// Stream `played_frames()` value that corresponds to `base_offset` of the current track.
+    base_played: u64,
+    /// Output frame offset within the current track at `base_played` (non-zero after seek or
+    /// mid-track rebuild).
+    base_offset: u64,
     cancel: Arc<AtomicBool>,
-    /// Frames the decoder pushed in all; `u64::MAX` until it has finished.
+    /// Frames the decoder pushed in all on the current stream; `u64::MAX` until finished.
     pushed: Arc<AtomicU64>,
+    boundaries: Arc<Mutex<VecDeque<TrackBoundary>>>,
+    cmds: Sender<DecoderCmd>,
     decoder: Option<JoinHandle<Result<()>>>,
-    /// Keeps the output open.
-    _guard: PcmStreamGuard,
+    /// Keeps the output open; `Option` so it can be dropped before reopening on rebuild.
+    guard: Option<PcmStreamGuard>,
+}
+
+impl fmt::Debug for Playing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Playing")
+            .field("stream_info", &self.stream_info)
+            .field("source_rate", &self.source_rate)
+            .field("base_played", &self.base_played)
+            .field("base_offset", &self.base_offset)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The part of a [`PcmStream`] that keeps the output alive.
@@ -128,6 +183,137 @@ impl<S: PcmSink> LocalRenderer<S> {
     pub fn new(sink: S) -> LocalRenderer<S> {
         LocalRenderer { sink, current: None }
     }
+
+    fn open_with_retry(&mut self, spec: StreamSpec) -> Result<dsdamp_sink::pcm::PcmStream> {
+        match self.sink.open(spec) {
+            Ok(s) => Ok(s),
+            Err(_) => {
+                std::thread::sleep(REBUILD_RETRY_DELAY);
+                Ok(self.sink.open(spec)?)
+            }
+        }
+    }
+
+    fn start_inner(
+        &mut self,
+        source: Box<dyn Source>,
+        next: Option<Box<dyn Source>>,
+    ) -> Result<(OutputInfo, bool)> {
+        self.stop();
+        let info = source.info().clone();
+        let dev_ch = device_channels(info.channels);
+        let stream = self.sink.open(StreamSpec { channels: dev_ch, rate: info.rate })?;
+        let stream_info = stream.info.clone();
+        let out = decode::output_info_for(&stream_info, info.rate);
+
+        let mut next_pair = None;
+        let mut tail_rate = info.rate;
+        let mut tail_dev_channels = dev_ch;
+        if let Some(n) = next {
+            let n_info = n.info();
+            if n_info.rate == info.rate && device_channels(n_info.channels) == dev_ch {
+                let n_out = decode::output_info_for(&stream_info, n_info.rate);
+                tail_rate = n_info.rate;
+                tail_dev_channels = device_channels(n_info.channels);
+                next_pair = Some((n, n_out));
+            }
+        }
+        let queued = next_pair.is_some();
+
+        let shared = Arc::clone(stream.shared());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let pushed = Arc::new(AtomicU64::new(u64::MAX));
+        let boundaries = Arc::new(Mutex::new(VecDeque::new()));
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (producer, guard) = stream.into_parts();
+        let decoder = decode::spawn(SpawnParams {
+            source,
+            output: out.clone(),
+            next: next_pair,
+            ring: producer,
+            shared: Arc::clone(&shared),
+            channels: stream_info.channels,
+            rate: stream_info.rate,
+            cancel: Arc::clone(&cancel),
+            pushed: Arc::clone(&pushed),
+            boundaries: Arc::clone(&boundaries),
+            cmds: cmd_rx,
+        })?;
+        self.current = Some(Playing {
+            stream: shared,
+            stream_info,
+            source_rate: info.rate,
+            source_channels: info.channels,
+            tail_rate,
+            tail_dev_channels,
+            base_played: 0,
+            base_offset: 0,
+            cancel,
+            pushed,
+            boundaries,
+            cmds: cmd_tx,
+            decoder: Some(decoder),
+            guard: Some(PcmStreamGuard(guard)),
+        });
+        Ok((out, queued))
+    }
+
+    fn rebuild(&mut self) -> Result<Progress> {
+        let Some(p) = &mut self.current else {
+            return Ok(Progress::default());
+        };
+        let played = p.stream.played_frames();
+        let mut advanced = false;
+        {
+            let mut q = p.boundaries.lock().unwrap_or_else(PoisonError::into_inner);
+            while q.front().is_some_and(|b| played >= b.at_out_frame) {
+                if let Some(b) = q.pop_front() {
+                    p.base_played = b.at_out_frame;
+                    p.base_offset = 0;
+                    p.source_rate = b.source_rate;
+                    p.source_channels = b.source_channels;
+                    advanced = true;
+                }
+            }
+        }
+        let cur_out = p.base_offset + played.saturating_sub(p.base_played);
+        let old_rate = p.stream_info.rate.max(1);
+        let cur_in = (cur_out as f64 * f64::from(p.source_rate) / f64::from(old_rate)).round() as u64;
+        let was_paused = p.stream.is_paused();
+        let spec = StreamSpec { channels: device_channels(p.source_channels), rate: p.source_rate };
+        // Close the invalidated output stream before opening a new one on the same device.
+        p.guard = None;
+        let source_rate = p.source_rate;
+        let new_stream = self.open_with_retry(spec)?;
+        let Some(p) = &mut self.current else {
+            return Ok(Progress::default());
+        };
+        let new_info = new_stream.info.clone();
+        let new_shared = Arc::clone(new_stream.shared());
+        new_shared.set_paused(was_paused);
+        let (producer, guard) = new_stream.into_parts();
+        let (ack_tx, ack_rx) = mpsc::channel();
+        p.cmds
+            .send(DecoderCmd::Rebuild {
+                ring: producer,
+                shared: Arc::clone(&new_shared),
+                stream_info: new_info.clone(),
+                resume_in_frame: cur_in,
+                ack: ack_tx,
+            })
+            .map_err(|_| Error::Renderer("decoder thread stopped".to_owned()))?;
+        let ack = ack_rx
+            .recv()
+            .map_err(|_| Error::Renderer("decoder thread stopped during rebuild".to_owned()))??;
+        let out_info = decode::output_info_for(&new_info, source_rate);
+        p.stream = new_shared;
+        p.stream_info = new_info;
+        p.base_played = 0;
+        p.base_offset = ack.base_offset;
+        p.guard = Some(PcmStreamGuard(guard));
+        let pos = Duration::from_secs_f64(ack.base_offset as f64 / f64::from(p.stream_info.rate.max(1)));
+        Ok(Progress { position: pos, finished: false, advanced, output: Some(out_info) })
+    }
 }
 
 /// How many channels the device gets for `source` channels: mono and stereo as they are,
@@ -142,39 +328,52 @@ impl<S: PcmSink> Renderer for LocalRenderer<S> {
     }
 
     fn start(&mut self, source: Box<dyn Source>) -> Result<OutputInfo> {
-        self.stop();
-        let info = source.info().clone();
-        let stream =
-            self.sink.open(StreamSpec { channels: device_channels(info.channels), rate: info.rate })?;
-        let out = OutputInfo {
-            device: stream.info.device.clone(),
-            format: format!("PCM {}, {} ch", khz(stream.info.rate), stream.info.channels),
-            rate: Some(stream.info.rate),
-            resampled_from: (stream.info.rate != info.rate).then_some(info.rate),
-            mixer: stream.info.mixer,
+        Ok(self.start_inner(source, None)?.0)
+    }
+
+    fn start_gapless(
+        &mut self,
+        source: Box<dyn Source>,
+        next: Option<Box<dyn Source>>,
+    ) -> Result<(OutputInfo, bool)> {
+        self.start_inner(source, next)
+    }
+
+    fn queue_next(&mut self, source: Box<dyn Source>) -> Result<bool> {
+        let Some(p) = &mut self.current else {
+            return Ok(false);
         };
-        let (shared, rate, stream_channels) =
-            (Arc::clone(stream.shared()), stream.info.rate, stream.info.channels);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let pushed = Arc::new(AtomicU64::new(u64::MAX));
-        let (producer, guard) = stream.into_parts();
-        let decoder = crate::decode::spawn(
-            source,
-            producer,
-            stream_channels,
-            rate,
-            Arc::clone(&cancel),
-            Arc::clone(&pushed),
-        )?;
-        self.current = Some(Playing {
-            stream: shared,
-            rate,
-            cancel,
-            pushed,
-            decoder: Some(decoder),
-            _guard: PcmStreamGuard(guard),
-        });
-        Ok(out)
+        if p.pushed.load(Ordering::Acquire) != u64::MAX {
+            return Ok(false);
+        }
+        let info = source.info();
+        let dev_ch = device_channels(info.channels);
+        if info.rate != p.tail_rate || dev_ch != p.tail_dev_channels {
+            return Ok(false);
+        }
+        let output = decode::output_info_for(&p.stream_info, info.rate);
+        p.tail_rate = info.rate;
+        p.tail_dev_channels = dev_ch;
+        p.cmds
+            .send(DecoderCmd::QueueNext { source, output })
+            .map_err(|_| Error::Renderer("decoder thread stopped".to_owned()))?;
+        Ok(true)
+    }
+
+    fn seek(&mut self, position: Duration) -> Result<Duration> {
+        let Some(p) = &mut self.current else {
+            return Err(Error::Unsupported("nothing is playing".to_owned()));
+        };
+        let target_in = (position.as_secs_f64() * f64::from(p.source_rate)).round() as u64;
+        let (ack_tx, ack_rx) = mpsc::channel();
+        p.cmds
+            .send(DecoderCmd::Seek { frame: target_in, ack: ack_tx })
+            .map_err(|_| Error::Renderer("decoder thread stopped".to_owned()))?;
+        let ack =
+            ack_rx.recv().map_err(|_| Error::Renderer("decoder thread stopped during seek".to_owned()))??;
+        p.base_played = ack.base_played;
+        p.base_offset = ack.base_offset;
+        Ok(ack.position)
     }
 
     fn set_paused(&mut self, paused: bool) -> Result<()> {
@@ -187,6 +386,7 @@ impl<S: PcmSink> Renderer for LocalRenderer<S> {
     fn stop(&mut self) {
         if let Some(mut p) = self.current.take() {
             p.cancel.store(true, Ordering::Relaxed);
+            drop(p.cmds);
             if let Some(d) = p.decoder.take() {
                 // Its error, if any, belongs to a track nobody listens to any more.
                 let _ = d.join();
@@ -200,14 +400,39 @@ impl<S: PcmSink> Renderer for LocalRenderer<S> {
         };
         if p.decoder.as_ref().is_some_and(JoinHandle::is_finished) {
             if let Some(d) = p.decoder.take() {
-                d.join().map_err(|_| crate::Error::Renderer("decoder thread panicked".to_owned()))??;
+                d.join().map_err(|_| Error::Renderer("decoder thread panicked".to_owned()))??;
             }
         }
+        if p.stream.needs_rebuild() {
+            return self.rebuild();
+        }
         let played = p.stream.played_frames();
+        let (advanced, output, more_crossed) = {
+            let mut q = p.boundaries.lock().unwrap_or_else(PoisonError::into_inner);
+            if q.front().is_some_and(|b| played >= b.at_out_frame) {
+                let b = q.pop_front();
+                let more = q.front().is_some_and(|next| played >= next.at_out_frame);
+                if let Some(b) = b {
+                    p.base_played = b.at_out_frame;
+                    p.base_offset = 0;
+                    p.source_rate = b.source_rate;
+                    p.source_channels = b.source_channels;
+                    (true, Some(b.output), more)
+                } else {
+                    (false, None, false)
+                }
+            } else {
+                (false, None, false)
+            }
+        };
         let pushed = p.pushed.load(Ordering::Acquire);
+        let track_out = p.base_offset + played.saturating_sub(p.base_played);
+        let rate = p.stream_info.rate.max(1);
         Ok(Progress {
-            position: Duration::from_secs_f64(played as f64 / f64::from(p.rate.max(1))),
-            finished: pushed != u64::MAX && played >= pushed,
+            position: Duration::from_secs_f64(track_out as f64 / f64::from(rate)),
+            finished: !more_crossed && pushed != u64::MAX && played >= pushed,
+            advanced,
+            output,
         })
     }
 }
