@@ -35,8 +35,27 @@ pub fn escape(s: &str) -> String {
     out
 }
 
-/// Undoes [`escape`], and numeric character references. Unknown entities stay as written.
+/// Makes text from a device safe to show: control characters (C0, DEL and C1, which include
+/// ESC, the start of terminal escape sequences) are removed. Tab, CR and LF become a space,
+/// so words stay apart.
+pub fn plain(s: &str) -> String {
+    s.chars()
+        .filter_map(|c| match c {
+            '\t' | '\r' | '\n' => Some(' '),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect()
+}
+
+/// Undoes [`escape`], and numeric character references, and removes control characters (see
+/// [`plain`]) from the result, including any a numeric reference such as `&#27;` made.
+/// Unknown entities stay as written.
 pub fn unescape(s: &str) -> String {
+    plain(&decode(s))
+}
+
+fn decode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(i) = rest.find('&') {
@@ -293,6 +312,28 @@ mod tests {
         // An entity of the longest accepted length still decodes; one byte more does not.
         assert_eq!(unescape("&#x000000041;"), "A");
         assert_eq!(unescape("&#x0000000041;"), "&#x0000000041;");
+    }
+
+    /// What a hostile device might send: a screen reset, a title change, a clipboard write.
+    const OSC: &str = "\x1b[2J\x1b]0;owned\x07\x1b]52;c;QUJD\x07\u{9b}31m\u{9d}0;x\u{9c}\0\x7f";
+
+    #[test]
+    fn control_characters_are_removed_from_device_text() {
+        assert_eq!(plain(OSC), "[2J]0;owned]52;c;QUJD31m0;x");
+        assert_eq!(plain("a\tb\r\nc"), "a b  c");
+        assert_eq!(plain("Wohnzimmer \u{fc}"), "Wohnzimmer \u{fc}");
+        // Raw, and made by a numeric reference.
+        assert_eq!(unescape(OSC), plain(OSC));
+        assert_eq!(unescape("a&#27;]52;c;AAAA&#7;&#x9b;b&#0;"), "a]52;c;AAAAb");
+        let xml = format!(
+            "<root><roomName>Den{OSC}&#27;[2J</roomName><errorDescription>x&#27;y</errorDescription></root>"
+        );
+        for name in ["roomName", "errorDescription"] {
+            let v = element_text(&xml, name).unwrap();
+            assert!(!v.chars().any(char::is_control), "{name}: {v:?}");
+        }
+        let tag = format!("<a v=\"x{OSC}&#27;\"");
+        assert!(!attribute(&tag, "v").unwrap().chars().any(char::is_control));
     }
 
     #[test]

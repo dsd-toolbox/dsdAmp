@@ -11,6 +11,7 @@
 use crate::encode::encode;
 use crate::error::{Error, Result};
 use crate::http::MediaServer;
+use crate::upnp::plain;
 use crate::workdir::WorkDir;
 use dsdamp_engine::renderer::{OutputInfo, Progress, Renderer};
 use dsdamp_engine::source::{Source, khz};
@@ -179,9 +180,9 @@ pub fn apply_media(payload: &str, view: &mut MediaView) -> Option<i64> {
                     continue;
                 }
                 if let Some(st) = s.get("playerState").and_then(Value::as_str) {
-                    view.state = st.to_owned();
+                    view.state = plain(st);
                 }
-                view.idle_reason = s.get("idleReason").and_then(Value::as_str).unwrap_or_default().to_owned();
+                view.idle_reason = plain(s.get("idleReason").and_then(Value::as_str).unwrap_or_default());
                 if let Some(t) =
                     s.get("currentTime").and_then(Value::as_f64).filter(|t| t.is_finite() && *t >= 0.0)
                 {
@@ -192,7 +193,7 @@ pub fn apply_media(payload: &str, view: &mut MediaView) -> Option<i64> {
         }
         t @ ("LOAD_FAILED" | "LOAD_CANCELLED" | "INVALID_REQUEST") => {
             let reason = v.get("reason").and_then(Value::as_str).unwrap_or_default();
-            view.error = Some(format!("{t} {reason}").trim().to_owned());
+            view.error = Some(format!("{t} {}", plain(reason)).trim().to_owned());
         }
         _ => {}
     }
@@ -546,8 +547,8 @@ pub fn discover(wait: Duration) -> Result<Vec<CastDevice>> {
         let Ok(event) = events.recv_timeout(left) else { break };
         if let mdns_sd::ServiceEvent::ServiceResolved(s) = event {
             let Some(ip) = s.get_addresses_v4().into_iter().next() else { continue };
-            let txt = |k: &str| s.txt_properties.get_property_val_str(k).map(str::to_owned);
-            let name = txt("fn").unwrap_or_else(|| s.get_fullname().to_owned());
+            let txt = |k: &str| s.txt_properties.get_property_val_str(k).map(plain);
+            let name = txt("fn").unwrap_or_else(|| plain(s.get_fullname()));
             let d = CastDevice {
                 name,
                 model: txt("md").unwrap_or_default(),
@@ -776,6 +777,25 @@ mod tests {
         apply_media(r#"{"type":"LOAD_FAILED","requestId":2}"#, &mut v);
         assert_eq!(v.error.as_deref(), Some("LOAD_FAILED"));
         assert_eq!(apply_media("not json", &mut v), None);
+
+        // Escape sequences in a device's text never reach the terminal.
+        let payload = serde_json::json!({
+            "type": "LOAD_FAILED",
+            "reason": "bad\u{1b}]52;c;QUJD\u{7}\u{1b}[2J\u{9b}x",
+        })
+        .to_string();
+        let mut v = MediaView::default();
+        apply_media(&payload, &mut v);
+        assert_eq!(v.error.as_deref(), Some("LOAD_FAILED bad]52;c;QUJD[2Jx"));
+        let payload = serde_json::json!({
+            "type": "MEDIA_STATUS",
+            "requestId": 1,
+            "status": [{"mediaSessionId": 1, "playerState": "IDLE\u{1b}c", "idleReason": "ERR\u{1b}]0;x\u{7}"}],
+        })
+        .to_string();
+        let mut v = MediaView::default();
+        apply_media(&payload, &mut v);
+        assert_eq!((v.state.as_str(), v.idle_reason.as_str()), ("IDLEc", "ERR]0;x"));
     }
 
     #[test]
