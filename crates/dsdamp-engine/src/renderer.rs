@@ -20,6 +20,13 @@ pub struct OutputInfo {
     pub format: String,
 }
 
+impl OutputInfo {
+    /// The output `device` receiving `format`; for renderers outside this crate.
+    pub fn new(device: impl Into<String>, format: impl Into<String>) -> OutputInfo {
+        OutputInfo { device: device.into(), format: format.into() }
+    }
+}
+
 /// How far the current track has got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -28,6 +35,13 @@ pub struct Progress {
     pub position: Duration,
     /// The track has played to its end.
     pub finished: bool,
+}
+
+impl Progress {
+    /// `position` played; `finished` when the track has played to its end.
+    pub fn new(position: Duration, finished: bool) -> Progress {
+        Progress { position, finished }
+    }
 }
 
 /// Where tracks play. The player calls these from its own thread, one track at a time.

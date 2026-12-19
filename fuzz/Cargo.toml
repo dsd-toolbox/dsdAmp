@@ -1,0 +1,36 @@
+# Fuzz targets for every parser of outside input (AGENTS.md, "Untrusted input"). Not a
+# workspace member: build with `cargo +nightly fuzz run <target>` from this directory.
+[package]
+name = "dsdamp-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+dsdamp-netout = { path = "../crates/dsdamp-netout" }
+
+[[bin]]
+name = "http_request"
+path = "fuzz_targets/http_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_response"
+path = "fuzz_targets/http_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "upnp_reply"
+path = "fuzz_targets/upnp_reply.rs"
+test = false
+doc = false
+bench = false

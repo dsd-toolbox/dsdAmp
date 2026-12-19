@@ -1,0 +1,22 @@
+[package]
+name = "dsdamp-netout"
+description = "dsdamp's network outputs: speakers that pull a FLAC stream over HTTP (Sonos through UPnP)"
+license = "MIT OR Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+dsdamp-engine.workspace = true
+libflac-sys.workspace = true
+thiserror.workspace = true
+
+
+[dev-dependencies]
+dsd2pcm.workspace = true
+
+[lints]
+workspace = true

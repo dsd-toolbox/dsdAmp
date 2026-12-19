@@ -1,0 +1,381 @@
+//! Sonos speakers: found with SSDP, controlled through UPnP AVTransport, and fed a 24-bit
+//! FLAC file (44.1 or 48 kHz) that they pull from [`crate::http::MediaServer`].
+//!
+//! The first version converts a whole track to a temporary FLAC file before the speaker
+//! starts, so each track starts a few seconds after it is chosen. Volume is the speaker's own.
+
+use crate::encode::encode;
+use crate::error::{Error, Result};
+use crate::http::{self, MediaServer};
+use crate::upnp::{self, attribute, element_text, escape, tags};
+use dsdamp_engine::renderer::{OutputInfo, Progress, Renderer};
+use dsdamp_engine::source::{Source, khz};
+use std::fs::File;
+use std::io::BufWriter;
+use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+/// What Sonos plays: FLAC up to 48 kHz.
+pub const MAX_RATE: u32 = 48_000;
+const AV_TRANSPORT: &str = "urn:schemas-upnp-org:service:AVTransport:1";
+const AV_CONTROL: &str = "/MediaRenderer/AVTransport/Control";
+const ZONE_TOPOLOGY: &str = "urn:schemas-upnp-org:service:ZoneGroupTopology:1";
+const ZONE_CONTROL: &str = "/ZoneGroupTopology/Control";
+const SEARCH_TARGET: &str = "urn:schemas-upnp-org:device:ZonePlayer:1";
+const TIMEOUT: Duration = Duration::from_secs(5);
+/// How often the speaker is asked how far it has got.
+const POLL_EVERY: Duration = Duration::from_secs(1);
+/// How long a speaker may take to start a track.
+const START_GRACE: Duration = Duration::from_secs(30);
+
+/// A Sonos speaker on the network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SonosDevice {
+    /// The room name, as the Sonos app shows it.
+    pub name: String,
+    /// The model, for example `Sonos One`.
+    pub model: String,
+    /// `host:port` of its UPnP services.
+    pub authority: String,
+    /// Its unique id (`RINCON_...`).
+    pub uuid: String,
+}
+
+/// Reads a device description: the room name (or friendly name), model and UUID.
+pub fn parse_description(xml: &str, authority: &str) -> Option<SonosDevice> {
+    let name = element_text(xml, "roomName").or_else(|| element_text(xml, "friendlyName"))?;
+    let uuid = element_text(xml, "UDN")?;
+    Some(SonosDevice {
+        name: name.trim().to_owned(),
+        model: element_text(xml, "modelName").unwrap_or_default().trim().to_owned(),
+        authority: authority.to_owned(),
+        uuid: uuid.trim().trim_start_matches("uuid:").to_owned(),
+    })
+}
+
+/// Finds the Sonos speakers that answer within `wait`, sorted by room name. Bridges and
+/// Boosts (which play nothing) are left out.
+pub fn discover(wait: Duration) -> Result<Vec<SonosDevice>> {
+    let mut found = Vec::new();
+    for reply in upnp::search(SEARCH_TARGET, wait)? {
+        let Some(url) = http::parse_url(&reply.location) else { continue };
+        let Ok(r) = http::request(&url.authority, "GET", &url.path, &[], b"", TIMEOUT) else { continue };
+        let Some(d) = parse_description(&String::from_utf8_lossy(&r.body), &url.authority) else { continue };
+        let silent = ["Bridge", "Boost"].iter().any(|m| d.model.contains(m));
+        if !silent && !found.iter().any(|f: &SonosDevice| f.uuid == d.uuid) {
+            found.push(d);
+        }
+    }
+    found.sort_by_key(|a| a.name.to_lowercase());
+    Ok(found)
+}
+
+/// The speaker named `name` (case-insensitive), or the only one if `name` is `None`.
+pub fn find(name: Option<&str>, wait: Duration) -> Result<SonosDevice> {
+    let all = discover(wait)?;
+    let names = || all.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ");
+    match name {
+        Some(n) => all
+            .iter()
+            .find(|d| d.name.eq_ignore_ascii_case(n))
+            .cloned()
+            .ok_or_else(|| Error::NotFound(format!("{n:?} (found: {})", names()))),
+        None if all.len() == 1 => Ok(all[0].clone()),
+        None if all.is_empty() => Err(Error::NotFound("no Sonos speaker answered".to_owned())),
+        None => Err(Error::NotFound(format!("several speakers, name one with --device: {}", names()))),
+    }
+}
+
+/// In a `GetZoneGroupState` reply, the `host:port` of the coordinator of the group that
+/// `uuid` belongs to.
+pub fn coordinator_in(zone_state: &str, uuid: &str) -> Option<String> {
+    for (tag, after) in tags(zone_state, "ZoneGroup") {
+        let coord = attribute(tag, "Coordinator")?;
+        let end = zone_state[after..].find("</ZoneGroup>").map_or(zone_state.len(), |e| after + e);
+        let group = &zone_state[after..end];
+        let members = tags(group, "ZoneGroupMember");
+        if !members.iter().any(|(m, _)| attribute(m, "UUID").as_deref() == Some(uuid)) {
+            continue;
+        }
+        let location = members
+            .iter()
+            .find(|(m, _)| attribute(m, "UUID").as_deref() == Some(coord.as_str()))
+            .and_then(|(m, _)| attribute(m, "Location"))?;
+        return http::parse_url(&location).map(|u| u.authority);
+    }
+    None
+}
+
+/// Where AVTransport commands for `d` go: the coordinator of its group (a grouped speaker
+/// refuses them itself), or `d` when that can't be told.
+fn transport_authority(d: &SonosDevice) -> String {
+    upnp::soap(&d.authority, ZONE_CONTROL, ZONE_TOPOLOGY, "GetZoneGroupState", &[], TIMEOUT)
+        .ok()
+        .and_then(|xml| element_text(&xml, "ZoneGroupState"))
+        .and_then(|state| coordinator_in(&state, &d.uuid))
+        .unwrap_or_else(|| d.authority.clone())
+}
+
+/// The local address that reaches `authority`.
+fn local_ip_for(authority: &str) -> Result<IpAddr> {
+    let addr: SocketAddr = std::net::ToSocketAddrs::to_socket_addrs(authority)?
+        .next()
+        .ok_or_else(|| Error::NotFound(authority.to_owned()))?;
+    let sock = UdpSocket::bind(SocketAddr::new(
+        if addr.is_ipv4() { IpAddr::from([0, 0, 0, 0]) } else { IpAddr::from([0u16; 8]) },
+        0,
+    ))?;
+    sock.connect(addr)?;
+    Ok(sock.local_addr()?.ip())
+}
+
+/// `H:MM:SS` (or `H:MM:SS.fff`) to a duration.
+pub fn parse_clock(s: &str) -> Option<Duration> {
+    let mut parts = s.trim().split(':');
+    let (h, m, sec) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let secs: f64 = sec.parse().ok()?;
+    let (h, m) = (h.parse::<u64>().ok()?, m.parse::<u64>().ok()?);
+    if h > 1_000_000 || m >= 60 || !(secs.is_finite() && (0.0..60.0).contains(&secs)) {
+        return None;
+    }
+    Some(Duration::from_secs(h * 3600 + m * 60) + Duration::from_secs_f64(secs))
+}
+
+fn clock(d: Duration) -> String {
+    let s = d.as_secs();
+    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// The DIDL-Lite metadata Sonos shows for a track.
+fn didl(title: &str, url: &str, duration: Duration) -> String {
+    format!(
+        "<DIDL-Lite xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\" \
+         xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\"><item id=\"dsdamp\" parentID=\"0\" restricted=\"1\">\
+         <dc:title>{}</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class>\
+         <res protocolInfo=\"http-get:*:audio/flac:*\" duration=\"{}\">{}</res></item></DIDL-Lite>",
+        escape(title),
+        clock(duration),
+        escape(url)
+    )
+}
+
+#[derive(Debug)]
+struct Current {
+    url: String,
+    file: PathBuf,
+    started: Instant,
+    seen_playing: bool,
+    paused: bool,
+    position: Duration,
+    polled: Instant,
+}
+
+/// Plays through one Sonos speaker (or its group).
+#[derive(Debug)]
+pub struct SonosRenderer {
+    device: SonosDevice,
+    /// Where AVTransport commands go.
+    transport: String,
+    server: Option<MediaServer>,
+    dir: PathBuf,
+    current: Option<Current>,
+    tracks: u64,
+}
+
+impl SonosRenderer {
+    /// A renderer for `device`.
+    pub fn new(device: SonosDevice) -> SonosRenderer {
+        let transport = transport_authority(&device);
+        let dir = std::env::temp_dir().join(format!("dsdamp-sonos-{}", std::process::id()));
+        SonosRenderer { device, transport, server: None, dir, current: None, tracks: 0 }
+    }
+
+    fn call(&self, action: &str, args: &[(&str, &str)]) -> Result<String> {
+        let mut all = vec![("InstanceID", "0")];
+        all.extend_from_slice(args);
+        upnp::soap(&self.transport, AV_CONTROL, AV_TRANSPORT, action, &all, TIMEOUT)
+    }
+
+    fn server(&mut self) -> Result<&MediaServer> {
+        if self.server.is_none() {
+            self.server = Some(MediaServer::bind(local_ip_for(&self.transport)?)?);
+        }
+        self.server.as_ref().ok_or_else(|| Error::Protocol("media server".to_owned()))
+    }
+
+    fn begin(&mut self, mut source: Box<dyn Source>) -> Result<OutputInfo> {
+        std::fs::create_dir_all(&self.dir)?;
+        self.tracks += 1;
+        let file = self.dir.join(format!("track-{}.flac", self.tracks));
+        let title = source.info().title.clone();
+        let out = BufWriter::new(File::create(&file)?);
+        let encoded = encode(source.as_mut(), MAX_RATE, out, &AtomicBool::new(false));
+        let enc = match encoded {
+            Ok((enc, _)) => enc,
+            Err(e) => {
+                let _ = std::fs::remove_file(&file);
+                return Err(e);
+            }
+        };
+        let duration = Duration::from_secs_f64(enc.frames as f64 / f64::from(enc.rate.max(1)));
+        let url = self.server()?.publish(file.clone(), "audio/flac", "flac");
+        let meta = didl(&title, &url, duration);
+        let current = Current {
+            url,
+            file,
+            started: Instant::now(),
+            seen_playing: false,
+            paused: false,
+            position: Duration::ZERO,
+            polled: Instant::now(),
+        };
+        let played = self
+            .call("SetAVTransportURI", &[("CurrentURI", &current.url), ("CurrentURIMetaData", &meta)])
+            .and_then(|_| self.call("Play", &[("Speed", "1")]));
+        self.current = Some(current);
+        played?;
+        Ok(OutputInfo::new(
+            format!("Sonos {}", self.device.name),
+            format!("FLAC 24-bit {}, {} ch", khz(enc.rate), enc.channels),
+        ))
+    }
+
+    fn release(&mut self) {
+        if let Some(c) = self.current.take() {
+            if let Some(s) = &self.server {
+                s.withdraw(&c.url);
+            }
+            let _ = std::fs::remove_file(&c.file);
+        }
+    }
+}
+
+impl Drop for SonosRenderer {
+    fn drop(&mut self) {
+        self.stop();
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+}
+
+impl Renderer for SonosRenderer {
+    fn name(&self) -> String {
+        format!("Sonos {}", self.device.name)
+    }
+
+    fn start(&mut self, source: Box<dyn Source>) -> dsdamp_engine::Result<OutputInfo> {
+        self.stop();
+        self.begin(source).map_err(|e| {
+            self.release();
+            e.into()
+        })
+    }
+
+    fn set_paused(&mut self, paused: bool) -> dsdamp_engine::Result<()> {
+        if self.current.is_none() {
+            return Ok(());
+        }
+        if paused {
+            self.call("Pause", &[])?;
+        } else {
+            self.call("Play", &[("Speed", "1")])?;
+        }
+        if let Some(c) = &mut self.current {
+            c.paused = paused;
+            c.polled = Instant::now();
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        if self.current.is_some() {
+            // The speaker may be gone or already stopped; nothing more to do either way.
+            let _ = self.call("Stop", &[]);
+        }
+        self.release();
+    }
+
+    fn poll(&mut self) -> dsdamp_engine::Result<Progress> {
+        let Some(c) = &self.current else { return Ok(Progress::default()) };
+        if c.polled.elapsed() < POLL_EVERY {
+            let extra = if c.paused || !c.seen_playing { Duration::ZERO } else { c.polled.elapsed() };
+            return Ok(Progress::new(c.position + extra, false));
+        }
+        let info = self.call("GetTransportInfo", &[])?;
+        let state = element_text(&info, "CurrentTransportState").unwrap_or_default();
+        let pos = self.call("GetPositionInfo", &[])?;
+        let uri = element_text(&pos, "TrackURI").unwrap_or_default();
+        let rel = element_text(&pos, "RelTime").as_deref().and_then(parse_clock);
+        let Some(c) = &mut self.current else { return Ok(Progress::default()) };
+        c.polled = Instant::now();
+        if let Some(p) = rel {
+            c.position = p;
+        }
+        if state == "PLAYING" && uri == c.url {
+            c.seen_playing = true;
+        }
+        let taken_over = c.seen_playing && !uri.is_empty() && uri != c.url;
+        let ended = c.seen_playing && state == "STOPPED";
+        if !c.seen_playing && c.started.elapsed() > START_GRACE {
+            return Err(Error::Protocol(format!("the speaker did not start playing (state {state})")).into());
+        }
+        Ok(Progress::new(c.position, ended || taken_over))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::encode::target_rate;
+
+    #[test]
+    fn descriptions() {
+        let xml = "<root><device><friendlyName>10.0.0.2 - Sonos One</friendlyName><modelName>Sonos One</modelName>\
+                   <UDN>uuid:RINCON_ABC01400</UDN><roomName>Kitchen</roomName></device></root>";
+        let d = parse_description(xml, "10.0.0.2:1400").unwrap();
+        assert_eq!(
+            (d.name.as_str(), d.model.as_str(), d.uuid.as_str()),
+            ("Kitchen", "Sonos One", "RINCON_ABC01400")
+        );
+    }
+
+    #[test]
+    fn group_coordinators() {
+        let state = "<ZoneGroupState><ZoneGroups>\
+            <ZoneGroup Coordinator=\"RINCON_A\" ID=\"g1\"><ZoneGroupMember UUID=\"RINCON_A\" Location=\"http://10.0.0.5:1400/xml/device_description.xml\" ZoneName=\"Den\"/>\
+            <ZoneGroupMember UUID=\"RINCON_B\" Location=\"http://10.0.0.6:1400/xml/device_description.xml\" ZoneName=\"Hall\"/></ZoneGroup>\
+            <ZoneGroup Coordinator=\"RINCON_C\" ID=\"g2\"><ZoneGroupMember UUID=\"RINCON_C\" Location=\"http://10.0.0.7:1400/x.xml\"/></ZoneGroup>\
+            </ZoneGroups></ZoneGroupState>";
+        assert_eq!(coordinator_in(state, "RINCON_B").as_deref(), Some("10.0.0.5:1400"));
+        assert_eq!(coordinator_in(state, "RINCON_C").as_deref(), Some("10.0.0.7:1400"));
+        assert_eq!(coordinator_in(state, "RINCON_Z"), None);
+    }
+
+    #[test]
+    fn clocks() {
+        assert_eq!(parse_clock("0:01:05"), Some(Duration::from_secs(65)));
+        assert_eq!(parse_clock("1:00:00.500"), Some(Duration::from_millis(3_600_500)));
+        assert_eq!(parse_clock("NOT_IMPLEMENTED"), None);
+        assert_eq!(parse_clock("0:00:61"), None);
+        assert_eq!(parse_clock("0:99999999999999999999:00"), None);
+        assert_eq!(parse_clock("0:18446744073709551615:00"), None);
+        assert_eq!(clock(Duration::from_secs(3725)), "1:02:05");
+    }
+
+    #[test]
+    fn metadata_is_escaped() {
+        let m = didl("A & <B>", "http://h/m/x.flac?a=1&b=2", Duration::from_secs(61));
+        assert!(m.contains("<dc:title>A &amp; &lt;B&gt;</dc:title>"));
+        assert!(m.contains("duration=\"0:01:01\""));
+        assert!(m.contains("a=1&amp;b=2"));
+    }
+
+    #[test]
+    fn rate_for_dsd() {
+        assert_eq!(target_rate(88_200, MAX_RATE), 44_100);
+    }
+}

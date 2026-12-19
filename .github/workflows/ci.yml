@@ -50,14 +50,15 @@ jobs:
     runs-on: ubuntu-24.04
     container:
       # Fedora 44, pinned by digest (an index: amd64 and arm64). UBI 10 has no alsa-lib-devel, which the
-      # system output (cpal) needs.
+      # system output (cpal) needs. cmake, make and gcc-c++ build libFLAC (libflac-sys) for the
+      # network outputs.
       image: registry.fedoraproject.org/fedora@sha256:a72f477f7aab1348dfba1ecfee1662f55e7ffe1de50ca48f25d5ea2dd69c06ac
     defaults:
       run:
         shell: bash
     steps:
       - name: Packages
-        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc make python3 alsa-lib-devel pkgconf-pkg-config && dnf clean all
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc gcc-c++ make cmake python3 alsa-lib-devel pkgconf-pkg-config && dnf clean all
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
@@ -83,7 +84,8 @@ jobs:
           - {name: aarch64-linux, runner: ubuntu-24.04-arm}
     container:
       # Fedora 44, pinned by digest (an index: amd64 and arm64). UBI 10 has no alsa-lib-devel, which the
-      # system output (cpal) needs.
+      # system output (cpal) needs. cmake, make and gcc-c++ build libFLAC (libflac-sys) for the
+      # network outputs.
       image: registry.fedoraproject.org/fedora@sha256:a72f477f7aab1348dfba1ecfee1662f55e7ffe1de50ca48f25d5ea2dd69c06ac
     defaults:
       run:
@@ -91,7 +93,7 @@ jobs:
     steps:
       - name: Packages
         if: needs.changes.outputs.code == 'true'
-        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc alsa-lib-devel pkgconf-pkg-config && dnf clean all
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc gcc-c++ make cmake alsa-lib-devel pkgconf-pkg-config && dnf clean all
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         if: needs.changes.outputs.code == 'true'
         with:

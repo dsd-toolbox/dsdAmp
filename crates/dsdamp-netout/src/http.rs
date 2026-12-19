@@ -1,0 +1,582 @@
+//! A small HTTP/1.1 server that lets devices on the local network pull published files
+//! (GET and HEAD, single byte ranges, CORS), and a small client for device control.
+//!
+//! Everything a device sends is untrusted: headers are capped at [`MAX_HEAD`] bytes, response
+//! bodies at [`MAX_BODY`], parsing never panics, and every parser here has a fuzz target
+//! (`fuzz/`). Published files sit under unguessable paths; the server binds to the one local
+//! address that reaches the device, never to every interface.
+
+use crate::error::{Error, Result};
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+/// The largest request or response head accepted.
+pub const MAX_HEAD: usize = 8 * 1024;
+/// The largest response body the client reads.
+pub const MAX_BODY: usize = 1 << 20;
+/// Connections served at once.
+const MAX_CONNECTIONS: usize = 32;
+/// Requests served on one connection.
+const MAX_REQUESTS: usize = 1000;
+/// How long a connection may sit idle or a device may take to read.
+const IO_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The request methods the server knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    /// GET.
+    Get,
+    /// HEAD.
+    Head,
+    /// Anything else (answered with 405).
+    Other,
+}
+
+/// A byte range as the request gives it, before it is checked against a length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ByteRange {
+    /// `bytes=a-` or `bytes=a-b`.
+    From(u64, Option<u64>),
+    /// `bytes=-n`: the last `n` bytes.
+    Suffix(u64),
+}
+
+impl ByteRange {
+    /// The first and last byte for a body of `len` bytes, or `None` if unsatisfiable.
+    pub fn resolve(self, len: u64) -> Option<(u64, u64)> {
+        if len == 0 {
+            return None;
+        }
+        match self {
+            ByteRange::From(a, b) => {
+                let last = b.unwrap_or(len - 1).min(len - 1);
+                (a <= last).then_some((a, last))
+            }
+            ByteRange::Suffix(0) => None,
+            ByteRange::Suffix(n) => Some((len.saturating_sub(n), len - 1)),
+        }
+    }
+}
+
+/// A parsed request head.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    /// The method.
+    pub method: Method,
+    /// The request target as sent.
+    pub path: String,
+    /// The one byte range asked for, if any (several ranges are served as the whole body).
+    pub range: Option<ByteRange>,
+    /// The client asked to close the connection (or speaks HTTP/1.0).
+    pub close: bool,
+}
+
+/// Parses `bytes=...`; `None` for anything else or several ranges.
+pub fn parse_range(v: &str) -> Option<ByteRange> {
+    let spec = v.trim().strip_prefix("bytes=")?.trim();
+    if spec.contains(',') {
+        return None;
+    }
+    let (a, b) = spec.split_once('-')?;
+    let (a, b) = (a.trim(), b.trim());
+    if a.is_empty() {
+        return b.parse().ok().map(ByteRange::Suffix);
+    }
+    let a: u64 = a.parse().ok()?;
+    let b = if b.is_empty() { None } else { Some(b.parse().ok()?) };
+    if b.is_some_and(|b| b < a) {
+        return None;
+    }
+    Some(ByteRange::From(a, b))
+}
+
+/// Splits a head (everything before the blank line) into its first line and its headers.
+/// Header names come back in lower case.
+fn split_head(head: &str) -> Result<(&str, Vec<(String, &str)>)> {
+    let mut lines = head.split("\r\n");
+    let first = lines.next().unwrap_or_default();
+    let mut headers = Vec::new();
+    for line in lines.filter(|l| !l.is_empty()) {
+        let (name, value) =
+            line.split_once(':').ok_or_else(|| Error::Protocol("header without a colon".to_owned()))?;
+        if headers.len() >= 100 {
+            return Err(Error::Protocol("too many headers".to_owned()));
+        }
+        headers.push((name.trim().to_ascii_lowercase(), value.trim()));
+    }
+    Ok((first, headers))
+}
+
+/// Where the head ends (the index after the blank line), if it is complete in `buf`.
+fn head_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
+}
+
+/// Parses a request head from `buf`: `Ok(None)` if it is not complete yet, an error if it is
+/// malformed or longer than [`MAX_HEAD`]. Returns the request and the bytes it used.
+pub fn parse_request(buf: &[u8]) -> Result<Option<(Request, usize)>> {
+    let Some(end) = head_end(&buf[..buf.len().min(MAX_HEAD)]) else {
+        return if buf.len() >= MAX_HEAD {
+            Err(Error::Protocol("request head too long".to_owned()))
+        } else {
+            Ok(None)
+        };
+    };
+    let head =
+        std::str::from_utf8(&buf[..end - 4]).map_err(|_| Error::Protocol("non-UTF-8 head".to_owned()))?;
+    let (first, headers) = split_head(head)?;
+    let mut parts = first.split(' ');
+    let (Some(method), Some(path), Some(version), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(Error::Protocol("bad request line".to_owned()));
+    };
+    if !version.starts_with("HTTP/1.") {
+        return Err(Error::Protocol("not HTTP/1.x".to_owned()));
+    }
+    let method = match method {
+        "GET" => Method::Get,
+        "HEAD" => Method::Head,
+        _ => Method::Other,
+    };
+    let mut close = version == "HTTP/1.0";
+    let mut range = None;
+    for (name, value) in headers {
+        match name.as_str() {
+            "range" => range = parse_range(value),
+            "connection" => close = value.eq_ignore_ascii_case("close"),
+            _ => {}
+        }
+    }
+    Ok(Some((Request { method, path: path.to_owned(), range, close }, end)))
+}
+
+/// A file the server offers.
+#[derive(Debug)]
+struct Media {
+    path: PathBuf,
+    mime: &'static str,
+}
+
+type Catalogue = Arc<Mutex<HashMap<String, Arc<Media>>>>;
+
+/// Serves published files to devices on the local network until dropped.
+#[derive(Debug)]
+pub struct MediaServer {
+    addr: SocketAddr,
+    files: Catalogue,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+    counter: AtomicUsize,
+}
+
+impl MediaServer {
+    /// Listens on `ip` (a free port) in a thread of its own.
+    pub fn bind(ip: IpAddr) -> Result<MediaServer> {
+        let listener = TcpListener::bind(SocketAddr::new(ip, 0))?;
+        let addr = listener.local_addr()?;
+        let files: Catalogue = Arc::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let (files, stop) = (Arc::clone(&files), Arc::clone(&stop));
+            std::thread::Builder::new()
+                .name("dsdamp-media-server".to_owned())
+                .spawn(move || accept_loop(&listener, &files, &stop))?
+        };
+        Ok(MediaServer { addr, files, stop, thread: Some(thread), counter: AtomicUsize::new(0) })
+    }
+
+    /// Where the server listens.
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Offers `path` as `mime` under a new unguessable URL, which it returns.
+    pub fn publish(&self, path: PathBuf, mime: &'static str, ext: &str) -> String {
+        let n = self.counter.fetch_add(1, Ordering::Relaxed);
+        let token = format!("{:016x}{n:x}", random_u64());
+        let key = format!("/m/{token}.{ext}");
+        self.files
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.clone(), Arc::new(Media { path, mime }));
+        format!("http://{}{key}", self.addr)
+    }
+
+    /// Stops offering what `url` points to.
+    pub fn withdraw(&self, url: &str) {
+        if let Some(i) = url.find("/m/") {
+            self.files.lock().unwrap_or_else(PoisonError::into_inner).remove(&url[i..]);
+        }
+    }
+}
+
+impl Drop for MediaServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        // Wake the blocking accept; if that fails the thread ends with the process.
+        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_secs(1));
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// 64 random bits from the standard library's per-process random hash keys and the clock.
+fn random_u64() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    h.write_u128(t.as_nanos());
+    h.finish()
+}
+
+fn accept_loop(listener: &TcpListener, files: &Catalogue, stop: &AtomicBool) {
+    let active = Arc::new(AtomicUsize::new(0));
+    for conn in listener.incoming() {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let Ok(conn) = conn else { continue };
+        if active.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
+            continue;
+        }
+        active.fetch_add(1, Ordering::Relaxed);
+        let (files, count) = (Arc::clone(files), Arc::clone(&active));
+        let spawned = std::thread::Builder::new().name("dsdamp-media-conn".to_owned()).spawn(move || {
+            // A device that goes away mid-transfer is normal; nothing to report.
+            let _ = serve(conn, &files);
+            count.fetch_sub(1, Ordering::Relaxed);
+        });
+        if spawned.is_err() {
+            active.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+fn serve(conn: TcpStream, files: &Catalogue) -> std::io::Result<()> {
+    conn.set_read_timeout(Some(IO_TIMEOUT))?;
+    conn.set_write_timeout(Some(IO_TIMEOUT))?;
+    let mut reader = BufReader::new(conn.try_clone()?);
+    let mut out = conn;
+    let mut buf = Vec::new();
+    for _ in 0..MAX_REQUESTS {
+        let req = loop {
+            match parse_request(&buf) {
+                Ok(Some((req, used))) => {
+                    buf.drain(..used);
+                    break req;
+                }
+                Ok(None) => {
+                    let chunk = reader.fill_buf()?;
+                    if chunk.is_empty() {
+                        return Ok(());
+                    }
+                    let n = chunk.len().min(MAX_HEAD);
+                    buf.extend_from_slice(&chunk[..n]);
+                    reader.consume(n);
+                }
+                Err(_) => {
+                    respond_status(&mut out, "400 Bad Request", true)?;
+                    return Ok(());
+                }
+            }
+        };
+        let media = files.lock().unwrap_or_else(PoisonError::into_inner).get(&req.path).cloned();
+        match (req.method, media) {
+            (Method::Other, _) => respond_status(&mut out, "405 Method Not Allowed", req.close)?,
+            (_, None) => respond_status(&mut out, "404 Not Found", req.close)?,
+            (method, Some(m)) => send_file(&mut out, &m, &req, method == Method::Head)?,
+        }
+        if req.close {
+            break;
+        }
+    }
+    out.shutdown(Shutdown::Both)
+}
+
+fn respond_status(out: &mut TcpStream, status: &str, close: bool) -> std::io::Result<()> {
+    let conn = if close { "close" } else { "keep-alive" };
+    write!(out, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: {conn}\r\n\r\n")
+}
+
+fn send_file(out: &mut TcpStream, m: &Media, req: &Request, head_only: bool) -> std::io::Result<()> {
+    let mut file = File::open(&m.path)?;
+    let len = file.metadata()?.len();
+    let conn = if req.close { "close" } else { "keep-alive" };
+    let common = format!(
+        "Content-Type: {}\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nConnection: {conn}\r\n",
+        m.mime
+    );
+    let (status, first, last) = match req.range {
+        None => ("200 OK", 0, len.saturating_sub(1)),
+        Some(r) => match r.resolve(len) {
+            Some((a, b)) => ("206 Partial Content", a, b),
+            None => {
+                return write!(
+                    out,
+                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{len}\r\nContent-Length: 0\r\n{common}\r\n"
+                );
+            }
+        },
+    };
+    let body = if len == 0 { 0 } else { last - first + 1 };
+    let mut head = format!("HTTP/1.1 {status}\r\nContent-Length: {body}\r\n{common}");
+    if req.range.is_some() {
+        head.push_str(&format!("Content-Range: bytes {first}-{last}/{len}\r\n"));
+    }
+    head.push_str("\r\n");
+    out.write_all(head.as_bytes())?;
+    if !head_only && body > 0 {
+        file.seek(SeekFrom::Start(first))?;
+        std::io::copy(&mut file.take(body), out)?;
+    }
+    out.flush()
+}
+
+/// An HTTP response as the client reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Response {
+    /// The status code.
+    pub status: u16,
+    /// The body (de-chunked).
+    pub body: Vec<u8>,
+}
+
+/// Parses a whole response (the connection was closed, or the body is complete): status
+/// line, headers, and a body by `Content-Length`, chunked encoding or to the end.
+/// `Ok(None)` if more bytes are needed.
+pub fn parse_response(buf: &[u8], eof: bool) -> Result<Option<Response>> {
+    let Some(end) = head_end(&buf[..buf.len().min(MAX_HEAD)]) else {
+        return if buf.len() >= MAX_HEAD || eof {
+            Err(Error::Protocol("incomplete or oversized response head".to_owned()))
+        } else {
+            Ok(None)
+        };
+    };
+    let head =
+        std::str::from_utf8(&buf[..end - 4]).map_err(|_| Error::Protocol("non-UTF-8 head".to_owned()))?;
+    let (first, headers) = split_head(head)?;
+    let mut parts = first.splitn(3, ' ');
+    let (Some(version), Some(code)) = (parts.next(), parts.next()) else {
+        return Err(Error::Protocol("bad status line".to_owned()));
+    };
+    if !version.starts_with("HTTP/1.") {
+        return Err(Error::Protocol("not HTTP/1.x".to_owned()));
+    }
+    let status: u16 = code.parse().map_err(|_| Error::Protocol("bad status code".to_owned()))?;
+    let rest = &buf[end..];
+    let header = |n: &str| headers.iter().find(|(k, _)| k == n).map(|(_, v)| *v);
+    if header("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
+        return dechunk(rest, eof).map(|b| b.map(|body| Response { status, body }));
+    }
+    if let Some(len) = header("content-length") {
+        let len: usize = len.parse().map_err(|_| Error::Protocol("bad Content-Length".to_owned()))?;
+        if len > MAX_BODY {
+            return Err(Error::Protocol("response body too large".to_owned()));
+        }
+        return match rest.get(..len) {
+            Some(body) => Ok(Some(Response { status, body: body.to_vec() })),
+            None if eof => Err(Error::Protocol("response body cut short".to_owned())),
+            None => Ok(None),
+        };
+    }
+    if !eof {
+        return Ok(None);
+    }
+    Ok(Some(Response { status, body: rest.to_vec() }))
+}
+
+fn dechunk(mut rest: &[u8], eof: bool) -> Result<Option<Vec<u8>>> {
+    let short = || if eof { Err(Error::Protocol("chunked body cut short".to_owned())) } else { Ok(None) };
+    let mut body = Vec::new();
+    loop {
+        let Some(nl) = rest.windows(2).position(|w| w == b"\r\n") else { return short() };
+        let line =
+            std::str::from_utf8(&rest[..nl]).map_err(|_| Error::Protocol("bad chunk size".to_owned()))?;
+        let size = line.split(';').next().unwrap_or_default().trim();
+        let size =
+            usize::from_str_radix(size, 16).map_err(|_| Error::Protocol("bad chunk size".to_owned()))?;
+        rest = &rest[nl + 2..];
+        if size == 0 {
+            return Ok(Some(body));
+        }
+        if body.len().saturating_add(size) > MAX_BODY {
+            return Err(Error::Protocol("response body too large".to_owned()));
+        }
+        let Some(chunk) = rest.get(..size) else { return short() };
+        body.extend_from_slice(chunk);
+        let Some(after) = rest.get(size..size + 2) else { return short() };
+        if after != b"\r\n" {
+            return Err(Error::Protocol("chunk without CRLF".to_owned()));
+        }
+        rest = &rest[size + 2..];
+    }
+}
+
+/// An `http://host:port/path` URL split up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpUrl {
+    /// `host:port` as written (port 80 when missing).
+    pub authority: String,
+    /// The path, starting with `/`.
+    pub path: String,
+}
+
+/// Splits an `http://` URL; `None` for anything else.
+pub fn parse_url(url: &str) -> Option<HttpUrl> {
+    let rest = url.trim().strip_prefix("http://")?;
+    let (auth, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    if auth.is_empty() || auth.contains('@') {
+        return None;
+    }
+    let authority = if auth.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) {
+        auth.to_owned()
+    } else {
+        format!("{auth}:80")
+    };
+    Some(HttpUrl { authority, path: path.to_owned() })
+}
+
+/// Sends one request (`Connection: close`) and reads the whole response.
+pub fn request(
+    authority: &str,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    timeout: Duration,
+) -> Result<Response> {
+    let addr = authority
+        .to_socket_addrs()?
+        .next()
+        .ok_or_else(|| Error::Protocol(format!("no address for {authority}")))?;
+    let mut conn = TcpStream::connect_timeout(&addr, timeout)?;
+    conn.set_read_timeout(Some(timeout))?;
+    conn.set_write_timeout(Some(timeout))?;
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n");
+    for (k, v) in headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
+    conn.write_all(head.as_bytes())?;
+    conn.write_all(body)?;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = conn.read(&mut chunk)?;
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(r) = parse_response(&buf, n == 0)? {
+            return Ok(r);
+        }
+        if buf.len() > MAX_HEAD + MAX_BODY + 64 * 1024 {
+            return Err(Error::Protocol("response too large".to_owned()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges() {
+        assert_eq!(parse_range("bytes=0-"), Some(ByteRange::From(0, None)));
+        assert_eq!(parse_range("bytes=10-19"), Some(ByteRange::From(10, Some(19))));
+        assert_eq!(parse_range("bytes=-5"), Some(ByteRange::Suffix(5)));
+        assert_eq!(parse_range("bytes=5-1"), None);
+        assert_eq!(parse_range("bytes=0-1,4-5"), None);
+        assert_eq!(parse_range("items=0-1"), None);
+        assert_eq!(ByteRange::From(10, Some(99)).resolve(50), Some((10, 49)));
+        assert_eq!(ByteRange::From(50, None).resolve(50), None);
+        assert_eq!(ByteRange::Suffix(80).resolve(50), Some((0, 49)));
+        assert_eq!(ByteRange::Suffix(0).resolve(50), None);
+    }
+
+    #[test]
+    fn request_heads() {
+        let r = b"GET /m/x.flac HTTP/1.1\r\nHost: a\r\nRange: bytes=4-\r\n\r\nextra";
+        let (req, used) = parse_request(r).unwrap().unwrap();
+        assert_eq!(used, r.len() - 5);
+        assert_eq!(req.method, Method::Get);
+        assert_eq!(req.path, "/m/x.flac");
+        assert_eq!(req.range, Some(ByteRange::From(4, None)));
+        assert!(!req.close);
+        assert!(parse_request(b"GET / HTTP/1.1\r\nHost").unwrap().is_none());
+        assert!(parse_request(b"GET  HTTP/1.1 x\r\n\r\n").is_err());
+        assert!(parse_request(&vec![b'a'; MAX_HEAD + 1]).is_err());
+        let (req, _) = parse_request(b"HEAD /a HTTP/1.0\r\n\r\n").unwrap().unwrap();
+        assert!(req.close && req.method == Method::Head);
+    }
+
+    #[test]
+    fn responses() {
+        let r =
+            parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcdef", false).unwrap().unwrap();
+        assert_eq!((r.status, r.body.as_slice()), (200, &b"abc"[..]));
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc", false).unwrap().is_none());
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc", true).is_err());
+        let r = parse_response(
+            b"HTTP/1.1 500 X\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x\r\nde\r\n0\r\n\r\n",
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!((r.status, r.body.as_slice()), (500, &b"abcde"[..]));
+        let r = parse_response(b"HTTP/1.0 204 No\r\n\r\nzz", true).unwrap().unwrap();
+        assert_eq!(r.body, b"zz");
+        assert!(
+            parse_response(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nfffffffffffffffff\r\n",
+                true
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn urls() {
+        let u = parse_url("http://192.168.1.5:1400/xml/device_description.xml").unwrap();
+        assert_eq!(
+            (u.authority.as_str(), u.path.as_str()),
+            ("192.168.1.5:1400", "/xml/device_description.xml")
+        );
+        assert_eq!(parse_url("http://host").unwrap().authority, "host:80");
+        assert!(parse_url("https://host/").is_none());
+        assert!(parse_url("http://user@host/").is_none());
+    }
+
+    #[test]
+    fn serves_whole_files_ranges_and_404() {
+        let dir = std::env::temp_dir().join(format!("dsdamp-netout-http-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.bin");
+        std::fs::write(&path, b"0123456789").unwrap();
+        let server = MediaServer::bind(IpAddr::from([127, 0, 0, 1])).unwrap();
+        let url = server.publish(path, "audio/flac", "flac");
+        let u = parse_url(&url).unwrap();
+        let t = Duration::from_secs(5);
+        let r = request(&u.authority, "GET", &u.path, &[], b"", t).unwrap();
+        assert_eq!((r.status, r.body.as_slice()), (200, &b"0123456789"[..]));
+        let r = request(&u.authority, "GET", &u.path, &[("Range", "bytes=3-5")], b"", t).unwrap();
+        assert_eq!((r.status, r.body.as_slice()), (206, &b"345"[..]));
+        let r = request(&u.authority, "GET", &u.path, &[("Range", "bytes=20-")], b"", t).unwrap();
+        assert_eq!(r.status, 416);
+        let r = request(&u.authority, "GET", "/m/nothing.flac", &[], b"", t).unwrap();
+        assert_eq!(r.status, 404);
+        server.withdraw(&url);
+        let r = request(&u.authority, "GET", &u.path, &[], b"", t).unwrap();
+        assert_eq!(r.status, 404);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

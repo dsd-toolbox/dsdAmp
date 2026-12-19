@@ -25,10 +25,16 @@ enum Cmd {
         /// Where to play.
         #[arg(long, short, value_enum, default_value_t = Output::System)]
         output: Output,
+        /// The speaker's room name, for `--output sonos` (needed when there are several;
+        /// `dsdamp-cli speakers` lists them).
+        #[arg(long, short)]
+        device: Option<String>,
         /// DSF, DFF, WAV or FLAC files.
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
+    /// List the Sonos speakers on the local network.
+    Speakers,
     /// Show what files are and how they would play.
     Info {
         /// DSF, DFF, WAV or FLAC files.
@@ -41,6 +47,8 @@ enum Cmd {
 enum Output {
     /// The system's default output: speakers, headphones, Bluetooth.
     System,
+    /// A Sonos speaker on the local network (`--device` names the room).
+    Sonos,
     /// Play into nothing (for testing).
     Null,
 }
@@ -48,7 +56,8 @@ enum Output {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let r = match cli.command {
-        Cmd::Play { output, files } => play(output, files),
+        Cmd::Play { output, device, files } => play(output, device.as_deref(), files),
+        Cmd::Speakers => speakers(),
         Cmd::Info { files } => info(&files),
     };
     match r {
@@ -81,9 +90,30 @@ enum Input {
     Closed,
 }
 
-fn play(output: Output, files: Vec<PathBuf>) -> Result<ExitCode, Box<dyn std::error::Error>> {
+fn speakers() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let found = outputs::sonos_speakers()?;
+    if found.is_empty() {
+        eprintln!("no Sonos speaker answered (same network? multicast allowed?)");
+        return Ok(ExitCode::FAILURE);
+    }
+    let mut out = std::io::stdout().lock();
+    for d in found {
+        writeln!(out, "{}\t{}\t{}", d.name, d.model, d.authority)?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn play(
+    output: Output,
+    device: Option<&str>,
+    files: Vec<PathBuf>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let renderer = match output {
         Output::System => outputs::system(),
+        Output::Sonos => {
+            eprintln!("looking for Sonos speakers...");
+            outputs::sonos(device)?
+        }
         Output::Null => outputs::null(),
     };
     let session = Session::start(renderer)?;
