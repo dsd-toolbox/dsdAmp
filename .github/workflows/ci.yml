@@ -23,7 +23,29 @@ env:
   RUST_STABLE: 1.100.0
 
 jobs:
+  # Documentation-only pull requests skip the jobs below (.github/scripts/changes.sh). Skipped
+  # jobs and steps count as passing, so the required checks still report.
+  changes:
+    name: changes
+    runs-on: ubuntu-24.04
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Code or documentation only
+        id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: .github/scripts/changes.sh
+
   lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: fmt + clippy + docs
     runs-on: ubuntu-24.04
     container:
@@ -49,6 +71,7 @@ jobs:
 
   # Linux x86_64 and aarch64 (native arm64 runner), in UBI 10.
   test-linux:
+    needs: changes
     name: tests (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -65,23 +88,30 @@ jobs:
         shell: bash
     steps:
       - name: Packages
+        if: needs.changes.outputs.code == 'true'
         run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc && dnf clean all
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        if: needs.changes.outputs.code == 'true'
         with:
           persist-credentials: false
       - name: Rust (.github/scripts/rust-setup.sh)
+        if: needs.changes.outputs.code == 'true'
         run: .github/scripts/rust-setup.sh "$RUST_STABLE"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        if: needs.changes.outputs.code == 'true'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           prefix-key: v0-rust-ubi10
       - name: Tests (debug)
+        if: needs.changes.outputs.code == 'true'
         run: cargo test --workspace --locked
       - name: Tests (release)
+        if: needs.changes.outputs.code == 'true'
         run: cargo test --workspace --locked --release
 
   # macOS arm64 and Windows x86_64, on the runners' own rustup.
   test-other:
+    needs: changes
     name: tests (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -95,17 +125,22 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        if: needs.changes.outputs.code == 'true'
         with:
           persist-credentials: false
       - name: Rust
+        if: needs.changes.outputs.code == 'true'
         run: |
           rustup toolchain install "$RUST_STABLE" --profile minimal
           rustup default "$RUST_STABLE"
           rustc -vV
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        if: needs.changes.outputs.code == 'true'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Tests (debug)
+        if: needs.changes.outputs.code == 'true'
         run: cargo test --workspace --locked
       - name: Tests (release)
+        if: needs.changes.outputs.code == 'true'
         run: cargo test --workspace --locked --release

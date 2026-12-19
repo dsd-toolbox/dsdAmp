@@ -21,3 +21,5 @@ every change to output is listed here with its measured effect.
   `docs/design.md`.
 - The rule for working an issue under a unique agent identifier (claim comment, label, branch
   name, commit trailer, release, hand-over and stale claims) in AGENTS.md and CONTRIBUTING.md.
+- Documentation-only pull requests skip the build, test, MSRV, cargo-deny and CodeQL work; the
+  required checks still report.
