@@ -60,6 +60,7 @@ apply from the first line of code.
 | 2026-12-19 | `multiple-versions = "deny"` from the start | The toolbox rule. winit and the GUI stack will need a few `skip` entries, each with its reason beside it. |
 | 2026-12-19 | Nothing is published to crates.io before release 0.1 (after M3) | `publish = false` in the workspace until the release workflow with trusted publishing exists. |
 | 2026-12-19 | The resampler quality gate compares the sinc backend with the FFT backend on 44,100 Hz to 48,000 Hz and does not raise dsd-measure's repeatability | A 44,101 Hz source cannot be compared on the same files without mislabelling the rate or resampling onto that grid first, and both of those move the figures on their own. Forcing the sinc backend on the rate pair that playback resamples with the FFT measures the filter itself. Its THD is worse by more than repeatability, so the check fails and the threshold stays where dsd-measure published it. |
+| 2026-12-19 | Playback keys live in one table, `crates/dsdamp-cli/keymap.toml`. The command line dispatches it and help text is rendered from it. The terminal UI and the skin window are rows in that table until those fronts exist. Repeat and shuffle are named and not performed until the core has those commands | The family key contract: one table, so the keys and the help cannot drift apart. A shared crate waits until a second program would load the same file. |
 
 ## Resampling limits (L1)
 
