@@ -6,6 +6,7 @@ borrowed item gets a row before it lands (AGENTS.md, "Licence boundary").
 | Item | Source | Licence | Used for |
 |---|---|---|---|
 | `.github/scripts/rust-setup.sh`, `.github/requirements/zizmor.txt` | dsd2pcm-rs (DSD Toolbox), copied unchanged | MIT OR Apache-2.0 | CI toolchain setup; zizmor pinned by hash |
+| `.github/scripts/fuzz-smoke.sh` | dsd2pcm-rs (DSD Toolbox), copied with one comment line changed | MIT OR Apache-2.0 | Runs every fuzz target in CI |
 | `.github/scripts/check.sh`, `.github/workflows/*.yml` | Follow dsd2pcm-rs's `check.sh` and workflows (DSD Toolbox), adapted | MIT OR Apache-2.0 | `make check` and CI |
 | `LICENSE-MIT`, `LICENSE-APACHE`, `COPYING`, `LICENSES/CC-BY-4.0.txt` | Standard licence texts | — | Licences of the code and the documentation |
 

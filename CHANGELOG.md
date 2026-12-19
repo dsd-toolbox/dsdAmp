@@ -20,6 +20,12 @@ every change to output is listed here with its measured effect.
 - Crate notes (#28): `docs/crates.md` records the vetting of cpal 0.18.2, rtrb 0.4.1, symphonia
   0.6.1 and ratatui 0.30.2. No dependency was added or changed.
 
+- Fuzzing and sanitizers in CI (#84): a `source_read` fuzz target for the engine's DSF, DFF,
+  WAV and FLAC sources (seeds written by `fuzz/src/bin/make_seeds.rs`); `fuzz.yml` runs every
+  target for 60 s on pull requests and 10 minutes weekly; `sanitizers.yml` runs the sink under
+  Miri, the sink, engine and network outputs under ThreadSanitizer, and the network outputs
+  (libFLAC FFI) under AddressSanitizer. No audio output changes.
+
 - Resampler lifecycle (#89): gapless playback across consecutive same-rate tracks sharing one
   resampler on the decoder thread (start delay trimmed once per stream, flushed only at stop,
   seek, rate change or end of queue); seeking (`Command::Seek`, `Source::seek` for WAV, FLAC,

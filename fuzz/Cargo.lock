@@ -108,6 +108,7 @@ dependencies = [
 name = "dsdamp-fuzz"
 version = "0.0.0"
 dependencies = [
+ "dsd2pcm",
  "dsdamp-engine",
  "dsdamp-netout",
  "libfuzzer-sys",
