@@ -21,6 +21,9 @@ every change to output is listed here with its measured effect.
   offline, a Flatpak of the terminal program, and a .deb recipe. CI builds each
   package. Publishing is left for a later issue. No audio output changes.
 
+- Crate notes (#28): `docs/crates.md` records the vetting of cpal 0.18.2, rtrb 0.4.1, symphonia
+  0.6.1 and ratatui 0.30.2. No dependency was added or changed.
+
 - Fuzzing and sanitizers in CI (#84): a `source_read` fuzz target for the engine's DSF, DFF,
   WAV and FLAC sources (seeds written by `fuzz/src/bin/make_seeds.rs`); `fuzz.yml` runs every
   target for 60 s on pull requests and 10 minutes weekly; `sanitizers.yml` runs the sink under
