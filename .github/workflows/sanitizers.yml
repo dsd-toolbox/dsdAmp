@@ -65,7 +65,8 @@ jobs:
           - {sanitizer: asan, flag: address, packages: "-p dsdamp-netout", tests: "--lib"}
     container:
       # Fedora 44, pinned by digest, as in ci.yml: alsa-lib-devel for cpal, cmake and gcc-c++
-      # for libFLAC (libflac-sys).
+      # for libFLAC (libflac-sys), libasan and libtsan because cc-rs builds libFLAC with the
+      # job's -fsanitize flag.
       image: registry.fedoraproject.org/fedora@sha256:a72f477f7aab1348dfba1ecfee1662f55e7ffe1de50ca48f25d5ea2dd69c06ac
     defaults:
       run:
@@ -78,7 +79,7 @@ jobs:
       CARGO_PROFILE_DEV_OPT_LEVEL: "2"
     steps:
       - name: Packages
-        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc gcc-c++ make cmake alsa-lib-devel pkgconf-pkg-config && dnf clean all
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc gcc-c++ make cmake alsa-lib-devel pkgconf-pkg-config libasan libtsan && dnf clean all
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
