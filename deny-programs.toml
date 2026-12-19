@@ -36,7 +36,15 @@ unused-allowed-license = "allow"
 multiple-versions = "deny"
 wildcards = "deny"
 allow-wildcard-paths = true
-skip = []
+skip = [
+    # cpal 0.18.2's tree. Each is a second version that cpal (or rubato's proc macro) pulls in
+    # next to the one our other crates use; remove an entry when cpal or rubato moves on.
+    { crate = "syn@2", reason = "cpal (jni-sys-macros, num-derive, num_enum_derive, windows-implement) and rubato's visibility use syn 2; thiserror 2 and clap_derive use syn 3" },
+    { crate = "thiserror@1", reason = "cpal's ndk (Android only) uses thiserror 1; our crates use thiserror 2" },
+    { crate = "thiserror-impl@1", reason = "the proc macro of thiserror 1, above" },
+    { crate = "jni-sys@0.3", reason = "cpal's ndk and ndk-sys (Android only) use jni-sys 0.3, its jni uses 0.4" },
+    { crate = "windows-link@0.2", reason = "cpal's Windows backend and the windows crates use different windows-link releases" },
+]
 
 [sources]
 unknown-registry = "deny"

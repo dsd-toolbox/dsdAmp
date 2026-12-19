@@ -45,6 +45,7 @@ apply from the first line of code.
 | 2026-12-19 | cargo-deny runs once per crate, with `deny.toml` (permissive only) for the libraries and `deny-programs.toml` (GPL-3.0-or-later allowed) for the GPL crates; `.github/scripts/deny.sh` picks the policy from each crate's licence | cargo-deny applies one policy per run. With each crate as its own graph root, a library that depends on a GPL crate fails its own run (checked by hand on 2026-12-19 with a throwaway GPL crate). A crate with any other licence fails the script, so a new licence needs a decision first. |
 | 2026-12-19 | GUI: g-amp's MIT `gamp-skin` and `gamp-ui` crates, forked and owned as `dsdamp-skin` (MIT only, keeping g-amp's notice), drawn into a winit window through softbuffer and tiny-skia (a pixel buffer); native file pickers through rfd, and no egui. Not Tauri, though Tauri is the toolbox's usual desktop UI | The owner decided. Winamp skins are bitmaps with region masks, and g-amp's crates already parse `.wsz` skins and draw and hit-test every window pixel-exactly with no window system and no audio code: a View state in, a Control out, which fits the control API directly. That reuses about 3,400 lines of working Rust instead of rebuilding the skin engine in a web view, keeps the GUI in one language with the core, and the same renderer runs on Android through winit for the remote. The crates are forked rather than depended on because g-amp has one maintainer and they are not on crates.io; the fork adds size limits and a fuzz target (untrusted skins). NeoAmp has no licence, so it is a behaviour reference only; Webamp (MIT) is the reference for skin parsing and layout. Not chosen: Tauri (a second language and a web view for bitmap skins), slint (GPL-3.0-only or its own licences). |
 | 2026-12-19 | Audio output: cpal for PCM; native DSD through direct backends where cpal has none (ALSA, ASIO, CoreAudio) | cpal is the toolbox's decided audio output. Its native DSD formats work on the ALSA host only, and the ASIO host cannot switch a driver into DSD mode, so `dsdamp-sink` adds native-DSD backends beside it and uses cpal for every PCM path. |
+| 2026-12-19 | rubato 4.0.0 (not 5.x) for sample-rate conversion; CI containers for the jobs that build the system output are Fedora 44, not UBI 10 | rubato 5.x needs Rust 1.87 and the MSRV is 1.85; 4.0.0 has the same FFT resampler and builds at 1.85. Move to 5.x when the MSRV rises. UBI 10 has no `alsa-lib-devel` (checked 2026-12-19), which cpal needs on Linux; Fedora has it and is on the Red Hat first list. |
 | 2026-12-19 | Before any crate is adopted, its issue tracker is read (response time, oldest unanswered bug, open data-loss bugs, last real fix) and a short vetting note goes in the pull request | The toolbox rule, after a crate with unanswered data-loss bugs cost a day elsewhere. |
 | 2026-12-19 | `dsdamp-skin` is MIT only, not MIT OR Apache-2.0; the licence checks accept MIT for libraries | The owner decided. It is a fork of g-amp's MIT crates; keeping their licence and notice unchanged is the simplest correct reading of the MIT terms, and MIT is as permissive for users of the library. |
 | 2026-12-19 | Native file pickers through rfd; egui is dropped | The owner decided. The only unskinned dialogs dsdamp needs are file and folder pickers, which rfd gives in each platform's native form (GNOME, Windows, macOS), so a second GUI toolkit is not worth its dependencies. |
@@ -54,8 +55,17 @@ apply from the first line of code.
 | 2026-12-19 | `multiple-versions = "deny"` from the start | The toolbox rule. winit and the GUI stack will need a few `skip` entries, each with its reason beside it. |
 | 2026-12-19 | Nothing is published to crates.io before release 0.1 (after M3) | `publish = false` in the workspace until the release workflow with trusted publishing exists. |
 
+## Resampling limits (L1)
+
+- The resampler runs on the decoder thread, behind the ring; the output callback never resamples and does not allocate after start.
+- One resampler per track. Playback is not gapless yet, so nothing is lost; gapless playback (later) keeps one resampler across tracks of the same rate and trims or flushes only at a rate change, stop or the end of the queue.
+- No seek yet. When seek arrives, it resets the resampler and pre-rolls, so it does not click.
+- The device format is fixed when a track starts. A change while a track plays (a Bluetooth profile switch, unplugging headphones) is not followed: the stream stalls and the next track opens the device again. Following a change is tracked as an open item.
+- The FFT resampler is kept; a comparison with rubato's sinc resampler (quality with dsd-measure, CPU) is open.
+
 ## Open
 
 - Which DAC and OS pair the S1 feasibility spike uses: no DAC is on hand yet (19 December 2026).
 - The binary name of the terminal front end (`dsdamp-cli` for now).
 - Whether the 2026-11-01 "no GPU offload" decision is reopened for real-time playback.
+- Resampler: compare rubato FFT against sinc at 44.1 to 48 kHz (quality with dsd-measure, CPU); follow a device format change mid-track.

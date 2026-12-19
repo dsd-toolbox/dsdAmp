@@ -13,6 +13,8 @@
 
 pub mod error;
 pub mod pcm;
+#[cfg(feature = "cpal")]
+pub mod system;
 
 pub use error::{Error, Result};
 pub use rtrb;

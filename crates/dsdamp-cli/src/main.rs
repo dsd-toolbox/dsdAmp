@@ -23,7 +23,7 @@ enum Cmd {
     /// n next, b previous, q quit; Enter alone shows the position.
     Play {
         /// Where to play.
-        #[arg(long, short, value_enum, default_value_t = Output::Null)]
+        #[arg(long, short, value_enum, default_value_t = Output::System)]
         output: Output,
         /// DSF, DFF, WAV or FLAC files.
         #[arg(required = true)]
@@ -39,6 +39,8 @@ enum Cmd {
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum Output {
+    /// The system's default output: speakers, headphones, Bluetooth.
+    System,
     /// Play into nothing (for testing).
     Null,
 }
@@ -81,6 +83,7 @@ enum Input {
 
 fn play(output: Output, files: Vec<PathBuf>) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let renderer = match output {
+        Output::System => outputs::system(),
         Output::Null => outputs::null(),
     };
     let session = Session::start(renderer)?;

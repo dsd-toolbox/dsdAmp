@@ -100,11 +100,19 @@ impl<S: PcmSink> Renderer for LocalRenderer<S> {
             device: stream.info.device.clone(),
             format: format!("PCM {}, {} ch", khz(stream.info.rate), stream.info.channels),
         };
-        let (shared, rate) = (Arc::clone(stream.shared()), stream.info.rate);
+        let (shared, rate, stream_channels) =
+            (Arc::clone(stream.shared()), stream.info.rate, stream.info.channels);
         let cancel = Arc::new(AtomicBool::new(false));
         let pushed = Arc::new(AtomicU64::new(u64::MAX));
         let (producer, guard) = stream.into_parts();
-        let decoder = crate::decode::spawn(source, producer, rate, Arc::clone(&cancel), Arc::clone(&pushed))?;
+        let decoder = crate::decode::spawn(
+            source,
+            producer,
+            stream_channels,
+            rate,
+            Arc::clone(&cancel),
+            Arc::clone(&pushed),
+        )?;
         self.current = Some(Playing {
             stream: shared,
             rate,
