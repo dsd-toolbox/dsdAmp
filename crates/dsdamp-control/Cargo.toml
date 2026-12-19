@@ -9,6 +9,10 @@ publish.workspace = true
 repository.workspace = true
 readme.workspace = true
 
+[features]
+# `outputs::system()`: the system's default audio output through cpal.
+system = ["dsdamp-sink/cpal"]
+
 [dependencies]
 dsdamp-engine.workspace = true
 dsdamp-sink.workspace = true

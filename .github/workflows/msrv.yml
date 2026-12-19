@@ -47,14 +47,15 @@ jobs:
     name: msrv
     runs-on: ubuntu-24.04
     container:
-      # UBI 10 (ubi10/ubi 10.3), pinned by digest.
-      image: registry.access.redhat.com/ubi10/ubi@sha256:1e9193f051ac70582821c8a941325c5053488c54c75cd0c31b577d871ac29dba
+      # Fedora 44, pinned by digest (an index: amd64 and arm64). UBI 10 has no alsa-lib-devel, which the
+      # system output (cpal) needs.
+      image: registry.fedoraproject.org/fedora@sha256:a72f477f7aab1348dfba1ecfee1662f55e7ffe1de50ca48f25d5ea2dd69c06ac
     defaults:
       run:
         shell: bash
     steps:
       - name: Packages
-        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc python3 && dnf clean all
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc python3 alsa-lib-devel pkgconf-pkg-config && dnf clean all
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
@@ -72,7 +73,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # PRs read main's cache, only main writes it
-          prefix-key: v0-rust-ubi10-msrv
+          prefix-key: v0-rust-fedora44-msrv
       # The libraries are the crates licensed MIT OR Apache-2.0 or MIT (.github/scripts/deny.sh uses
       # the same rule).
       - name: The library crates alone

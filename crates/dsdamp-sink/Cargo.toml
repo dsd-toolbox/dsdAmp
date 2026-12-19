@@ -9,7 +9,12 @@ publish.workspace = true
 repository.workspace = true
 readme.workspace = true
 
+[features]
+# The system's default output through cpal (ALSA on Linux, WASAPI on Windows, CoreAudio on macOS).
+cpal = ["dep:cpal"]
+
 [dependencies]
+cpal = { workspace = true, optional = true }
 rtrb.workspace = true
 thiserror.workspace = true
 
