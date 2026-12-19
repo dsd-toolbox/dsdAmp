@@ -12,9 +12,9 @@ every change to output is listed here with its measured effect.
 
 - PCM source length bound (#100): `PcmSource::read` stops at `TrackInfo::frames` so a FLAC file
   holding audio frames past its STREAMINFO sample count stops at the header's stated length
-  instead of running past its reported duration. Files whose STREAMINFO states 0 (unknown
-  length) still play to the end because `dsd2pcm` counts their frames on open. Valid files are
-  unaffected.
+  instead of running past its reported duration, and `fuzz/fuzz_targets/source_read.rs` asserts
+  this bound. Files whose STREAMINFO states 0 (unknown length) still play to the end because
+  `dsd2pcm` counts their frames on open. Valid files are unaffected.
 
 ### Changed
 
