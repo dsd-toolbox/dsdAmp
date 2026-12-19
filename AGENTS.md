@@ -53,7 +53,10 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
 - **Real-time path.** The sink thread or callback only copies prepared frames from an SPSC ring:
   no allocation, no locks, no I/O.
 - **Untrusted input** (audio files, `.wsz` skins, playlists, network streams): bounds-checked,
-  never panics, size-limited, and every reader gets a fuzz target.
+  never panics, size-limited, and every reader gets a fuzz target in `fuzz/` (run by
+  `fuzz.yml`; seed files are made by `fuzz/src/bin/make_seeds.rs`, nothing binary is committed).
+  Threaded and unsafe code runs under Miri, ThreadSanitizer or AddressSanitizer
+  (`sanitizers.yml`); add new tests of such code to the matching job.
 - **Bit-perfect is a tested property.** Packers have golden hashes; output is byte-identical
   across platforms and build profiles within a release. No bit-perfect claim for a backend
   before it passes the hardware gate (docs/design.md).
