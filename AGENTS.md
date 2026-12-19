@@ -1,0 +1,67 @@
+# Rules for contributors and agents
+
+dsdamp follows the DSD Toolbox's Rust standards (scarletbook-rs#521, the AGENTS.md of dsd2pcm-rs
+and dsd-upsample-rs, sacdfs's CONTRIBUTING.md "Code acceptance rules", the toolbox's
+docs/ci-cd.md and QUALITY.md). The rules that apply here:
+
+- **Before every push run `make check`** (format, clippy with `-D warnings`, docs with
+  `-D warnings`, crate licences, script syntax, unit tests; `.github/scripts/check.sh`; CI's lint
+  job runs the same). CI also runs the tests on Linux x86_64 and aarch64, macOS arm64 and
+  Windows x86_64, MSRV, cargo-deny (`make deny`), CodeQL and zizmor.
+- **One core, thin front ends.** Every feature lives in the shared core (`dsdamp-engine` behind
+  `dsdamp-control`). The command line, the TUI, the GUI and the Android remote hold no playback,
+  library, playlist, conversion or settings logic: they send commands and render state and
+  telemetry. A feature is done when it is in the core and the control API with tests there;
+  then each front end exposes it.
+- **Licence boundary.** Library crates are MIT OR Apache-2.0; the programs (`dsdamp`,
+  `dsdamp-cli`, later `dsdamp-endpoint`) and the ASIO backend (`dsdamp-asio`) are
+  GPL-3.0-or-later. No GPL or LGPL code, tables or coefficients in a library, and no library
+  depends on a GPL crate (`deny.toml` enforces it; `deny-programs.toml` checks the GPL crates).
+  Code ported from permissively licensed projects keeps its notice; record every source in
+  `PROVENANCE.md` and `NOTICE`.
+- **Dependencies.** One `[workspace.dependencies]` table. Toolbox crates are pinned exactly
+  (`dsd2pcm = "=0.2.x"`, `default-features = false`) because their output bytes may change
+  between minor versions. Program-only dependencies stay in the program crates.
+  `multiple-versions = "deny"`: every exception is a `skip` in the deny configs with its reason.
+- **No duplicate code.** Shared logic goes into the shared crates (dsd2pcm, dsd-upsample, and
+  the dsdbox core where it fits), not a copy here.
+- **Vet before adopting a crate.** Read its issue tracker (how quickly issues are answered or
+  closed, the oldest unanswered bug, open data-loss bugs, its last real fix) and put a short
+  vetting note in the pull request.
+- **Building blocks** (toolbox decisions): cpal for audio output (plus native-DSD backends where
+  cpal has none), symphonia for decoding, libFLAC through libflac-sys for FLAC encoding, ratatui for
+  the terminal UI. The desktop GUI is the exception to the toolbox's Tauri: g-amp's skin crates,
+  forked as `dsdamp-skin`, on winit (docs/design.md); GNOME and Apple interface guidelines. Container
+  and CI images are Red Hat first: UBI or Fedora.
+- **Lints.** The `[workspace.lints]` table applies to every crate (`lints.workspace = true`). No
+  function over 200 code lines. Local exceptions only as `#[expect(lint, reason = "...")]`.
+- **Unsafe code** lives only in named files (driver FFI, SIMD dispatch), listed here when they
+  exist, each block with a `// SAFETY:` note. None exists yet.
+- **Real-time path.** The sink thread or callback only copies prepared frames from an SPSC ring:
+  no allocation, no locks, no I/O.
+- **Untrusted input** (audio files, `.wsz` skins, playlists, network streams): bounds-checked,
+  never panics, size-limited, and every reader gets a fuzz target.
+- **Bit-perfect is a tested property.** Packers have golden hashes; output is byte-identical
+  across platforms and build profiles within a release. No bit-perfect claim for a backend
+  before it passes the hardware gate (docs/design.md).
+- **Errors.** One `#[non_exhaustive]` error enum per library with `thiserror`, a distinct
+  `Cancelled` variant; cancellation is a caller-owned `Arc<AtomicBool>`.
+- Every change goes through a pull request: the `main` ruleset requires the CI checks and a
+  branch up to date with `main`. `unsafe`, parsers, untrusted input, workflows and release
+  paths get a security review first. Every change updates README, docs and CHANGELOG where
+  needed. Major decisions get a row in docs/design.md and in the toolbox's DECISIONS.md.
+
+## Contributing
+- Never delete history (branch, tag, commit).
+- Nothing internal in the repository or its history: no lab host names, addresses, home-directory
+  paths or handover notes. Lab-only CI lives in `.forgejo/`, which is not published.
+- dsdamp is outside the scarletbook-rs clean room: it may depend on scarletbook from crates.io,
+  but scarletbook-rs contributors must not be pointed at dsdamp code, and requests to
+  scarletbook-rs go through its issues as requirements only.
+
+## Developer environment
+The build environment holds gcc, make, python3 and the Rust toolchain in `RUST_STABLE`
+(`.github/workflows/ci.yml`) with rustfmt and clippy. These pass on a fresh clone of main:
+- `make check`
+- `cargo build --workspace`
+- `cargo test --workspace`

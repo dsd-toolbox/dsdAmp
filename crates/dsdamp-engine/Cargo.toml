@@ -1,0 +1,13 @@
+[package]
+name = "dsdamp-engine"
+description = "dsdamp's playback and conversion engine: sources, conversion chain, scheduling and telemetry"
+license = "MIT OR Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[lints]
+workspace = true

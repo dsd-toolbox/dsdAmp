@@ -1,0 +1,14 @@
+dsdamp — DSD Toolbox, https://github.com/dsd-toolbox/dsdamp
+Copyright 2026 The dsdamp authors
+
+The library crates (dsdamp-sink, dsdamp-engine, dsdamp-control) are licensed under
+MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE). The programs (dsdamp, dsdamp-cli) are
+licensed under GPL-3.0-or-later (COPYING). Each crate's Cargo.toml states its licence. The
+documentation is licensed under CC BY 4.0 (LICENSES/CC-BY-4.0.txt).
+
+This product includes code copied from:
+
+- dsd2pcm-rs (https://github.com/dsd-toolbox/dsd2pcm-rs), Copyright (c) 2026 The
+  dsd2pcm-rs authors, MIT OR Apache-2.0: CI scripts (.github/scripts/rust-setup.sh).
+
+PROVENANCE.md has the file-by-file details.
