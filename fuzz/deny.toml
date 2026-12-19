@@ -1,0 +1,53 @@
+# cargo-deny for the fuzz targets (fuzz/Cargo.toml, outside the workspace): the libraries' policy
+# (deny.toml), since the targets link the library crates. Run by .github/scripts/deny.sh.
+# .github/scripts/deny.sh runs both: `make deny` locally, the cargo-deny workflow in CI.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+# Permissive only: no GPL or LGPL (AGENTS.md, "Licence boundary"). MPL-2.0 is file-level
+# copyleft and allowed as a dependency (symphonia, triple_buffer) as long as its files are
+# not modified in our tree.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Unicode-3.0",
+    "Zlib",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MPL-2.0",
+    # libFuzzer (LLVM), linked into the fuzz targets only by libfuzzer-sys.
+    "NCSA",
+]
+confidence-threshold = 0.9
+# The list is the policy, not an inventory: a licence no dependency uses yet is fine.
+unused-allowed-license = "allow"
+
+[bans]
+# One version of each crate. Every exception is a `skip` entry with the reason beside it.
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+skip = [
+    # cpal 0.18.2's tree. Each is a second version that cpal (or rubato's proc macro) pulls in
+    # next to the one our other crates use; remove an entry when cpal or rubato moves on.
+    { crate = "syn@2", reason = "cpal (jni-sys-macros, num-derive, num_enum_derive, windows-implement) and rubato's visibility use syn 2; thiserror 2 and clap_derive use syn 3" },
+    { crate = "thiserror@1", reason = "cpal's ndk (Android only) uses thiserror 1; our crates use thiserror 2" },
+    { crate = "thiserror-impl@1", reason = "the proc macro of thiserror 1, above" },
+    { crate = "jni-sys@0.3", reason = "cpal's ndk and ndk-sys (Android only) use jni-sys 0.3, its jni uses 0.4" },
+    { crate = "windows-link@0.2", reason = "cpal's Windows backend and the windows crates use different windows-link releases" },
+    # The network outputs (dsdamp-netout): rustls with the ring provider.
+    { crate = "getrandom@0.2", reason = "ring 0.17 uses getrandom 0.2; libfuzzer-sys turns on cc's parallel build, whose jobserver uses 0.4" },
+    { crate = "windows-sys@0.52", reason = "ring 0.17 (rustls's crypto provider, Cast control) uses windows-sys 0.52; the rest of the tree uses 0.61" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

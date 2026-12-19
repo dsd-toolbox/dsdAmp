@@ -25,15 +25,15 @@ enum Cmd {
         /// Where to play.
         #[arg(long, short, value_enum, default_value_t = Output::System)]
         output: Output,
-        /// The speaker's room name, for `--output sonos` (needed when there are several;
-        /// `dsdamp-cli speakers` lists them).
+        /// The Sonos room or Cast device name, for `--output sonos` or `--output cast`
+        /// (needed when there are several; `dsdamp-cli speakers` lists them).
         #[arg(long, short)]
         device: Option<String>,
         /// DSF, DFF, WAV or FLAC files.
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
-    /// List the Sonos speakers on the local network.
+    /// List the Sonos speakers and Cast devices on the local network.
     Speakers,
     /// Show what files are and how they would play.
     Info {
@@ -49,6 +49,8 @@ enum Output {
     System,
     /// A Sonos speaker on the local network (`--device` names the room).
     Sonos,
+    /// A Chromecast or other Cast device on the local network (`--device` names it).
+    Cast,
     /// Play into nothing (for testing).
     Null,
 }
@@ -91,14 +93,19 @@ enum Input {
 }
 
 fn speakers() -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let found = outputs::sonos_speakers()?;
-    if found.is_empty() {
-        eprintln!("no Sonos speaker answered (same network? multicast allowed?)");
+    let cast = std::thread::spawn(outputs::cast_devices);
+    let sonos = outputs::sonos_speakers()?;
+    let cast = cast.join().map_err(|_| "Cast discovery failed")??;
+    if sonos.is_empty() && cast.is_empty() {
+        eprintln!("no Sonos speaker or Cast device answered (same network? multicast allowed?)");
         return Ok(ExitCode::FAILURE);
     }
     let mut out = std::io::stdout().lock();
-    for d in found {
-        writeln!(out, "{}\t{}\t{}", d.name, d.model, d.authority)?;
+    for d in sonos {
+        writeln!(out, "sonos\t{}\t{}\t{}", d.name, d.model, d.authority)?;
+    }
+    for d in cast {
+        writeln!(out, "cast\t{}\t{}\t{}", d.name, d.model, d.addr)?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -113,6 +120,10 @@ fn play(
         Output::Sonos => {
             eprintln!("looking for Sonos speakers...");
             outputs::sonos(device)?
+        }
+        Output::Cast => {
+            eprintln!("looking for Cast devices...");
+            outputs::cast(device)?
         }
         Output::Null => outputs::null(),
     };

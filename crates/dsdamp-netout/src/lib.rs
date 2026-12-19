@@ -11,6 +11,7 @@
 //! Everything a device sends is untrusted input: size-limited, never panicking, fuzzed
 //! (`fuzz/`). Audio sent this way is converted to PCM and re-encoded; it is never bit-perfect.
 
+pub mod cast;
 pub mod encode;
 pub mod error;
 pub mod flac;

@@ -10,6 +10,18 @@ every change to output is listed here with its measured effect.
 
 ### Added
 
+- Chromecast and other Cast devices (#77): `dsdamp-netout`'s `cast` module finds devices with
+  mDNS (mdns-sd), speaks the Cast v2 protocol itself (length-prefixed protobuf messages with
+  JSON payloads over TLS through rustls with the ring provider: connection, heartbeat,
+  receiver and media channels) and plays through the Default Media Receiver, which pulls the
+  same 24-bit FLAC stream as Sonos at up to 96 kHz (88.2 kHz for DSD64). A session thread
+  answers heartbeats and polls the media status while the player waits. Cast devices present
+  self-signed certificates, so the connection is encrypted but the device is not
+  authenticated. `dsdamp-control` gets `outputs::cast()` and `outputs::cast_devices()`;
+  `dsdamp-cli play --output cast --device <name>`, and `speakers` lists Cast devices too. A
+  fuzz target for Cast frames and payloads; the fuzz crate's lock file and its cargo-deny
+  policy (`fuzz/deny.toml`) are committed, so `make deny` checks it.
+
 - Sonos speakers (#76): a new library crate, `dsdamp-netout`, with a 24-bit FLAC encoder over
   libFLAC (libflac-sys, built from source), a small HTTP media server for the local network
   (GET, HEAD, byte ranges, CORS, unguessable paths), SSDP discovery, SOAP calls and the XML

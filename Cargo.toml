@@ -39,6 +39,10 @@ audioadapter-buffers = "=4.0.0"
 thiserror = "2"
 # libFLAC built from source (cmake and a C compiler at build time), without Ogg.
 libflac-sys = { version = "0.3.4", default-features = false, features = ["build-flac"] }
+# Cast control: TLS with the ring provider (no aws-lc, no cmake for it), JSON payloads, mDNS.
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = "1"
+mdns-sd = { version = "0.23.1", default-features = false }
 
 [workspace.lints.rust]
 missing_debug_implementations = "warn"

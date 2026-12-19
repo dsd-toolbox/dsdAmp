@@ -11,7 +11,7 @@ one shared core: a Winamp 2.x-style skinned GUI and a command line with a full-s
 
 **Status: listenable prototype (milestone L1), in progress.** The command line plays DSF and DFF
 (DSD64, converted to PCM), WAV and FLAC files through the shared core, on the system output
-(Bluetooth included) or a Sonos speaker. Converted audio is labelled
+(Bluetooth included), a Sonos speaker or a Chromecast. Converted audio is labelled
 as converted; nothing here is bit-perfect yet.
 
 ## Platforms
@@ -52,8 +52,11 @@ cargo run --release -p dsdamp-cli -- speakers
 cargo run --release -p dsdamp-cli -- play --output sonos --device "Living Room" "01 - Track.dsf"
 ```
 
-Each track is converted to 24-bit FLAC at 44.1 or 48 kHz, which the speaker fetches from dsdamp
-over HTTP, so it starts a few seconds after it is chosen; volume is the speaker's own. The
+For a Chromecast or other Cast device, use `--output cast --device "Kitchen speaker"`
+(`speakers` lists both kinds).
+
+Each track is converted to 24-bit FLAC (44.1 or 48 kHz for Sonos, up to 96 kHz for Cast), which
+the speaker fetches from dsdamp over HTTP, so it starts a few seconds after it is chosen; volume is the speaker's own. The
 firewall must let the speaker connect back to this computer. Building the network outputs
 needs cmake and a C and C++ compiler (libFLAC is built from source).
 

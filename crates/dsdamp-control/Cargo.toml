@@ -12,7 +12,7 @@ readme.workspace = true
 [features]
 # `outputs::system()`: the system's default audio output through cpal.
 system = ["dsdamp-sink/cpal"]
-# Network speakers that pull a FLAC stream (Sonos); builds libFLAC, so needs cmake.
+# Network speakers that pull a FLAC stream (Sonos, Chromecast); builds libFLAC, so needs cmake.
 network = ["dep:dsdamp-netout"]
 
 [dependencies]

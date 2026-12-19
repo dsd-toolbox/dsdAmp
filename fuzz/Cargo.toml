@@ -34,3 +34,10 @@ path = "fuzz_targets/upnp_reply.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "cast_message"
+path = "fuzz_targets/cast_message.rs"
+test = false
+doc = false
+bench = false
