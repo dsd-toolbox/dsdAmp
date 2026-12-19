@@ -25,6 +25,10 @@ every change to output is listed here with its measured effect.
 
 ### Added
 
+- The skinned window (`dsdamp`, part of #15): the main, equalizer and playlist windows drawn
+  with `dsdamp-skin` in a winit window through softbuffer, a client of the control API. It
+  handles transport, seeking, drag-and-drop, the window shade and EQ/PL toggles, and `--skin`.
+  Controls the API lacks show a note; they are requested in #114. No audio output changes.
 - `dsdamp-skin` (#14): classic Winamp 2.x skins, forked from g-amp's MIT `gamp-skin` and
   `gamp-ui` crates. Loads `.wsz` skins within size limits through a bounded zip reader of its
   own, draws and hit-tests the main, equalizer, playlist and generic windows headless, and

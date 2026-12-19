@@ -44,6 +44,7 @@ libflac-sys = { version = "0.3.4", default-features = false, features = ["build-
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 serde_json = "1"
 mdns-sd = { version = "0.23.1", default-features = false }
+dsdamp-skin = { path = "crates/dsdamp-skin" }
 # Skins (dsdamp-skin): BMP/PNG sheets in zip archives (read by its own bounded reader), text.
 image = { version = "0.25.9", default-features = false, features = ["bmp", "png"] }
 # Same release as png (image) uses, so the tree keeps one.
