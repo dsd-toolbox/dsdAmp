@@ -7,7 +7,7 @@ borrowed item gets a row before it lands (AGENTS.md, "Licence boundary").
 |---|---|---|---|
 | `.github/scripts/rust-setup.sh`, `.github/requirements/zizmor.txt` | dsd2pcm-rs (DSD Toolbox), copied unchanged | MIT OR Apache-2.0 | CI toolchain setup; zizmor pinned by hash |
 | `.github/scripts/check.sh`, `.github/workflows/*.yml` | Follow dsd2pcm-rs's `check.sh` and workflows (DSD Toolbox), adapted | MIT OR Apache-2.0 | `make check` and CI |
-| `LICENSE-MIT`, `LICENSE-APACHE`, `COPYING`, `LICENSES/CC-BY-4.0.txt` | Standard licence texts | — | Licences of the code and the documentation |
+| `LICENSE-MIT`, `LICENSE-APACHE`, `COPYING`, `LICENSES/CC-BY-4.0.txt` | Standard licence texts. The same bytes are copied into each crate: `LICENSE-MIT` and `LICENSE-APACHE` for MIT OR Apache-2.0, `COPYING` for GPL-3.0-or-later | — | Licences of the code and the documentation |
 
 ## Planned sources
 

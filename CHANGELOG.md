@@ -13,6 +13,9 @@ every change to output is listed here with its measured effect.
 - Dependabot also updates the hash-pinned zizmor requirement. AGENTS.md lists the pins
   it cannot bump (container image digests, cargo-deny, rustup-init, `RUST_STABLE`) and
   says to move each version with its checksum.
+- Each crate directory carries the licence text it will be published with:
+  `LICENSE-MIT` and `LICENSE-APACHE` for the MIT OR Apache-2.0 crates, `COPYING` for
+  the GPL-3.0-or-later crates. The copies match the texts at the repository root.
 - Network outputs (Sonos, Cast): hardened input handling. Device text is bounded and has control
   characters removed; description and coordinator URLs are checked; discovery runs in parallel
   under one deadline; the media server limits head time and connections per peer; track files
