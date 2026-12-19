@@ -1,0 +1,94 @@
+# Checks for unsafe and threaded code, on Linux x86_64 with a pinned nightly:
+# - miri: the sink's ring, fill and null-sink tests (pure Rust: undefined behaviour, data
+#   races between the threads Miri runs, leaks at exit);
+# - tsan: the sink, the engine (player thread, output thread, seek and flush) and the network
+#   outputs (HTTP server, discovery and control threads) under ThreadSanitizer, with std
+#   rebuilt instrumented (-Zbuild-std);
+# - asan: the network outputs' unit tests under AddressSanitizer, for the libFLAC FFI in
+#   crates/dsdamp-netout/src/flac.rs (Miri cannot call C).
+# All three on every pull request that touches code, on main, every week and by hand.
+name: sanitizers
+
+on:
+  pull_request:
+    paths-ignore: ["**.md"]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "47 3 * * 3"  # Wednesdays, 03:47 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}  # a new push supersedes the old PR run; main runs finish
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_NIGHTLY: nightly-2026-11-01  # Miri and the sanitizers need a nightly
+
+jobs:
+  miri:
+    name: miri
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      # Fedora 44, pinned by digest, as in ci.yml.
+      image: registry.fedoraproject.org/fedora@sha256:a72f477f7aab1348dfba1ecfee1662f55e7ffe1de50ca48f25d5ea2dd69c06ac
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Packages
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc && dnf clean all
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust (.github/scripts/rust-setup.sh)
+        run: .github/scripts/rust-setup.sh "$RUST_NIGHTLY" miri,rust-src
+      - name: Miri setup
+        run: cargo miri setup
+      - name: Sink (ring, fill, null sink)
+        run: cargo miri test --locked -p dsdamp-sink
+
+  sanitizer:
+    name: ${{ matrix.sanitizer }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {sanitizer: tsan, flag: thread, packages: "-p dsdamp-sink -p dsdamp-engine -p dsdamp-netout", tests: ""}
+          - {sanitizer: asan, flag: address, packages: "-p dsdamp-netout", tests: "--lib"}
+    container:
+      # Fedora 44, pinned by digest, as in ci.yml: alsa-lib-devel for cpal, cmake and gcc-c++
+      # for libFLAC (libflac-sys).
+      image: registry.fedoraproject.org/fedora@sha256:a72f477f7aab1348dfba1ecfee1662f55e7ffe1de50ca48f25d5ea2dd69c06ac
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTFLAGS: -Zsanitizer=${{ matrix.flag }}
+      RUSTDOCFLAGS: -Zsanitizer=${{ matrix.flag }}
+      TSAN_OPTIONS: halt_on_error=1 second_deadlock_stack=1
+      ASAN_OPTIONS: detect_leaks=1
+      CARGO_PROFILE_DEV_OPT_LEVEL: "2"
+    steps:
+      - name: Packages
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc gcc-c++ make cmake alsa-lib-devel pkgconf-pkg-config && dnf clean all
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust (.github/scripts/rust-setup.sh)
+        run: .github/scripts/rust-setup.sh "$RUST_NIGHTLY" rust-src
+      - name: Tests under the sanitizer
+        env:
+          PACKAGES: ${{ matrix.packages }}
+          TESTS: ${{ matrix.tests }}
+        # Word splitting is wanted: PACKAGES and TESTS hold several arguments.
+        run: |
+          # shellcheck disable=SC2086
+          cargo test -Zbuild-std --target x86_64-unknown-linux-gnu --locked $PACKAGES $TESTS
