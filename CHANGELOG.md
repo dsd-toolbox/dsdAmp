@@ -10,6 +10,17 @@ every change to output is listed here with its measured effect.
 
 ### Added
 
+- Sonos speakers (#76): a new library crate, `dsdamp-netout`, with a 24-bit FLAC encoder over
+  libFLAC (libflac-sys, built from source), a small HTTP media server for the local network
+  (GET, HEAD, byte ranges, CORS, unguessable paths), SSDP discovery, SOAP calls and the XML
+  reading they need, and `SonosRenderer`: each track is converted to FLAC at 44.1 or 48 kHz
+  (the track's rate halved until it fits), served, and played through UPnP AVTransport on the
+  speaker or its group's coordinator. `dsdamp-control` gets `outputs::sonos()` and
+  `outputs::sonos_speakers()` (feature `network`); `dsdamp-cli play --output sonos --device
+  <room>` and `dsdamp-cli speakers`. Fuzz targets for every parser of what a device sends
+  (`fuzz/`). The engine exposes its resampler and constructors for `OutputInfo` and `Progress`
+  so renderers can live outside it. CI installs cmake, make and gcc-c++ to build libFLAC.
+
 - System output (#75): `dsdamp-sink`'s `system` module (feature `cpal`) plays through the
   operating system's default output with cpal 0.18.2, including Bluetooth devices the system
   routes; `dsdamp-control`'s `outputs::system()` (feature `system`); `dsdamp-cli play` uses it by

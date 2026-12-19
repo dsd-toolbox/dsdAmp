@@ -1,0 +1,283 @@
+//! The pieces of UPnP a control point needs: SSDP discovery, SOAP calls and just enough XML
+//! reading to take values out of device descriptions and replies.
+//!
+//! Device replies are untrusted: the XML helpers only search text (no entity expansion
+//! beyond the five predefined entities and numeric references, no recursion), never panic,
+//! and are fuzzed (`fuzz/`).
+
+use crate::error::{Error, Result};
+use crate::http;
+use std::net::{SocketAddr, UdpSocket};
+use std::time::{Duration, Instant};
+
+/// The SSDP multicast address.
+const SSDP_ADDR: ([u8; 4], u16) = ([239, 255, 255, 250], 1900);
+/// The longest SSDP datagram read.
+const MAX_DATAGRAM: usize = 2048;
+
+/// Escapes text for XML content or attribute values.
+pub fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Undoes [`escape`], and numeric character references. Unknown entities stay as written.
+pub fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let Some(end) = rest.find(';').filter(|&e| e <= 12) else {
+            out.push('&');
+            rest = &rest[1..];
+            continue;
+        };
+        let ent = &rest[1..end];
+        let c = match ent {
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "amp" => Some('&'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ => ent
+                .strip_prefix("#x")
+                .or_else(|| ent.strip_prefix("#X"))
+                .map_or_else(
+                    || ent.strip_prefix('#').and_then(|d| d.parse::<u32>().ok()),
+                    |h| u32::from_str_radix(h, 16).ok(),
+                )
+                .and_then(char::from_u32),
+        };
+        match c {
+            Some(c) => {
+                out.push(c);
+                rest = &rest[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The start tags named `name` (with any namespace prefix) in `xml`: for each, the text of
+/// the tag itself (between `<` and `>`) and the index just after it.
+fn start_tags<'a>(xml: &'a str, name: &'a str) -> impl Iterator<Item = (&'a str, usize)> + 'a {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while let Some(i) = xml.get(at..)?.find('<') {
+            let start = at + i + 1;
+            let end = start + xml.get(start..)?.find('>')?;
+            at = end + 1;
+            let tag = &xml[start..end];
+            let tag_name = tag.split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or_default();
+            let local = tag_name.rsplit(':').next().unwrap_or_default();
+            if local == name && !tag.starts_with('/') {
+                return Some((tag, end + 1));
+            }
+        }
+        None
+    })
+}
+
+/// The unescaped text inside the first element named `name` (any namespace prefix), if any.
+pub fn element_text(xml: &str, name: &str) -> Option<String> {
+    let (tag, after) = start_tags(xml, name).next()?;
+    if tag.ends_with('/') {
+        return Some(String::new());
+    }
+    let body = xml.get(after..)?;
+    let mut search = 0;
+    while let Some(i) = body.get(search..)?.find("</") {
+        let close = search + i;
+        let end = close + body.get(close..)?.find('>')?;
+        let cname = body[close + 2..end].trim();
+        if cname.rsplit(':').next() == Some(name) {
+            return Some(unescape(&body[..close]));
+        }
+        search = end + 1;
+    }
+    None
+}
+
+/// The unescaped value of attribute `name` in a start tag's text.
+pub fn attribute(tag: &str, name: &str) -> Option<String> {
+    let mut rest = tag;
+    while let Some(i) = rest.find(name) {
+        let before_ok = i == 0 || rest[..i].ends_with(char::is_whitespace);
+        let after = rest[i + name.len()..].trim_start();
+        if before_ok {
+            if let Some(v) = after.strip_prefix('=') {
+                let v = v.trim_start();
+                let q = v.chars().next()?;
+                if q == '"' || q == '\'' {
+                    let v = &v[1..];
+                    return v.find(q).map(|e| unescape(&v[..e]));
+                }
+            }
+        }
+        rest = &rest[i + name.len()..];
+    }
+    None
+}
+
+/// Every start tag named `name`, as tag text and the index after it; see [`attribute`].
+pub fn tags<'a>(xml: &'a str, name: &'a str) -> Vec<(&'a str, usize)> {
+    start_tags(xml, name).take(10_000).collect()
+}
+
+/// Calls `action` of the service `service` at `control` on `authority` with `args` and
+/// returns the reply's XML; a SOAP fault becomes [`Error::Refused`].
+pub fn soap(
+    authority: &str,
+    control: &str,
+    service: &str,
+    action: &str,
+    args: &[(&str, &str)],
+    timeout: Duration,
+) -> Result<String> {
+    let mut body = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" \
+         s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"{service}\">"
+    );
+    for (k, v) in args {
+        body.push_str(&format!("<{k}>{}</{k}>", escape(v)));
+    }
+    body.push_str(&format!("</u:{action}></s:Body></s:Envelope>"));
+    let soap_action = format!("\"{service}#{action}\"");
+    let r = http::request(
+        authority,
+        "POST",
+        control,
+        &[("Content-Type", "text/xml; charset=\"utf-8\""), ("SOAPACTION", &soap_action)],
+        body.as_bytes(),
+        timeout,
+    )?;
+    let text = String::from_utf8_lossy(&r.body).into_owned();
+    if r.status == 200 {
+        return Ok(text);
+    }
+    let code = element_text(&text, "errorCode").unwrap_or_else(|| format!("HTTP {}", r.status));
+    let desc = element_text(&text, "errorDescription").unwrap_or_default();
+    Err(Error::Refused { action: action.to_owned(), detail: format!("{code} {desc}").trim().to_owned() })
+}
+
+/// One answer to an SSDP search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SsdpReply {
+    /// The device description URL.
+    pub location: String,
+    /// The unique service name.
+    pub usn: String,
+    /// The search target answered.
+    pub st: String,
+}
+
+/// Parses an SSDP search answer (`HTTP/1.1 200 OK` and headers); `None` if it is not one.
+pub fn parse_ssdp(datagram: &[u8]) -> Option<SsdpReply> {
+    let text = std::str::from_utf8(datagram.get(..datagram.len().min(MAX_DATAGRAM))?).ok()?;
+    let mut lines = text.split("\r\n");
+    let first = lines.next()?;
+    if !(first.starts_with("HTTP/1.1 200") || first.starts_with("HTTP/1.0 200")) {
+        return None;
+    }
+    let (mut location, mut usn, mut st) = (None, String::new(), String::new());
+    for line in lines {
+        let Some((k, v)) = line.split_once(':') else { continue };
+        match k.trim().to_ascii_lowercase().as_str() {
+            "location" => location = Some(v.trim().to_owned()),
+            "usn" => usn = v.trim().to_owned(),
+            "st" => st = v.trim().to_owned(),
+            _ => {}
+        }
+    }
+    Some(SsdpReply { location: location?, usn, st })
+}
+
+/// Searches the local network for `target` for `wait`, returning each answer once.
+pub fn search(target: &str, wait: Duration) -> Result<Vec<SsdpReply>> {
+    let sock = UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], 0)))?;
+    sock.set_multicast_ttl_v4(2)?;
+    let msg = format!(
+        "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: {target}\r\n\r\n"
+    );
+    let to = SocketAddr::from(SSDP_ADDR);
+    // Sent twice: UDP may drop one.
+    for _ in 0..2 {
+        sock.send_to(msg.as_bytes(), to)?;
+    }
+    let deadline = Instant::now() + wait;
+    let mut found: Vec<SsdpReply> = Vec::new();
+    let mut buf = [0u8; MAX_DATAGRAM];
+    while let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) {
+        sock.set_read_timeout(Some(left))?;
+        match sock.recv_from(&mut buf) {
+            Ok((n, _)) => {
+                if let Some(r) = parse_ssdp(&buf[..n]) {
+                    if !found.iter().any(|f| f.location == r.location) && found.len() < 256 {
+                        found.push(r);
+                    }
+                }
+            }
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                break;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escaping_round_trips() {
+        let s = "a<b>&\"c'd";
+        assert_eq!(unescape(&escape(s)), s);
+        assert_eq!(unescape("&#65;&#x42;&bogus;&"), "AB&bogus;&");
+    }
+
+    #[test]
+    fn elements_and_attributes() {
+        let xml = "<root><device><s:roomName>Living &amp; Room</s:roomName><empty/>\
+                   <ZoneGroup Coordinator=\"RINCON_1\" ID='x'><ZoneGroupMember UUID=\"RINCON_2\"/></ZoneGroup></device></root>";
+        assert_eq!(element_text(xml, "roomName").as_deref(), Some("Living & Room"));
+        assert_eq!(element_text(xml, "empty").as_deref(), Some(""));
+        assert_eq!(element_text(xml, "missing"), None);
+        let groups = tags(xml, "ZoneGroup");
+        assert_eq!(groups.len(), 1);
+        assert_eq!(attribute(groups[0].0, "Coordinator").as_deref(), Some("RINCON_1"));
+        assert_eq!(attribute(groups[0].0, "ID").as_deref(), Some("x"));
+        assert_eq!(attribute(groups[0].0, "Nope"), None);
+        assert_eq!(attribute(tags(xml, "ZoneGroupMember")[0].0, "UUID").as_deref(), Some("RINCON_2"));
+    }
+
+    #[test]
+    fn ssdp_answers() {
+        let r = parse_ssdp(
+            b"HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age = 1800\r\nLOCATION: http://10.0.0.2:1400/xml/device_description.xml\r\n\
+              ST: urn:schemas-upnp-org:device:ZonePlayer:1\r\nUSN: uuid:RINCON_1::urn:x\r\n\r\n",
+        )
+        .unwrap();
+        assert_eq!(r.location, "http://10.0.0.2:1400/xml/device_description.xml");
+        assert_eq!(r.usn, "uuid:RINCON_1::urn:x");
+        assert!(parse_ssdp(b"NOTIFY * HTTP/1.1\r\nLOCATION: x\r\n\r\n").is_none());
+        assert!(parse_ssdp(b"HTTP/1.1 200 OK\r\n\r\n").is_none());
+    }
+}

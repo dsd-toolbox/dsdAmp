@@ -7,9 +7,12 @@ members = [
     "crates/dsdamp-sink",
     "crates/dsdamp-engine",
     "crates/dsdamp-control",
+    "crates/dsdamp-netout",
     "crates/dsdamp-cli",
     "crates/dsdamp",
 ]
+# Fuzz targets build with nightly and cargo-fuzz on their own (fuzz/Cargo.toml).
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.0.0"
@@ -27,12 +30,15 @@ readme = "README.md"
 dsdamp-sink = { path = "crates/dsdamp-sink" }
 dsdamp-engine = { path = "crates/dsdamp-engine" }
 dsdamp-control = { path = "crates/dsdamp-control" }
+dsdamp-netout = { path = "crates/dsdamp-netout" }
 dsd2pcm = { version = "=0.2.1", default-features = false, features = ["flac"] }
 rtrb = "0.4.1"
 cpal = { version = "0.18.2", default-features = false }
 rubato = "=4.0.0"
 audioadapter-buffers = "=4.0.0"
 thiserror = "2"
+# libFLAC built from source (cmake and a C compiler at build time), without Ogg.
+libflac-sys = { version = "0.3.4", default-features = false, features = ["build-flac"] }
 
 [workspace.lints.rust]
 missing_debug_implementations = "warn"

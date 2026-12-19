@@ -10,7 +10,7 @@ use rubato::{Fft, FixedSync, Indexing, Resampler};
 const CHUNK: usize = 1024;
 
 /// Converts interleaved `f32` audio from one rate to another.
-pub(crate) struct Resampler32 {
+pub struct Resampler32 {
     fft: Fft<f32>,
     channels: usize,
     /// Input frames not yet resampled (less than one chunk), interleaved.
@@ -36,7 +36,7 @@ fn err(e: impl std::fmt::Display) -> Error {
 
 impl Resampler32 {
     /// A resampler from `from` to `to` frames per second.
-    pub(crate) fn new(from: u32, to: u32, channels: usize) -> Result<Resampler32> {
+    pub fn new(from: u32, to: u32, channels: usize) -> Result<Resampler32> {
         let fft =
             Fft::<f32>::new(from as usize, to as usize, CHUNK, channels, FixedSync::Input).map_err(err)?;
         let skip = fft.output_delay();
@@ -76,7 +76,7 @@ impl Resampler32 {
     }
 
     /// Resamples `input` (interleaved) and appends what is ready to `sink`.
-    pub(crate) fn push(&mut self, input: &[f32], sink: &mut Vec<f32>) -> Result<()> {
+    pub fn push(&mut self, input: &[f32], sink: &mut Vec<f32>) -> Result<()> {
         self.in_frames += (input.len() / self.channels) as u64;
         let mut rest = input;
         loop {
@@ -95,7 +95,7 @@ impl Resampler32 {
 
     /// Resamples what is left and appends it to `sink`; the total is the input length times
     /// the ratio, rounded.
-    pub(crate) fn finish(&mut self, sink: &mut Vec<f32>) -> Result<()> {
+    pub fn finish(&mut self, sink: &mut Vec<f32>) -> Result<()> {
         let total = (self.in_frames as f64 * self.ratio).round() as u64;
         let mut last = Some(self.pending.len() / self.channels);
         while self.out_frames < total {

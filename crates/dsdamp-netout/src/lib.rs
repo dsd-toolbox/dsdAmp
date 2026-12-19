@@ -1,0 +1,21 @@
+//! Network outputs of [dsdamp](https://github.com/dsd-toolbox/dsdamp): speakers that pull
+//! audio over HTTP while dsdamp controls them.
+//!
+//! - [`encode`]: a track to 24-bit FLAC (libFLAC) at a rate the target takes, through the
+//!   engine's source and resampler.
+//! - [`http`]: a small media server for the local network (GET, HEAD, byte ranges, CORS)
+//!   and a small client for device control.
+//! - [`upnp`]: SSDP discovery, SOAP calls and the XML reading they need.
+//! - [`sonos`]: Sonos speakers, as an engine [`Renderer`](dsdamp_engine::renderer::Renderer).
+//!
+//! Everything a device sends is untrusted input: size-limited, never panicking, fuzzed
+//! (`fuzz/`). Audio sent this way is converted to PCM and re-encoded; it is never bit-perfect.
+
+pub mod encode;
+pub mod error;
+pub mod flac;
+pub mod http;
+pub mod sonos;
+pub mod upnp;
+
+pub use error::{Error, Result};

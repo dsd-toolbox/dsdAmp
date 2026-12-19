@@ -19,7 +19,7 @@ mod decode;
 pub mod error;
 pub mod player;
 pub mod renderer;
-mod resample;
+pub mod resample;
 pub mod source;
 
 pub use error::{Error, Result};

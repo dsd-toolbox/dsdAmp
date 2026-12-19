@@ -10,7 +10,8 @@ and DSD-to-DSD conversion, built on the DSD Toolbox libraries. It has two equal 
 one shared core: a Winamp 2.x-style skinned GUI and a command line with a full-screen terminal UI.
 
 **Status: listenable prototype (milestone L1), in progress.** The command line plays DSF and DFF
-(DSD64, converted to PCM), WAV and FLAC files through the shared core. Converted audio is labelled
+(DSD64, converted to PCM), WAV and FLAC files through the shared core, on the system output
+(Bluetooth included) or a Sonos speaker. Converted audio is labelled
 as converted; nothing here is bit-perfect yet.
 
 ## Platforms
@@ -42,6 +43,19 @@ path is never bit-perfect, and DSD is converted to PCM first (the output line sa
 whose rate the device does not take are resampled, and a mono track plays on both channels of
 a stereo pair. Building needs the ALSA development files on Linux (`alsa-lib-devel` on Fedora
 and RHEL, `libasound2-dev` on Debian and Ubuntu). `--output null` plays into nothing, for tests.
+
+To play on a Sonos speaker on the same network:
+
+<!-- docs-run: skip="needs a Sonos speaker on the network" -->
+```sh
+cargo run --release -p dsdamp-cli -- speakers
+cargo run --release -p dsdamp-cli -- play --output sonos --device "Living Room" "01 - Track.dsf"
+```
+
+Each track is converted to 24-bit FLAC at 44.1 or 48 kHz, which the speaker fetches from dsdamp
+over HTTP, so it starts a few seconds after it is chosen; volume is the speaker's own. The
+firewall must let the speaker connect back to this computer. Building the network outputs
+needs cmake and a C and C++ compiler (libFLAC is built from source).
 
 ## Documentation
 

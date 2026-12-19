@@ -79,4 +79,28 @@ pub mod outputs {
     pub fn system() -> Box<dyn Renderer> {
         Box::new(LocalRenderer::new(dsdamp_sink::system::SystemSink::new()))
     }
+
+    /// A Sonos speaker on the network.
+    #[cfg(feature = "network")]
+    pub use dsdamp_netout::sonos::SonosDevice;
+
+    /// How long discovery listens for speakers.
+    #[cfg(feature = "network")]
+    const DISCOVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+    /// The Sonos speakers on the local network, by room name (grouped speakers play through
+    /// their group).
+    #[cfg(feature = "network")]
+    pub fn sonos_speakers() -> crate::Result<Vec<SonosDevice>> {
+        Ok(dsdamp_netout::sonos::discover(DISCOVERY)?)
+    }
+
+    /// Plays on the Sonos speaker in room `name` (or the only one on the network): each
+    /// track is converted to 24-bit FLAC at 44.1 or 48 kHz, which the speaker pulls over
+    /// HTTP. Never bit-perfect.
+    #[cfg(feature = "network")]
+    pub fn sonos(name: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
+        let device = dsdamp_netout::sonos::find(name, DISCOVERY)?;
+        Ok(Box::new(dsdamp_netout::sonos::SonosRenderer::new(device)))
+    }
 }
