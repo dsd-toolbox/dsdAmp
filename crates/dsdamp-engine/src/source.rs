@@ -109,10 +109,16 @@ impl TrackInfo {
     }
 }
 
-/// `88.2 kHz`, `48 kHz`.
+/// `88.2 kHz`, `48 kHz`, or `44101 Hz` for rates that are not multiples of 100 Hz.
 pub fn khz(rate: u32) -> String {
     let k = f64::from(rate) / 1000.0;
-    if rate % 1000 == 0 { format!("{k:.0} kHz") } else { format!("{k:.1} kHz") }
+    if rate % 1000 == 0 {
+        format!("{k:.0} kHz")
+    } else if rate % 100 == 0 {
+        format!("{k:.1} kHz")
+    } else {
+        format!("{rate} Hz")
+    }
 }
 
 /// A track being read: interleaved `f32` PCM, full scale at +-1.0.

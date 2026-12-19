@@ -184,7 +184,7 @@ fn show(s: &State) {
             clock(t.duration()),
             s.renderer,
             o.device,
-            o.format
+            o.describe()
         ),
         _ => println!("{}", status(s.status)),
     }

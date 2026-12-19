@@ -24,6 +24,27 @@ pub struct StreamSpec {
     pub rate: u32,
 }
 
+/// Whether the operating system's mixer resamples the stream after the sink receives it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MixerResampling {
+    /// No OS mixer sits behind this sink (for example a null sink or an exclusive hardware
+    /// backend).
+    #[default]
+    None,
+    /// The OS mixer's sample rate is known (for example WASAPI shared mode's mix format):
+    /// when `rate` differs from [`StreamInfo::rate`], the OS resamples to `rate`; when they
+    /// match, the mixer passes frames at that rate without resampling.
+    Known {
+        /// The OS mixer's sample rate, in frames per second.
+        rate: u32,
+    },
+    /// The stream passes through an OS mixer whose actual output rate cannot be read reliably
+    /// through this backend (for example PipeWire or PulseAudio behind ALSA's `default`, or
+    /// CoreAudio's shared `DefaultOutput` AudioUnit), so the OS may resample behind it.
+    MayResample,
+}
+
 /// The format a sink really plays, and the device it plays on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamInfo {
@@ -33,6 +54,8 @@ pub struct StreamInfo {
     pub rate: u32,
     /// A name for the device, for display.
     pub device: String,
+    /// What is known about resampling in the operating system's mixer behind this sink.
+    pub mixer: MixerResampling,
 }
 
 /// Counters and flags shared by the producer side and the output side.
@@ -161,17 +184,23 @@ pub enum Pace {
 pub struct NullSink {
     pace: Pace,
     rate: Option<u32>,
+    mixer: MixerResampling,
 }
 
 impl NullSink {
     /// A null sink taking frames at `pace`, at whatever rate the engine asks for.
     pub fn new(pace: Pace) -> NullSink {
-        NullSink { pace, rate: None }
+        NullSink { pace, rate: None, mixer: MixerResampling::None }
     }
 
     /// The same sink, always playing at `rate` (to test conversion to a device rate).
     pub fn with_rate(self, rate: u32) -> NullSink {
         NullSink { rate: Some(rate), ..self }
+    }
+
+    /// The same sink, reporting `mixer` as its OS mixer resampling status (for tests).
+    pub fn with_mixer(self, mixer: MixerResampling) -> NullSink {
+        NullSink { mixer, ..self }
     }
 }
 
@@ -200,6 +229,7 @@ impl PcmSink for NullSink {
             channels: spec.channels.max(1),
             rate: self.rate.unwrap_or(spec.rate).max(1),
             device: self.name(),
+            mixer: self.mixer,
         };
         let (producer, mut consumer) = ring_for(&info);
         let shared = Arc::new(Shared::default());

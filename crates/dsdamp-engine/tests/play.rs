@@ -5,7 +5,7 @@ use dsd2pcm::dsf::DsfWriter;
 use dsd2pcm::io::DsdWrite as _;
 use dsd2pcm::wav::{WavFormat, WavWriter};
 use dsdamp_engine::player::{Command, Event, Player, Status};
-use dsdamp_engine::renderer::LocalRenderer;
+use dsdamp_engine::renderer::{LocalRenderer, MixerResampling};
 use dsdamp_engine::source::{self, Container, Encoding};
 use dsdamp_sink::pcm::{NullSink, Pace};
 use std::f64::consts::TAU;
@@ -48,12 +48,16 @@ fn write_dsf(path: &PathBuf, secs: f64, hz: f64, amp: f64) {
     w.finish(samples).unwrap();
 }
 
-/// A 16-bit stereo WAV of `frames` frames of silence at 44.1 kHz.
-fn write_wav(path: &PathBuf, frames: usize) {
-    let mut w =
-        WavWriter::new(BufWriter::new(File::create(path).unwrap()), WavFormat::I16, 2, 44_100).unwrap();
+/// A 16-bit stereo WAV of `frames` frames of silence at `rate` Hz.
+fn write_wav_rate(path: &PathBuf, frames: usize, rate: u32) {
+    let mut w = WavWriter::new(BufWriter::new(File::create(path).unwrap()), WavFormat::I16, 2, rate).unwrap();
     w.write_raw(&vec![0u8; frames * 4]).unwrap();
     w.finish().unwrap();
+}
+
+/// A 16-bit stereo WAV of `frames` frames of silence at 44.1 kHz.
+fn write_wav(path: &PathBuf, frames: usize) {
+    write_wav_rate(path, frames, 44_100);
 }
 
 #[test]
@@ -183,5 +187,30 @@ fn a_track_is_resampled_to_the_device_rate_and_keeps_its_length() {
         })
         .collect();
     assert!(formats.iter().any(|f| f == "PCM 48 kHz, 2 ch"), "{formats:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn coprime_wav_header_rate_plays_and_describes_resampling() {
+    let dir = scratch("coprime");
+    let wav = dir.join("odd.wav");
+    write_wav_rate(&wav, 22_050, 44_101);
+    let sink = NullSink::new(Pace::Unpaced).with_rate(48_000).with_mixer(MixerResampling::MayResample);
+    let player = Player::spawn(Box::new(LocalRenderer::new(sink))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![wav])).unwrap();
+    let seen = wait_for(&events, |e| *e == Event::QueueEnded);
+    assert!(!seen.iter().any(|e| matches!(e, Event::TrackFailed { .. })), "{seen:?}");
+    let described: Vec<_> = seen
+        .iter()
+        .filter_map(|e| match e {
+            Event::State(s) => s.output.as_ref().map(|o| o.describe()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        described.iter().any(|d| d == "PCM 48 kHz, 2 ch, resampled from 44101 Hz, OS mixer may resample"),
+        "{described:?}"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

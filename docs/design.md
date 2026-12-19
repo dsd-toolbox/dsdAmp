@@ -59,10 +59,15 @@ apply from the first line of code.
 ## Resampling limits (L1)
 
 - The resampler runs on the decoder thread, behind the ring; the output callback never resamples and does not allocate after start.
+- The FFT resampler is used only when the reduced ratio (`rate / gcd(in, out)`) keeps both FFT block sizes at or below 4,096 frames (every standard PCM pair up to 44.1 to 384 kHz). Odd or co-prime ratios (such as an untrusted file header claiming 44,101 Hz against a 48,000 Hz device) fall back to rubato's windowed-sinc resampler so latency and memory stay bounded; ratios above 64:1 and invalid rates or channel counts are refused. The header-rate path is fuzzed (`fuzz/fuzz_targets/resampler_rate.rs`).
+- Silent OS-mixer resampling varies by backend, and `OutputInfo::describe()` shows what can be known:
+  - **Windows (WASAPI shared mode)**: cpal opens output streams with `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM`, so it accepts common rates while Windows resamples everything to the mix format from `GetMixFormat` (`default_output_config()`). `SystemSink` opens at the mix format's rate so dsdamp resamples once and reports the exact OS mixer rate (`OS mixer at ...`).
+  - **macOS (CoreAudio)**: cpal tries to set the device's nominal sample rate, and `SystemSink` re-reads `default_output_config()` after opening to detect an immediate mismatch (`OS mixer resamples to ...`). Because `DefaultOutput` is shared and auto-reroutes, CoreAudio can still insert a resampler if another app or a device change alters the hardware rate, so `SystemSink` otherwise reports `OS mixer may resample`.
+  - **Linux (ALSA `default`, PipeWire, PulseAudio)**: cpal's default Linux host opens ALSA's `default` PCM, which routes to PipeWire (`pipewire-alsa`), PulseAudio (`pulse`) or ALSA `dmix`/`plug`. Its `hw_params` advertise a continuous rate range and do not report the underlying sound server's clock rate; even on cpal's optional PipeWire and PulseAudio hosts, whether PipeWire switches the graph clock or PulseAudio has `avoid-resampling` enabled is not exposed per stream. `SystemSink` therefore reports `OS mixer may resample` and never claims "no resampling".
 - One resampler per track. Playback is not gapless yet, so nothing is lost; gapless playback (later) keeps one resampler across tracks of the same rate and trims or flushes only at a rate change, stop or the end of the queue.
 - No seek yet. When seek arrives, it resets the resampler and pre-rolls, so it does not click.
 - The device format is fixed when a track starts. A change while a track plays (a Bluetooth profile switch, unplugging headphones) is not followed: the stream stalls and the next track opens the device again. Following a change is tracked as an open item.
-- The FFT resampler is kept; a comparison with rubato's sinc resampler (quality with dsd-measure, CPU) is open.
+- A comparison of rubato's FFT resampler against its sinc resampler (quality with dsd-measure, CPU) is open.
 
 ## Network outputs limits (L1)
 
