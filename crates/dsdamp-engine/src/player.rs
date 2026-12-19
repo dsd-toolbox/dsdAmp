@@ -5,6 +5,7 @@
 use crate::error::{Error, Result};
 use crate::renderer::{OutputInfo, Renderer};
 use crate::source::{self, TrackInfo};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -12,7 +13,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// How often the player checks the renderer while playing.
-const TICK: Duration = Duration::from_millis(100);
+const TICK: Duration = Duration::from_millis(20);
 /// How often a position event is sent while playing.
 const POSITION_EVERY: Duration = Duration::from_millis(500);
 
@@ -34,6 +35,8 @@ pub enum Command {
     Next,
     /// The previous track in the queue.
     Previous,
+    /// Seek within the current track to this position from its start.
+    Seek(Duration),
 }
 
 /// The transport state.
@@ -129,6 +132,7 @@ impl Player {
             shared: Arc::clone(&state),
             subscribers: Arc::clone(&subscribers),
             last_position: Instant::now(),
+            queued_tracks: VecDeque::new(),
         };
         let thread =
             std::thread::Builder::new().name("dsdamp-player".to_owned()).spawn(move || core.run(&rx))?;
@@ -170,6 +174,8 @@ struct Core {
     shared: Arc<Mutex<State>>,
     subscribers: Subscribers,
     last_position: Instant,
+    /// Track metadata for tracks already handed to the renderer for gapless playback.
+    queued_tracks: VecDeque<(usize, TrackInfo)>,
 }
 
 impl Core {
@@ -219,6 +225,19 @@ impl Core {
             Command::Stop => self.stop(),
             Command::Next => self.step(1),
             Command::Previous => self.step(-1),
+            Command::Seek(pos) => self.seek(pos),
+        }
+    }
+
+    fn seek(&mut self, pos: Duration) {
+        if self.state.status == Status::Stopped {
+            return;
+        }
+        if let Ok(landed) = self.renderer.seek(pos) {
+            self.state.position = landed;
+            self.last_position = Instant::now();
+            self.publish();
+            self.emit(&Event::Position(landed));
         }
     }
 
@@ -234,6 +253,7 @@ impl Core {
 
     fn stop(&mut self) {
         self.renderer.stop();
+        self.queued_tracks.clear();
         self.state.status = Status::Stopped;
         self.state.track = None;
         self.state.output = None;
@@ -259,17 +279,25 @@ impl Core {
 
     /// Plays the first track from `index` on that opens; stops at the end of the queue.
     fn play_from(&mut self, mut index: usize) {
+        self.queued_tracks.clear();
         while let Some(path) = self.state.queue.get(index).cloned() {
             match source::open(&path).and_then(|s| {
                 let info = s.info().clone();
-                self.renderer.start(s).map(|out| (info, out))
+                let next = self.open_gapless_candidate(index + 1);
+                let next_info = next.as_ref().map(|n| n.info().clone());
+                self.renderer.start_gapless(s, next).map(|(out, queued)| (info, out, queued, next_info))
             }) {
-                Ok((info, out)) => {
+                Ok((info, out, queued, next_info)) => {
                     self.state.index = Some(index);
                     self.state.status = Status::Playing;
                     self.state.track = Some(info);
                     self.state.output = Some(out);
                     self.state.position = Duration::ZERO;
+                    if queued {
+                        if let Some(ni) = next_info {
+                            self.queued_tracks.push_back((index + 1, ni));
+                        }
+                    }
                     self.publish();
                     return;
                 }
@@ -280,6 +308,25 @@ impl Core {
         self.state.index = None;
         self.stop();
         self.emit(&Event::QueueEnded);
+    }
+
+    /// Tries to open `index` for gapless pre-queuing; leaves errors to be reported only when
+    /// playback actually reaches `index`.
+    fn open_gapless_candidate(&self, index: usize) -> Option<Box<dyn source::Source>> {
+        let path = self.state.queue.get(index)?;
+        source::open(path).ok()
+    }
+
+    /// Pre-queues the next track after the last currently queued (or playing) track if compatible.
+    fn try_queue_next(&mut self) {
+        let next_index =
+            self.queued_tracks.back().map(|(i, _)| i + 1).or_else(|| self.state.index.map(|i| i + 1));
+        let Some(next_index) = next_index else { return };
+        let Some(next_src) = self.open_gapless_candidate(next_index) else { return };
+        let next_info = next_src.info().clone();
+        if self.renderer.queue_next(next_src).unwrap_or(false) {
+            self.queued_tracks.push_back((next_index, next_info));
+        }
     }
 
     fn fail(&mut self, e: &Error) {
@@ -294,11 +341,31 @@ impl Core {
             return;
         }
         match self.renderer.poll() {
-            Ok(p) if p.finished => self.play_from(self.state.index.map_or(0, |i| i + 1)),
             Ok(p) => {
+                let mut state_changed = false;
+                if p.advanced {
+                    if let Some((next_idx, next_info)) = self.queued_tracks.pop_front() {
+                        self.state.index = Some(next_idx);
+                        self.state.track = Some(next_info);
+                        state_changed = true;
+                    }
+                }
+                if let Some(out) = p.output {
+                    self.state.output = Some(out);
+                    state_changed = true;
+                }
                 self.state.position = p.position;
-                lock(&self.shared).position = p.position;
-                if self.last_position.elapsed() >= POSITION_EVERY {
+                if state_changed {
+                    self.publish();
+                } else {
+                    lock(&self.shared).position = p.position;
+                }
+                if p.advanced && !p.finished {
+                    self.try_queue_next();
+                }
+                if p.finished {
+                    self.play_from(self.state.index.map_or(0, |i| i + 1));
+                } else if self.last_position.elapsed() >= POSITION_EVERY {
                     self.last_position = Instant::now();
                     self.emit(&Event::Position(p.position));
                 }

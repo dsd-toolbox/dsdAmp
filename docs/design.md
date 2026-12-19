@@ -65,9 +65,9 @@ apply from the first line of code.
   - **Windows (WASAPI shared mode)**: cpal opens output streams with `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM`, so it accepts common rates while Windows resamples everything to the mix format from `GetMixFormat` (`default_output_config()`). `SystemSink` opens at the mix format's rate so dsdamp resamples once and reports the exact OS mixer rate (`OS mixer at ...`).
   - **macOS (CoreAudio)**: cpal tries to set the device's nominal sample rate, and `SystemSink` re-reads `default_output_config()` after opening to detect an immediate mismatch (`OS mixer resamples to ...`). Because `DefaultOutput` is shared and auto-reroutes, CoreAudio can still insert a resampler if another app or a device change alters the hardware rate, so `SystemSink` otherwise reports `OS mixer may resample`.
   - **Linux (ALSA `default`, PipeWire, PulseAudio)**: cpal's default Linux host opens ALSA's `default` PCM, which routes to PipeWire (`pipewire-alsa`), PulseAudio (`pulse`) or ALSA `dmix`/`plug`. Its `hw_params` advertise a continuous rate range and do not report the underlying sound server's clock rate; even on cpal's optional PipeWire and PulseAudio hosts, whether PipeWire switches the graph clock or PulseAudio has `avoid-resampling` enabled is not exposed per stream. `SystemSink` therefore reports `OS mixer may resample` and never claims "no resampling".
-- One resampler per track. Playback is not gapless yet, so nothing is lost; gapless playback (later) keeps one resampler across tracks of the same rate and trims or flushes only at a rate change, stop or the end of the queue.
-- No seek yet. When seek arrives, it resets the resampler and pre-rolls, so it does not click.
-- The device format is fixed when a track starts. A change while a track plays (a Bluetooth profile switch, unplugging headphones) is not followed: the stream stalls and the next track opens the device again. Following a change is tracked as an open item.
+- Consecutive tracks at the same rate and device channel count share one resampler on the decoder thread for gapless playback: the filter start delay is trimmed only when a stream starts, and the resampler is flushed only at stop, seek, a rate change or the end of the queue.
+- Seeking (`Command::Seek`) flushes the output ring in the real-time callback (no allocation), seeks the source back by a pre-roll window, resets the resampler and trims both the filter delay and the pre-roll output so playback lands at steady state with no click or lost transient.
+- Mid-track device or format changes (Bluetooth profile switches, unplugged headsets) are flagged by cpal's error callback (ignoring transient xruns and real-time priority denials). The local renderer closes the invalidated stream, opens the device at its new format and asks the decoder thread to rebuild the resampler and resume from the same track position with pre-roll.
 - A comparison of rubato's FFT resampler against its sinc resampler (quality with dsd-measure, CPU) is open.
 
 ## Network outputs limits (L1)
@@ -82,4 +82,4 @@ apply from the first line of code.
 - Which DAC and OS pair the S1 feasibility spike uses: no DAC is on hand yet (19 December 2026).
 - The binary name of the terminal front end (`dsdamp-cli` for now).
 - Whether the 2026-11-01 "no GPU offload" decision is reopened for real-time playback.
-- Resampler: compare rubato FFT against sinc at 44.1 to 48 kHz (quality with dsd-measure, CPU); follow a device format change mid-track.
+- Resampler: compare rubato FFT against sinc at 44.1 to 48 kHz (quality with dsd-measure, CPU).

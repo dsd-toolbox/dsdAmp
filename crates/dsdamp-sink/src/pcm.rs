@@ -10,8 +10,8 @@
 use crate::error::Result;
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::fmt;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -64,6 +64,8 @@ pub struct Shared {
     played: AtomicU64,
     underruns: AtomicU64,
     paused: AtomicBool,
+    flush: AtomicBool,
+    needs_rebuild: AtomicBool,
 }
 
 impl Shared {
@@ -86,6 +88,28 @@ impl Shared {
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Relaxed);
     }
+
+    /// Asks the output callback to discard every frame currently buffered in the ring on its
+    /// next period (used when seeking without reopening the output).
+    pub fn request_flush(&self) {
+        self.flush.store(true, Ordering::Release);
+    }
+
+    /// Whether a requested ring flush has not yet been carried out by the output callback.
+    pub fn flush_pending(&self) -> bool {
+        self.flush.load(Ordering::Acquire)
+    }
+
+    /// Marks the stream as invalidated (for example after a device change or format switch) so
+    /// the renderer rebuilds it at the new format. Real-time safe.
+    pub fn mark_needs_rebuild(&self) {
+        self.needs_rebuild.store(true, Ordering::Release);
+    }
+
+    /// Whether the output backend reported a stream error or device format change.
+    pub fn needs_rebuild(&self) -> bool {
+        self.needs_rebuild.load(Ordering::Acquire)
+    }
 }
 
 /// Copies whole frames from `ring` into `out` (interleaved, `channels` per frame), filling
@@ -93,6 +117,16 @@ impl Shared {
 /// copied.
 pub fn fill(ring: &mut Consumer<f32>, shared: &Shared, channels: usize, out: &mut [f32]) -> usize {
     let channels = channels.max(1);
+    if shared.flush.swap(false, Ordering::AcqRel) {
+        let avail = ring.slots();
+        if avail > 0 {
+            if let Ok(chunk) = ring.read_chunk(avail) {
+                chunk.commit_all();
+            }
+        }
+        out.fill(0.0);
+        return 0;
+    }
     if shared.is_paused() {
         out.fill(0.0);
         return 0;
@@ -179,18 +213,50 @@ pub enum Pace {
     Unpaced,
 }
 
+/// Switches a [`NullSink`]'s sample rate while a stream is running, invalidating the active
+/// stream so the renderer rebuilds it at the new rate (for testing mid-track format changes).
+#[derive(Clone, Debug)]
+pub struct RateSwitch {
+    rate: Arc<AtomicU32>,
+    active: Arc<Mutex<Option<Arc<Shared>>>>,
+}
+
+impl RateSwitch {
+    fn new(initial: Option<u32>) -> RateSwitch {
+        RateSwitch { rate: Arc::new(AtomicU32::new(initial.unwrap_or(0))), active: Arc::default() }
+    }
+
+    fn current_rate(&self) -> u32 {
+        self.rate.load(Ordering::Acquire)
+    }
+
+    fn attach(&self, shared: Arc<Shared>) {
+        *self.active.lock().unwrap_or_else(PoisonError::into_inner) = Some(shared);
+    }
+
+    /// Changes the sink's rate to `rate` Hz and marks any currently open stream as needing a
+    /// rebuild.
+    pub fn set_rate(&self, rate: u32) {
+        self.rate.store(rate.max(1), Ordering::Release);
+        if let Some(shared) = self.active.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            shared.mark_needs_rebuild();
+        }
+    }
+}
+
 /// Plays into nothing on its own thread: for tests and machines without audio.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct NullSink {
     pace: Pace,
     rate: Option<u32>,
     mixer: MixerResampling,
+    rate_switch: Option<RateSwitch>,
 }
 
 impl NullSink {
     /// A null sink taking frames at `pace`, at whatever rate the engine asks for.
     pub fn new(pace: Pace) -> NullSink {
-        NullSink { pace, rate: None, mixer: MixerResampling::None }
+        NullSink { pace, rate: None, mixer: MixerResampling::None, rate_switch: None }
     }
 
     /// The same sink, always playing at `rate` (to test conversion to a device rate).
@@ -201,6 +267,13 @@ impl NullSink {
     /// The same sink, reporting `mixer` as its OS mixer resampling status (for tests).
     pub fn with_mixer(self, mixer: MixerResampling) -> NullSink {
         NullSink { mixer, ..self }
+    }
+
+    /// Attaches a [`RateSwitch`] that can change this sink's rate mid-stream and trigger a
+    /// rebuild, simulating a Bluetooth profile switch or unplugged device.
+    pub fn with_rate_switch(self) -> (NullSink, RateSwitch) {
+        let switch = RateSwitch::new(self.rate);
+        (NullSink { rate_switch: Some(switch.clone()), ..self }, switch)
     }
 }
 
@@ -225,14 +298,21 @@ impl PcmSink for NullSink {
     }
 
     fn open(&mut self, spec: StreamSpec) -> Result<PcmStream> {
-        let info = StreamInfo {
-            channels: spec.channels.max(1),
-            rate: self.rate.unwrap_or(spec.rate).max(1),
-            device: self.name(),
-            mixer: self.mixer,
-        };
+        let rate = self
+            .rate_switch
+            .as_ref()
+            .map(RateSwitch::current_rate)
+            .filter(|&r| r > 0)
+            .or(self.rate)
+            .unwrap_or(spec.rate)
+            .max(1);
+        let info =
+            StreamInfo { channels: spec.channels.max(1), rate, device: self.name(), mixer: self.mixer };
         let (producer, mut consumer) = ring_for(&info);
         let shared = Arc::new(Shared::default());
+        if let Some(rs) = &self.rate_switch {
+            rs.attach(Arc::clone(&shared));
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let channels = usize::from(info.channels);
         let period_frames = 1024usize;
@@ -246,6 +326,10 @@ impl PcmSink for NullSink {
                 .spawn(move || {
                     let mut buf = vec![0.0f32; period_frames * channels];
                     while !stop.load(Ordering::Relaxed) {
+                        if shared.needs_rebuild() {
+                            std::thread::sleep(Duration::from_millis(1));
+                            continue;
+                        }
                         let got = fill(&mut consumer, &shared, channels, &mut buf);
                         if pace == Pace::RealTime || got == 0 {
                             std::thread::sleep(if pace == Pace::RealTime {
@@ -311,5 +395,37 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(stream.shared().played_frames(), 1000);
+    }
+
+    #[test]
+    fn flush_discards_buffered_frames_without_counting_played_or_underruns() {
+        let (mut p, mut c) = RingBuffer::<f32>::new(8);
+        for v in [1.0, 2.0, 3.0, 4.0] {
+            p.push(v).unwrap();
+        }
+        let shared = Shared::default();
+        shared.request_flush();
+        assert!(shared.flush_pending());
+        let mut out = [9.0f32; 4];
+        assert_eq!(fill(&mut c, &shared, 2, &mut out), 0);
+        assert!(!shared.flush_pending());
+        assert_eq!(out, [0.0; 4]);
+        assert_eq!(c.slots(), 0);
+        assert_eq!(shared.played_frames(), 0);
+        assert_eq!(shared.underruns(), 0);
+    }
+
+    #[test]
+    fn null_sink_rate_switch_invalidates_stream_and_opens_at_new_rate() {
+        let (mut sink, switch) = NullSink::new(Pace::Unpaced).with_rate(48_000).with_rate_switch();
+        let stream1 = sink.open(StreamSpec { channels: 2, rate: 44_100 }).unwrap();
+        assert_eq!(stream1.info.rate, 48_000);
+        assert!(!stream1.shared().needs_rebuild());
+        switch.set_rate(16_000);
+        assert!(stream1.shared().needs_rebuild());
+        drop(stream1);
+        let stream2 = sink.open(StreamSpec { channels: 2, rate: 44_100 }).unwrap();
+        assert_eq!(stream2.info.rate, 16_000);
+        assert!(!stream2.shared().needs_rebuild());
     }
 }

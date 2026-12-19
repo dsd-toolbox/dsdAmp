@@ -7,12 +7,15 @@ use dsd2pcm::wav::{WavFormat, WavWriter};
 use dsdamp_engine::player::{Command, Event, Player, Status};
 use dsdamp_engine::renderer::{LocalRenderer, MixerResampling};
 use dsdamp_engine::source::{self, Container, Encoding};
-use dsdamp_sink::pcm::{NullSink, Pace};
+use dsdamp_sink::pcm::{NullSink, Pace, PcmSink, PcmStream, Shared, StreamInfo, StreamSpec, fill, ring_for};
 use std::f64::consts::TAU;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// A fresh scratch directory for one test.
@@ -58,6 +61,104 @@ fn write_wav_rate(path: &PathBuf, frames: usize, rate: u32) {
 /// A 16-bit stereo WAV of `frames` frames of silence at 44.1 kHz.
 fn write_wav(path: &PathBuf, frames: usize) {
     write_wav_rate(path, frames, 44_100);
+}
+
+/// A 16-bit stereo WAV containing frames `[start_frame .. start_frame + frames)` of a continuous
+/// `hz` sine wave at `rate` Hz (left = +sine, right = -sine, amplitude 0.5).
+fn write_wav_sine(path: &PathBuf, rate: u32, hz: f64, start_frame: usize, frames: usize) {
+    let mut w = WavWriter::new(BufWriter::new(File::create(path).unwrap()), WavFormat::I16, 2, rate).unwrap();
+    let mut raw = Vec::with_capacity(frames * 4);
+    for i in start_frame..start_frame + frames {
+        let s = (TAU * hz * i as f64 / f64::from(rate)).sin() * 0.5;
+        let q = (s * f64::from(i16::MAX)).round() as i16;
+        raw.extend_from_slice(&q.to_le_bytes());
+        raw.extend_from_slice(&(-q).to_le_bytes());
+    }
+    w.write_raw(&raw).unwrap();
+    w.finish().unwrap();
+}
+
+/// A test `PcmSink` that records every non-silence frame taken from the ring via `fill`.
+#[derive(Clone, Debug)]
+struct CaptureSink {
+    rate: u32,
+    pace: Pace,
+    captured: Arc<Mutex<Vec<f32>>>,
+    record: Arc<AtomicBool>,
+}
+
+impl CaptureSink {
+    fn new(rate: u32, pace: Pace) -> (CaptureSink, Arc<Mutex<Vec<f32>>>, Arc<AtomicBool>) {
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::new(AtomicBool::new(true));
+        (
+            CaptureSink { rate, pace, captured: Arc::clone(&captured), record: Arc::clone(&record) },
+            captured,
+            record,
+        )
+    }
+}
+
+struct CaptureGuard {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for CaptureGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl PcmSink for CaptureSink {
+    fn name(&self) -> String {
+        "capture output".to_owned()
+    }
+
+    fn open(&mut self, spec: StreamSpec) -> dsdamp_sink::Result<PcmStream> {
+        let info = StreamInfo {
+            channels: spec.channels.max(1),
+            rate: self.rate,
+            device: self.name(),
+            mixer: MixerResampling::None,
+        };
+        let (producer, mut consumer) = ring_for(&info);
+        let shared = Arc::new(Shared::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let channels = usize::from(info.channels);
+        let period_frames = 512usize;
+        let period = Duration::from_secs_f64(period_frames as f64 / f64::from(info.rate));
+        let pace = self.pace;
+        let captured = Arc::clone(&self.captured);
+        let record = Arc::clone(&self.record);
+        let thread = {
+            let shared = Arc::clone(&shared);
+            let stop = Arc::clone(&stop);
+            std::thread::Builder::new()
+                .name("dsdamp-capture-sink".to_owned())
+                .spawn(move || {
+                    let mut buf = vec![0.0f32; period_frames * channels];
+                    while !stop.load(Ordering::Relaxed) {
+                        let got = fill(&mut consumer, &shared, channels, &mut buf);
+                        if got > 0 && record.load(Ordering::Acquire) {
+                            captured.lock().unwrap().extend_from_slice(&buf[..got * channels]);
+                        }
+                        if pace == Pace::RealTime || got == 0 {
+                            std::thread::sleep(if pace == Pace::RealTime {
+                                period
+                            } else {
+                                Duration::from_millis(1)
+                            });
+                        }
+                    }
+                })
+                .map_err(|e| dsdamp_sink::Error::Device(e.to_string()))?
+        };
+        Ok(PcmStream::new(info, producer, shared, Box::new(CaptureGuard { stop, thread: Some(thread) })))
+    }
 }
 
 #[test]
@@ -212,5 +313,192 @@ fn coprime_wav_header_rate_plays_and_describes_resampling() {
         described.iter().any(|d| d == "PCM 48 kHz, 2 ch, resampled from 44101 Hz, OS mixer may resample"),
         "{described:?}"
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn gapless_same_rate_tracks_match_joined_file_with_no_seam() {
+    let dir = scratch("gapless");
+    let part1 = dir.join("part1.wav");
+    let part2 = dir.join("part2.wav");
+    let joined = dir.join("joined.wav");
+    let split = 33_333usize;
+    let total = 88_200usize;
+    write_wav_sine(&part1, 44_100, 1000.0, 0, split);
+    write_wav_sine(&part2, 44_100, 1000.0, split, total - split);
+    write_wav_sine(&joined, 44_100, 1000.0, 0, total);
+
+    // Play the two split files back to back through one 48 kHz capture sink.
+    let (sink_ab, cap_ab, _) = CaptureSink::new(48_000, Pace::Unpaced);
+    let player_ab = Player::spawn(Box::new(LocalRenderer::new(sink_ab))).unwrap();
+    let events_ab = player_ab.subscribe();
+    player_ab.send(Command::Open(vec![part1, part2])).unwrap();
+    let seen_ab = wait_for(&events_ab, |e| *e == Event::QueueEnded);
+    assert!(!seen_ab.iter().any(|e| matches!(e, Event::TrackFailed { .. })), "{seen_ab:?}");
+    let titles: Vec<_> = seen_ab
+        .iter()
+        .filter_map(|e| match e {
+            Event::State(s) if s.status == Status::Playing => s.track.as_ref().map(|t| t.title.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(titles.contains(&"part1".to_owned()) && titles.contains(&"part2".to_owned()), "{titles:?}");
+
+    // Play the single joined file through the same 48 kHz capture sink.
+    let (sink_j, cap_j, _) = CaptureSink::new(48_000, Pace::Unpaced);
+    let player_j = Player::spawn(Box::new(LocalRenderer::new(sink_j))).unwrap();
+    let events_j = player_j.subscribe();
+    player_j.send(Command::Open(vec![joined])).unwrap();
+    let seen_j = wait_for(&events_j, |e| *e == Event::QueueEnded);
+    assert!(!seen_j.iter().any(|e| matches!(e, Event::TrackFailed { .. })), "{seen_j:?}");
+
+    let samples_ab = cap_ab.lock().unwrap().clone();
+    let samples_j = cap_j.lock().unwrap().clone();
+    assert_eq!(samples_ab.len(), samples_j.len(), "sample counts differ");
+    assert_eq!(samples_ab.len(), 96_000 * 2);
+    let max_diff: f32 =
+        samples_ab.iter().zip(samples_j.iter()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(max_diff == 0.0, "seam between gapless tracks: max diff {max_diff}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn seek_into_sine_wave_resets_resampler_with_preroll_and_no_discontinuity() {
+    let dir = scratch("seek");
+    let wav = dir.join("sine.wav");
+    write_wav_sine(&wav, 44_100, 1000.0, 0, 44_100 * 3);
+
+    let (sink, captured, record) = CaptureSink::new(48_000, Pace::RealTime);
+    let player = Player::spawn(Box::new(LocalRenderer::new(sink))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![wav])).unwrap();
+    wait_for(&events, |e| matches!(e, Event::State(s) if s.status == Status::Playing));
+    // Pause first so we cleanly start recording from the exact seek landing point.
+    player.send(Command::Pause).unwrap();
+    wait_for(&events, |e| matches!(e, Event::State(s) if s.status == Status::Paused));
+    record.store(false, Ordering::Release);
+    captured.lock().unwrap().clear();
+
+    // Seek to 1.5 s (frame 66,150 at 44.1 kHz -> frame 72,000 at 48 kHz).
+    let seek_to = Duration::from_millis(1500);
+    player.send(Command::Seek(seek_to)).unwrap();
+    wait_for(&events, |e| matches!(e, Event::Position(p) if *p >= Duration::from_millis(1450)));
+    record.store(true, Ordering::Release);
+    player.send(Command::Play).unwrap();
+    wait_for(&events, |e| matches!(e, Event::State(s) if s.status == Status::Playing));
+
+    // Wait until at least 8,000 stereo frames are captured after the seek.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while captured.lock().unwrap().len() < 8_000 * 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    player.send(Command::Stop).unwrap();
+
+    let samples = captured.lock().unwrap().clone();
+    assert!(samples.len() >= 4_000 * 2, "captured only {} samples", samples.len());
+    let left: Vec<f32> = samples.iter().step_by(2).copied().collect();
+
+    // Check that right from sample 0 after the seek, the waveform matches the analytical
+    // 1 kHz sine wave at t = 1.5 s with no click or discontinuity.
+    let max_err: f32 = left[..4_000]
+        .iter()
+        .enumerate()
+        .map(|(i, &s)| {
+            let t = 1.5 + i as f64 / 48_000.0;
+            let expected = (TAU * 1000.0 * t).sin() as f32 * 0.5;
+            (s - expected).abs()
+        })
+        .fold(0.0, f32::max);
+    assert!(max_err < 0.01, "discontinuity after seek: max error {max_err}");
+
+    // Check consecutive sample steps for any click.
+    let max_step = (TAU * 1000.0 / 48_000.0 * 0.5) as f32 + 0.01;
+    for w in left[..4_000].windows(2) {
+        assert!((w[1] - w[0]).abs() < max_step, "click after seek: step {}", (w[1] - w[0]).abs());
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn dsd64_source_seek_matches_continuous_conversion() {
+    let dir = scratch("dsd-seek");
+    let dsf = dir.join("sine.dsf");
+    write_dsf(&dsf, 1.0, 1000.0, 0.5);
+
+    let mut full_src = source::open(&dsf).unwrap();
+    let mut full_pcm = Vec::new();
+    while full_src.read(&mut full_pcm).unwrap() > 0 {}
+
+    let mut seek_src = source::open(&dsf).unwrap();
+    let target = 20_000u64;
+    let landed = seek_src.seek(target).unwrap();
+    assert_eq!(landed, target);
+    let mut seek_pcm = Vec::new();
+    while seek_src.read(&mut seek_pcm).unwrap() > 0 {}
+
+    let expected = &full_pcm[target as usize * 2..];
+    assert_eq!(seek_pcm.len(), expected.len());
+    let max_diff: f32 = seek_pcm.iter().zip(expected.iter()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(max_diff < 1e-6, "DSD seek mismatch: max diff {max_diff}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn device_format_change_mid_track_rebuilds_at_new_rate_and_keeps_position() {
+    let dir = scratch("rate-switch");
+    let wav = dir.join("track.wav");
+    write_wav_sine(&wav, 44_100, 440.0, 0, 44_100 * 3);
+
+    // Start playing at 48 kHz (resampled from 44.1 kHz).
+    let (sink, rate_switch) = NullSink::new(Pace::RealTime).with_rate(48_000).with_rate_switch();
+    let player = Player::spawn(Box::new(LocalRenderer::new(sink))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![wav])).unwrap();
+    wait_for(&events, |e| {
+        matches!(e, Event::State(s) if s.status == Status::Playing
+            && s.output.as_ref().is_some_and(|o| o.format == "PCM 48 kHz, 2 ch"))
+    });
+
+    // Let playback advance past 350 ms.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while player.state().position < Duration::from_millis(350) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pos_before = player.state().position;
+    assert!(pos_before >= Duration::from_millis(350), "position was {pos_before:?}");
+
+    // Simulate a Bluetooth profile switch from 48 kHz to 16 kHz mid-track.
+    rate_switch.set_rate(16_000);
+    let seen = wait_for(&events, |e| {
+        matches!(e, Event::State(s) if s.status == Status::Playing
+            && s.output.as_ref().is_some_and(|o| o.format == "PCM 16 kHz, 2 ch"))
+    });
+    assert!(!seen.iter().any(|e| matches!(e, Event::TrackFailed { .. })), "{seen:?}");
+    let pos_after = player.state().position;
+    assert!(
+        pos_after + Duration::from_millis(50) >= pos_before,
+        "position jumped back across rebuild: before {pos_before:?}, after {pos_after:?}"
+    );
+
+    // Confirm playback keeps advancing at the new 16 kHz rate.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while player.state().position < pos_after + Duration::from_millis(250) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        player.state().position >= pos_after + Duration::from_millis(250),
+        "playback stalled after rebuild: {:?}",
+        player.state().position
+    );
+
+    // Switch again to the source's own 44.1 kHz rate (drops resampler mid-track) and confirm.
+    rate_switch.set_rate(44_100);
+    let seen2 = wait_for(&events, |e| {
+        matches!(e, Event::State(s) if s.status == Status::Playing
+            && s.output.as_ref().is_some_and(|o| o.format == "PCM 44.1 kHz, 2 ch" && o.resampled_from.is_none()))
+    });
+    assert!(!seen2.iter().any(|e| matches!(e, Event::TrackFailed { .. })), "{seen2:?}");
+
+    player.send(Command::Stop).unwrap();
     let _ = std::fs::remove_dir_all(dir);
 }

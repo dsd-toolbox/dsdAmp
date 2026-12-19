@@ -10,6 +10,13 @@ every change to output is listed here with its measured effect.
 
 ### Added
 
+- Resampler lifecycle (#89): gapless playback across consecutive same-rate tracks sharing one
+  resampler on the decoder thread (start delay trimmed once per stream, flushed only at stop,
+  seek, rate change or end of queue); seeking (`Command::Seek`, `Source::seek` for WAV, FLAC,
+  DSF and DFF, `f`/`r` keys in `dsdamp-cli`) with real-time-safe ring flush, resampler reset
+  and pre-roll; and mid-track output rebuild on cpal device/format changes (tested with
+  `NullSink::with_rate_switch`).
+
 - Bounded resampler and OS-mixer resampling reporting (#87): `Resampler32` caps the FFT block
   size at 4,096 frames on the reduced ratio and falls back to rubato's windowed-sinc resampler
   for odd or co-prime ratios (rejecting invalid rates, channel counts and ratios above 64:1),

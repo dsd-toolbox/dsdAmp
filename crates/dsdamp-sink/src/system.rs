@@ -116,6 +116,7 @@ where
 {
     let channels = usize::from(config.channels);
     let mut scratch = vec![0.0f32; SCRATCH - SCRATCH % channels.max(1)];
+    let err_shared = Arc::clone(&shared);
     device
         .build_output_stream(
             config,
@@ -128,8 +129,14 @@ where
                     }
                 }
             },
-            // The player notices a stalled stream through its counters.
-            |_| {},
+            move |err| {
+                // Signal a rebuild on device changes or stream invalidation (Bluetooth profile
+                // switches, unplugged headsets). Transient underruns and RT promotion denials
+                // keep the stream running.
+                if !matches!(err.kind(), cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied) {
+                    err_shared.mark_needs_rebuild();
+                }
+            },
             None,
         )
         .map_err(|e| Error::Device(e.to_string()))
