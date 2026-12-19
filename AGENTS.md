@@ -8,6 +8,9 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   `-D warnings`, crate licences, script syntax, unit tests; `.github/scripts/check.sh`; CI's lint
   job runs the same). CI also runs the tests on Linux x86_64 and aarch64, macOS arm64 and
   Windows x86_64, MSRV, cargo-deny (`make deny`), CodeQL and zizmor.
+  A pull request that changes only documentation (Markdown, `docs/`, licence texts) skips the
+  build, test, MSRV, cargo-deny and CodeQL work (`.github/scripts/changes.sh`); the required
+  checks still report as passed. Workflow changes always run everything.
 - **One core, thin front ends.** Every feature lives in the shared core (`dsdamp-engine` behind
   `dsdamp-control`). The command line, the TUI, the GUI and the Android remote hold no playback,
   library, playlist, conversion or settings logic: they send commands and render state and
