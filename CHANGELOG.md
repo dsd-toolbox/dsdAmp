@@ -8,6 +8,12 @@ every change to output is listed here with its measured effect.
 
 ## Unreleased
 
+### Fixed
+
+- Cast (#95): when the receiver app quits (idle timeout, another sender), its transport id and
+  media session are dropped, so the next track launches the app again instead of loading to
+  the dead session and timing out.
+
 ### Changed
 
 - Network outputs (Sonos, Cast): hardened input handling. Device text is bounded and has control

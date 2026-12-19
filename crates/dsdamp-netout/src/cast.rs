@@ -407,7 +407,13 @@ impl Conn {
                 NS_RECEIVER => {
                     if let Some(t) = app_transport(&m.payload, DEFAULT_RECEIVER) {
                         if t.is_none() && self.transport.is_some() {
-                            self.set(|v| v.taken_over = true);
+                            // The app has quit (idle timeout, another sender): its transport
+                            // and media session are gone, so the next load launches it again.
+                            self.transport = None;
+                            self.set(|v| {
+                                v.taken_over = true;
+                                v.session = None;
+                            });
                         }
                         if t.is_some() {
                             self.transport = t;
@@ -837,14 +843,18 @@ mod tests {
     }
 
     /// A fake device: answers LAUNCH, LOAD and GET_STATUS, pings once, and ends the track
-    /// after a few status requests. Returns what it saw.
-    fn fake_device(listener: std::net::TcpListener, seen: Arc<Mutex<Vec<String>>>) {
+    /// after a few status requests. With `app_quits`, the receiver app quits as each track
+    /// ends, as it does after its idle timeout, and a later LOAD to its old transport id is
+    /// never answered. Returns what it saw.
+    fn fake_device(listener: std::net::TcpListener, seen: Arc<Mutex<Vec<String>>>, app_quits: bool) {
         let (mut conn, _) = listener.accept().unwrap();
         conn.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         write_frame(&mut conn, NS_HEARTBEAT, &json!({"type": "PING"}));
         let mut buf = Vec::new();
         let mut chunk = [0u8; 4096];
         let mut statuses = 0;
+        let mut transport: Option<String> = None;
+        let mut launches = 0;
         loop {
             let n = match conn.read(&mut chunk) {
                 Ok(0) | Err(_) => return,
@@ -857,13 +867,22 @@ mod tests {
                 let id = v["requestId"].as_i64().unwrap_or(0);
                 seen.lock().unwrap().push(kind.clone());
                 match kind.as_str() {
-                    "LAUNCH" => write_frame(
-                        &mut conn,
-                        NS_RECEIVER,
-                        &json!({"type": "RECEIVER_STATUS", "requestId": id,
-                                "status": {"applications": [{"appId": DEFAULT_RECEIVER, "transportId": "web-1"}]}}),
-                    ),
+                    "LAUNCH" => {
+                        launches += 1;
+                        let t = format!("web-{launches}");
+                        write_frame(
+                            &mut conn,
+                            NS_RECEIVER,
+                            &json!({"type": "RECEIVER_STATUS", "requestId": id,
+                                    "status": {"applications": [{"appId": DEFAULT_RECEIVER, "transportId": t}]}}),
+                        );
+                        transport = Some(t);
+                    }
+                    "LOAD" if transport.as_deref() != Some(m.destination.as_str()) => {
+                        seen.lock().unwrap().push(format!("LOAD to dead {}", m.destination));
+                    }
                     "LOAD" => {
+                        statuses = 0;
                         assert_eq!(v["media"]["metadata"]["title"], "sine");
                         let rate = fetched_rate(v["media"]["contentId"].as_str().unwrap());
                         seen.lock().unwrap().push(format!("rate {rate}"));
@@ -877,6 +896,13 @@ mod tests {
                     "GET_STATUS" => {
                         statuses += 1;
                         let st = if statuses > 2 {
+                            if app_quits && transport.take().is_some() {
+                                write_frame(
+                                    &mut conn,
+                                    NS_RECEIVER,
+                                    &json!({"type": "RECEIVER_STATUS", "status": {"applications": []}}),
+                                );
+                            }
                             json!({"mediaSessionId": 1, "playerState": "IDLE", "idleReason": "FINISHED"})
                         } else {
                             json!({"mediaSessionId": 1, "playerState": "PLAYING", "currentTime": 0.5})
@@ -928,7 +954,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         {
             let seen = Arc::clone(&seen);
-            std::thread::spawn(move || fake_device(listener, seen));
+            std::thread::spawn(move || fake_device(listener, seen, false));
         }
         let device = CastDevice { name: "Test".to_owned(), model: "Fake".to_owned(), addr };
         let mut renderer = CastRenderer::new(device);
@@ -953,6 +979,46 @@ mod tests {
         assert!(seen.contains(&"PONG".to_owned()), "{seen:?}");
         let flow: Vec<&str> = seen.iter().map(String::as_str).filter(|k| *k != "PONG").take(5).collect();
         assert_eq!(flow, ["CONNECT", "LAUNCH", "CONNECT", "LOAD", "rate 88200"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The receiver app quits between two tracks: the second track launches it again instead
+    /// of loading to the old transport id (#95).
+    #[test]
+    fn a_track_after_the_app_quit_launches_it_again() {
+        use dsdamp_engine::player::{Command, Event, Player};
+        let dir = std::env::temp_dir().join(format!("dsdamp-netout-cast-quit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dsf = dir.join("sine.dsf");
+        write_dsf(&dsf);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        {
+            let seen = Arc::clone(&seen);
+            std::thread::spawn(move || fake_device(listener, seen, true));
+        }
+        let device = CastDevice { name: "Test".to_owned(), model: "Fake".to_owned(), addr };
+        let mut renderer = CastRenderer::new(device);
+        renderer.connector = plain;
+        let player = Player::spawn(Box::new(renderer)).unwrap();
+        let events = player.subscribe();
+        player.send(Command::Open(vec![dsf.clone(), dsf])).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            assert!(Instant::now() < deadline, "timed out; device saw {:?}", seen.lock().unwrap());
+            match events.recv_timeout(Duration::from_millis(100)) {
+                Ok(Event::QueueEnded) => break,
+                Ok(Event::TrackFailed { error, .. }) => {
+                    panic!("track failed: {error}; device saw {:?}", seen.lock().unwrap())
+                }
+                _ => {}
+            }
+        }
+        let seen = seen.lock().unwrap().clone();
+        assert!(!seen.iter().any(|k| k.starts_with("LOAD to dead")), "{seen:?}");
+        assert_eq!(seen.iter().filter(|k| *k == "LAUNCH").count(), 2, "{seen:?}");
+        assert_eq!(seen.iter().filter(|k| *k == "LOAD").count(), 2, "{seen:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
