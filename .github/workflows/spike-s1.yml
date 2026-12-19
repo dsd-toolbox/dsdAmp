@@ -70,6 +70,8 @@ jobs:
         run: |
           rustup toolchain install "$RUST_STABLE" --profile minimal -c clippy
           rustup default "$RUST_STABLE"
+      - name: Include path for the ASIO SDK (ndsd-asio-sys leaves the SDK root out, and asiodrivers.h includes host/pc/asiolist.h from it)
+        run: echo "CXXFLAGS=/I$(cygpath -w "$TEMP")\\asio_sdk" >> "$GITHUB_ENV"
       - name: clippy (s1-asio needs the ASIO SDK, which its build script downloads, and LLVM)
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: FlexASIO
