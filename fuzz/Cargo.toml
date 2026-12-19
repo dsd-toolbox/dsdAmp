@@ -16,6 +16,9 @@ libfuzzer-sys = "0.4"
 dsd2pcm = { version = "=0.2.1", default-features = false, features = ["flac"] }
 dsdamp-engine = { path = "../crates/dsdamp-engine" }
 dsdamp-netout = { path = "../crates/dsdamp-netout" }
+dsdamp-skin = { path = "../crates/dsdamp-skin" }
+# Same version as the workspace (Cargo.toml): the seed generator writes the skins' bitmaps.
+image = { version = "0.25.9", default-features = false, features = ["bmp", "png"] }
 
 [[bin]]
 name = "http_request"
@@ -55,6 +58,13 @@ bench = false
 [[bin]]
 name = "source_read"
 path = "fuzz_targets/source_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wsz_skin"
+path = "fuzz_targets/wsz_skin.rs"
 test = false
 doc = false
 bench = false

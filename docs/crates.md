@@ -262,3 +262,53 @@ Continuous integration runs Miri, including the tree-borrows model (1 September 
 [0.4.1](https://crates.io/crates/rtrb/0.4.1) ·
 [releases](https://github.com/mgeier/rtrb/releases) ·
 [RUSTSEC-2026-0274](https://rustsec.org/advisories/RUSTSEC-2026-0274.html)
+
+## Skin crates (dsdamp-skin)
+
+Checked on 19 December 2026 for pull request #14. `make deny` passed on the real workspace graph
+with one new `skip`: png 0.18 pulls in miniz_oxide 0.8 and, through flate2, 0.9. The skin crate
+adds 44 crate names to the normal and build graph (`cargo tree -e normal,build -p dsdamp-skin`).
+
+### g-amp (forked, not a dependency)
+
+**Verdict: fork**, as decided in docs/design.md. 186 commits from 16 October to 19 December
+2026, 182 of them by one author; issues are not used on its tracker, so there is no response
+record to read. The crates were copied at commit `2b17d3b` (PROVENANCE.md) and are maintained
+here from now on. Upstream fixes are taken by hand when useful.
+
+### zip (not adopted)
+
+zip 9.x needs Rust 1.89 and 8.x 1.88, above this workspace's 1.85. The newest release within
+1.85 (7.3.0) carries RustSec advisories about `extract` (symlinks, permission bits, a large
+declared size), which skins never call, but
+cargo-deny rejects it. A skin needs only stored and deflated entries, so `dsdamp-skin` reads
+them with its own ~150-line reader (`archive.rs`: every offset checked, inflate stopped at a
+limit, CRC checked) on miniz_oxide, fuzzed by `wsz_skin`. That also keeps zip's own dependencies
+(getrandom, zeroize, typed-path, indexmap and a second hashbrown among them) out of the tree.
+
+### image 0.25.9
+
+**Verdict: adopt**, BMP and PNG decoders only (default features off). MIT OR Apache-2.0. The
+image-rs organisation is active: 155 open issues, the oldest a 2014 API proposal; issues closed
+as recently as 13 December 2026. A search on 19 December 2026 found no open panic reports for
+the BMP or PNG decoders. 0.25.10 needs Rust 1.88; 0.25.9 is the newest within 1.85. Decoding
+runs under `image::Limits` (size and allocation) set from the skin limits.
+
+### skrifa 0.50.0 and ab_glyph_rasterizer 0.1.10
+
+**Verdict: adopt** for drawing text. g-amp used fontdue and ab_glyph; both read fonts with
+ttf-parser, which is unmaintained (RUSTSEC-2026-0192, whose suggested replacement is skrifa).
+skrifa (Google Fonts' fontations, MIT OR Apache-2.0, 87 pull requests merged since 1 November
+2026) reads the font and its outlines; ab_glyph_rasterizer (Apache-2.0, no dependencies, the
+rasteriser of ab_glyph) turns them into coverage. Fonts come from the program or the system,
+never from a skin.
+
+### miniz_oxide 0.8.9
+
+**Verdict: adopt**, already in the tree through png. MIT OR Zlib OR Apache-2.0. Active (issues
+closed on 15 December 2026); its two open bugs are a slow compression level and a streaming
+consumption edge case, neither on the one-shot inflate with a limit used here.
+
+### serde and serde_json
+
+Already in the tree (the network outputs). Used once, to parse the compiled-in sprite table.

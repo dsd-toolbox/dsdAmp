@@ -1,6 +1,6 @@
 //! Writes small valid DSF, DFF, WAV and FLAC files into `corpus/source_read/` as seed inputs,
-//! made with dsd2pcm's writers and the network outputs' FLAC writer, so nothing binary is
-//! committed. Run from the `fuzz` directory: `cargo run --release --bin make_seeds`
+//! made with dsd2pcm's writers and the network outputs' FLAC writer, and `.wsz` skins into
+//! `corpus/wsz_skin/`, made from the built-in skin, so nothing binary is committed. Run from the `fuzz` directory: `cargo run --release --bin make_seeds`
 //! (.github/scripts/fuzz-smoke.sh does).
 #![expect(clippy::unwrap_used, reason = "a seed generator fails by panicking")]
 
@@ -9,6 +9,7 @@ use dsd2pcm::dsf::DsfWriter;
 use dsd2pcm::io::DsdWrite as _;
 use dsd2pcm::wav::{WavFormat, WavWriter};
 use dsdamp_netout::flac::FlacWriter;
+use dsdamp_skin::Skin;
 use std::fs;
 use std::io::Cursor;
 use std::path::Path;
@@ -50,7 +51,48 @@ fn flac(ch: u16, rate: u32, frames: usize) -> Vec<u8> {
     w.finish().unwrap().into_inner()
 }
 
+/// A `.wsz` of the built-in skin: its sheets as BMP (or PNG) under `folder`, plus `texts`.
+fn wsz(folder: &str, png: bool, sheets: &[&str], texts: &[(&str, &str)]) -> Vec<u8> {
+    let base = Skin::default_skin();
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    for (sheet, file) in dsdamp_skin::skin::SHEETS {
+        if !sheets.is_empty() && !sheets.contains(sheet) {
+            continue;
+        }
+        let img = image::DynamicImage::ImageRgba8(base.sheet(sheet).unwrap().clone()).to_rgb8();
+        let mut out = Cursor::new(Vec::new());
+        let (format, ext) = if png { (image::ImageFormat::Png, "png") } else { (image::ImageFormat::Bmp, "bmp") };
+        img.write_to(&mut out, format).unwrap();
+        files.push((format!("{folder}{}.{ext}", file.to_uppercase()), out.into_inner()));
+    }
+    for (name, text) in texts {
+        files.push((format!("{folder}{name}"), text.as_bytes().to_vec()));
+    }
+    let refs: Vec<(&str, &[u8])> = files.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+    dsdamp_skin::archive::write_stored(&refs)
+}
+
+fn skin_seeds() {
+    let dir = Path::new("corpus/wsz_skin");
+    fs::create_dir_all(dir).unwrap();
+    let texts = [
+        ("PLEDIT.TXT", "[Text]\r\nNormal=#00FF00\r\nCurrent=#FFFFFF\r\nNormalBG=#000000\r\nSelectedBG=#0000C6\r\nFont=Arial\r\n"),
+        ("VISCOLOR.TXT", "0,0,0, // background\r\n24,33,41, // dots\r\n239,49,16,\r\n"),
+        ("REGION.TXT", "[Normal]\r\nNumPoints=4\r\nPointList=0,0,275,0,275,116,0,116\r\n[WindowShade]\r\nNumPoints=3\r\nPointList=0,0,275,0,0,14\r\n"),
+    ];
+    let seeds: Vec<(&str, Vec<u8>)> = vec![
+        ("full.wsz", wsz("", false, &[], &texts)),
+        ("nested-png.wsz", wsz("My Skin/", true, &[], &[])),
+        ("main-only.wsz", wsz("", false, &["MAIN", "TEXT"], &texts[2..])),
+        ("texts-only.wsz", wsz("skin\\", false, &["GEN"], &texts)),
+    ];
+    for (name, bytes) in seeds {
+        fs::write(dir.join(name), bytes).unwrap();
+    }
+}
+
 fn main() {
+    skin_seeds();
     let dir = Path::new("corpus/source_read");
     fs::create_dir_all(dir).unwrap();
     // DSD frames are 4704 bytes per channel: one partial frame, a few frames (a run plus its

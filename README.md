@@ -68,15 +68,15 @@ needs cmake and a C and C++ compiler (libFLAC is built from source).
 
 - [Design and decisions](docs/design.md): the crates, the architecture and each decision with its reason
 - [Crate notes](docs/crates.md): licence, maintenance, advisories and the issues that matter for
-  cpal, symphonia, ratatui and rtrb
+  cpal, symphonia, ratatui and rtrb, and the skin crates
 - [Rules for contributors and agents](AGENTS.md)
 - [Changelog](CHANGELOG.md) · [Security policy](SECURITY.md) · [Provenance](PROVENANCE.md)
 
 ## Licence and credits
 
-The library crates (`dsdamp-sink`, `dsdamp-engine`, `dsdamp-control`) are licensed under either
-of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option; `dsdamp-skin`, forked from
-g-amp, will be MIT only. The programs (`dsdamp`,
+The library crates (`dsdamp-sink`, `dsdamp-engine`, `dsdamp-control`, `dsdamp-netout`) are
+licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option;
+`dsdamp-skin`, forked from g-amp, is [MIT](crates/dsdamp-skin/LICENSE) only. The programs (`dsdamp`,
 `dsdamp-cli`) and, later, the ASIO backend `dsdamp-asio` are licensed under
 [GPL-3.0-or-later](COPYING). The documentation is licensed under
 [CC BY 4.0](LICENSES/CC-BY-4.0.txt). [NOTICE](NOTICE) and [PROVENANCE.md](PROVENANCE.md) list

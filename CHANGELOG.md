@@ -25,6 +25,12 @@ every change to output is listed here with its measured effect.
 
 ### Added
 
+- `dsdamp-skin` (#14): classic Winamp 2.x skins, forked from g-amp's MIT `gamp-skin` and
+  `gamp-ui` crates. Loads `.wsz` skins within size limits through a bounded zip reader of its
+  own, draws and hit-tests the main, equalizer, playlist and generic windows headless, and
+  draws its built-in skin from code. A new fuzz target (`wsz_skin`) and golden renders cover
+  it. New dependencies: image, skrifa, ab_glyph_rasterizer, miniz_oxide and serde
+  (docs/crates.md). No audio output changes.
 - Crate notes (#28): `docs/crates.md` records the vetting of cpal 0.18.2, rtrb 0.4.1, symphonia
   0.6.1 and ratatui 0.30.2. No dependency was added or changed.
 
