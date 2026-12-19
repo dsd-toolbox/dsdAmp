@@ -8,13 +8,21 @@ every change to output is listed here with its measured effect.
 
 ## Unreleased
 
+### Fixed
+
+- Seeking while the output callback is slow or stalled no longer discards the audio decoded
+  after the seek. The callback drops only samples committed before the seek (atomics, no lock
+  or allocation on the callback) and keeps samples pushed after that mark. The seek still waits
+  at most 250 ms for a prompt callback, then continues. When the callback runs within that
+  wait, the played audio is unchanged.
+
 ### Changed
 
 - Dependabot also updates the hash-pinned zizmor requirement. AGENTS.md lists the pins
   it cannot bump (container image digests, cargo-deny, rustup-init, `RUST_STABLE`) and
   says to move each version with its checksum.
-- NOTICE names the copied zizmor requirements file as well as `rust-setup.sh`,
-  matching PROVENANCE.md.
+- NOTICE names the copied zizmor requirements file, `rust-setup.sh` and
+  `fuzz-smoke.sh`, matching PROVENANCE.md.
 - The allowed crate licences live in `.github/scripts/crate-policies.py`. The licence
   check, cargo-deny and the MSRV job read it, and it checks that each crate's licence
   files match the root texts for its SPDX expression.
@@ -29,6 +37,15 @@ every change to output is listed here with its measured effect.
   live in a private per-run directory. No audio output changes.
 
 ### Added
+
+- Crate notes (#28): `docs/crates.md` records the vetting of cpal 0.18.2, rtrb 0.4.1, symphonia
+  0.6.1 and ratatui 0.30.2. No dependency was added or changed.
+
+- Fuzzing and sanitizers in CI (#84): a `source_read` fuzz target for the engine's DSF, DFF,
+  WAV and FLAC sources (seeds written by `fuzz/src/bin/make_seeds.rs`); `fuzz.yml` runs every
+  target for 60 s on pull requests and 10 minutes weekly; `sanitizers.yml` runs the sink under
+  Miri, the sink, engine and network outputs under ThreadSanitizer, and the network outputs
+  (libFLAC FFI) under AddressSanitizer. No audio output changes.
 
 - Resampler lifecycle (#89): gapless playback across consecutive same-rate tracks sharing one
   resampler on the decoder thread (start delay trimmed once per stream, flushed only at stop,

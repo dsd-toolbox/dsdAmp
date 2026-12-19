@@ -2,7 +2,7 @@
 # The checks a change must pass before it is pushed: `make check`. Quiet when green (one
 # line per step); the full output of the step that fails; non-zero exit on any failure.
 # CI's lint job calls this, so the two cannot drift. Heavy checks (the tests on every
-# platform, MSRV, cargo-deny, CodeQL, zizmor; later fuzzing, sanitizers and Miri) stay CI jobs.
+# platform, MSRV, cargo-deny, CodeQL, zizmor, fuzzing, sanitizers and Miri) stay CI jobs.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 

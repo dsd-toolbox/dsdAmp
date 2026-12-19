@@ -10,6 +10,6 @@ This product includes code copied from:
 
 - dsd2pcm-rs (https://github.com/dsd-toolbox/dsd2pcm-rs), Copyright (c) 2026 The
   dsd2pcm-rs authors, MIT OR Apache-2.0: CI scripts (.github/scripts/rust-setup.sh,
-  .github/requirements/zizmor.txt).
+  .github/requirements/zizmor.txt, .github/scripts/fuzz-smoke.sh).
 
 PROVENANCE.md has the file-by-file details.

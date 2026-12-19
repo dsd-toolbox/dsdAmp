@@ -13,7 +13,7 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -61,6 +61,20 @@ fn write_wav_rate(path: &PathBuf, frames: usize, rate: u32) {
 /// A 16-bit stereo WAV of `frames` frames of silence at 44.1 kHz.
 fn write_wav(path: &PathBuf, frames: usize) {
     write_wav_rate(path, frames, 44_100);
+}
+
+/// A 16-bit stereo WAV whose left sample is the frame index and whose right sample is silence.
+/// `frames` must fit in an `i16`.
+fn write_wav_frame_index(path: &PathBuf, rate: u32, frames: usize) {
+    let mut w = WavWriter::new(BufWriter::new(File::create(path).unwrap()), WavFormat::I16, 2, rate).unwrap();
+    let mut raw = Vec::with_capacity(frames * 4);
+    for i in 0..frames {
+        let q = i16::try_from(i).unwrap();
+        raw.extend_from_slice(&q.to_le_bytes());
+        raw.extend_from_slice(&0i16.to_le_bytes());
+    }
+    w.write_raw(&raw).unwrap();
+    w.finish().unwrap();
 }
 
 /// A 16-bit stereo WAV containing frames `[start_frame .. start_frame + frames)` of a continuous
@@ -159,6 +173,118 @@ impl PcmSink for CaptureSink {
         };
         Ok(PcmStream::new(info, producer, shared, Box::new(CaptureGuard { stop, thread: Some(thread) })))
     }
+}
+
+/// A command for [`ManualSink`]'s output thread. The thread calls [`fill`] only when asked, so a
+/// test can stall the callback across a seek and then run it once.
+enum ManualCmd {
+    Slots(Sender<usize>),
+    Fill { frames: usize, ack: Sender<Vec<f32>> },
+}
+
+/// A test sink whose callback does not run until the test sends [`ManualCmd::Fill`].
+struct ManualSink {
+    rate: u32,
+    ring_frames: usize,
+    cmds: Option<Receiver<ManualCmd>>,
+}
+
+impl ManualSink {
+    fn new(rate: u32) -> (ManualSink, Sender<ManualCmd>) {
+        Self::with_ring_frames(rate, 64_000)
+    }
+
+    fn with_ring_frames(rate: u32, ring_frames: usize) -> (ManualSink, Sender<ManualCmd>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (ManualSink { rate, ring_frames, cmds: Some(rx) }, tx)
+    }
+}
+
+impl std::fmt::Debug for ManualSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ManualSink")
+            .field("rate", &self.rate)
+            .field("ring_frames", &self.ring_frames)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PcmSink for ManualSink {
+    fn name(&self) -> String {
+        "manual output".to_owned()
+    }
+
+    fn open(&mut self, spec: StreamSpec) -> dsdamp_sink::Result<PcmStream> {
+        let rx = self
+            .cmds
+            .take()
+            .ok_or_else(|| dsdamp_sink::Error::Device("manual output already open".to_owned()))?;
+        let info = StreamInfo {
+            channels: spec.channels.max(1),
+            rate: self.rate,
+            device: self.name(),
+            mixer: MixerResampling::None,
+        };
+        // Larger than the tracks these tests play, so the decoder can push the post-seek
+        // audio while the callback is still stalled and the pre-seek samples are still buffered.
+        let channels = usize::from(info.channels);
+        let (producer, mut consumer) = dsdamp_sink::rtrb::RingBuffer::new(self.ring_frames.max(1) * channels);
+        let shared = Arc::new(Shared::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let shared = Arc::clone(&shared);
+            let stop = Arc::clone(&stop);
+            std::thread::Builder::new()
+                .name("dsdamp-manual-sink".to_owned())
+                .spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        match rx.recv_timeout(Duration::from_millis(50)) {
+                            Ok(ManualCmd::Slots(ack)) => {
+                                let _ = ack.send(consumer.slots());
+                            }
+                            Ok(ManualCmd::Fill { frames, ack }) => {
+                                let mut buf = vec![0.0f32; frames * channels];
+                                let got = fill(&mut consumer, &shared, channels, &mut buf);
+                                let _ = ack.send(buf[..got * channels].to_vec());
+                            }
+                            Err(RecvTimeoutError::Timeout) => {}
+                            Err(RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                })
+                .map_err(|e| dsdamp_sink::Error::Device(e.to_string()))?
+        };
+        Ok(PcmStream::new(info, producer, shared, Box::new(CaptureGuard { stop, thread: Some(thread) })))
+    }
+}
+
+fn manual_slots(tx: &Sender<ManualCmd>) -> usize {
+    let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+    tx.send(ManualCmd::Slots(ack_tx)).unwrap();
+    ack_rx.recv_timeout(Duration::from_secs(2)).unwrap()
+}
+
+fn manual_fill(tx: &Sender<ManualCmd>, frames: usize) -> Vec<f32> {
+    let (ack_tx, ack_rx) = std::sync::mpsc::channel();
+    tx.send(ManualCmd::Fill { frames, ack: ack_tx }).unwrap();
+    ack_rx.recv_timeout(Duration::from_secs(2)).unwrap()
+}
+
+fn wait_slots_at_least(tx: &Sender<ManualCmd>, want: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let n = manual_slots(tx);
+        if n >= want {
+            return;
+        }
+        assert!(Instant::now() < deadline, "ring has {n} samples, want at least {want}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Left-channel sample written by [`write_wav_frame_index`], recovered as a frame number.
+fn frame_index(sample: f32) -> i64 {
+    (f64::from(sample) * 32768.0).round() as i64
 }
 
 #[test]
@@ -416,6 +542,118 @@ fn seek_into_sine_wave_resets_resampler_with_preroll_and_no_discontinuity() {
     for w in left[..4_000].windows(2) {
         assert!((w[1] - w[0]).abs() < max_step, "click after seek: step {}", (w[1] - w[0]).abs());
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn seek_with_a_stalled_callback_keeps_the_audio_decoded_after_the_seek() {
+    // The callback never runs during the seek. The ring therefore still holds the pre-seek
+    // audio when the decoder pushes the post-seek audio. The first callback must play the
+    // new position, not silence and not the old audio, and the seek must return without it.
+    const RATE: u32 = 48_000;
+    const FRAMES: usize = 9_600;
+    const SEEK_FRAME: usize = 4_800;
+    let dir = scratch("seek-stall");
+    let wav = dir.join("index.wav");
+    write_wav_frame_index(&wav, RATE, FRAMES);
+
+    let (sink, tx) = ManualSink::new(RATE);
+    let player = Player::spawn(Box::new(LocalRenderer::new(sink))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![wav])).unwrap();
+    wait_for(&events, |e| matches!(e, Event::State(s) if s.status == Status::Playing));
+
+    let pre = FRAMES * 2;
+    wait_slots_at_least(&tx, pre);
+
+    let started = Instant::now();
+    player.send(Command::Seek(Duration::from_millis(100))).unwrap();
+    let mut seen = Vec::new();
+    let mut landed = false;
+    while started.elapsed() < Duration::from_secs(2) {
+        if let Ok(e) = events.recv_timeout(Duration::from_millis(50)) {
+            landed = matches!(e, Event::Position(p) if p >= Duration::from_millis(90));
+            let failed = matches!(e, Event::TrackFailed { .. });
+            seen.push(e);
+            assert!(!failed, "{seen:?}");
+            if landed {
+                break;
+            }
+        }
+    }
+    assert!(landed, "seek did not return within 2s; saw {seen:?}");
+
+    let post = (FRAMES - SEEK_FRAME) * 2;
+    wait_slots_at_least(&tx, pre + post);
+    assert_eq!(manual_slots(&tx), pre + post, "pre-seek and post-seek audio should both still be buffered");
+
+    let played = manual_fill(&tx, 256);
+    assert_eq!(played.len(), 256 * 2, "first callback returned {} samples", played.len());
+    for i in 0..256 {
+        assert_eq!(frame_index(played[i * 2]), i64::try_from(SEEK_FRAME + i).unwrap(), "frame {i}");
+        assert!(played[i * 2 + 1].abs() < 1e-6, "right channel {}", played[i * 2 + 1]);
+    }
+
+    let want = Duration::from_secs_f64(f64::from(u32::try_from(SEEK_FRAME).unwrap() + 256) / f64::from(RATE));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while player.state().position + Duration::from_millis(2) < want && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pos = player.state().position;
+    assert!((pos.as_secs_f64() - want.as_secs_f64()).abs() < 0.002, "position {pos:?}, want about {want:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn seek_returns_while_a_full_ring_is_stalled_and_then_plays_the_new_position() {
+    // The ring is already full of pre-seek audio and the callback is not running, so the
+    // decoder cannot push the post-seek audio until the callback drops the prefix. The seek
+    // still returns, the first callback plays none of the old audio, and the next audio is
+    // the seek target.
+    const RATE: u32 = 48_000;
+    const RING_FRAMES: usize = 2_048;
+    const FRAMES: usize = 9_600;
+    const SEEK_FRAME: i64 = 4_800;
+    let dir = scratch("seek-full");
+    let wav = dir.join("index.wav");
+    write_wav_frame_index(&wav, RATE, FRAMES);
+
+    let (sink, tx) = ManualSink::with_ring_frames(RATE, RING_FRAMES);
+    let player = Player::spawn(Box::new(LocalRenderer::new(sink))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![wav])).unwrap();
+    wait_for(&events, |e| matches!(e, Event::State(s) if s.status == Status::Playing));
+
+    let capacity = RING_FRAMES * 2;
+    wait_slots_at_least(&tx, capacity);
+    assert_eq!(manual_slots(&tx), capacity, "the ring should be full of pre-seek audio");
+
+    let started = Instant::now();
+    player.send(Command::Seek(Duration::from_millis(100))).unwrap();
+    let mut seen = Vec::new();
+    let mut landed = false;
+    while started.elapsed() < Duration::from_secs(2) {
+        if let Ok(e) = events.recv_timeout(Duration::from_millis(50)) {
+            landed = matches!(e, Event::Position(p) if p >= Duration::from_millis(90));
+            let failed = matches!(e, Event::TrackFailed { .. });
+            seen.push(e);
+            assert!(!failed, "{seen:?}");
+            if landed {
+                break;
+            }
+        }
+    }
+    assert!(landed, "seek did not return within 2s; saw {seen:?}");
+    assert_eq!(manual_slots(&tx), capacity, "the stalled callback has not freed the ring");
+
+    let flushed = manual_fill(&tx, 256);
+    assert!(flushed.is_empty(), "flush callback played {} samples", flushed.len());
+
+    wait_slots_at_least(&tx, 2);
+    let played = manual_fill(&tx, 64);
+    assert!(played.len() >= 2, "no post-seek audio after the ring was freed");
+    assert_eq!(frame_index(played[0]), SEEK_FRAME, "first sample {}", played[0]);
+    assert!(played[1].abs() < 1e-6, "right channel {}", played[1]);
     let _ = std::fs::remove_dir_all(dir);
 }
 
