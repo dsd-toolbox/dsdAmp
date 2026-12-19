@@ -1,5 +1,5 @@
 # Fedora source package for dsdamp-cli. packaging/make-srpm.sh fills in the
-# @PLACEHOLDERS@, vendors the crates, and writes the SRPM. rpmbuild is offline
+# version and date, vendors the crates, and writes the SRPM. rpmbuild is offline
 # and uses the distribution's Rust (no cargo macros). COPR is not configured.
 
 %global debug_package %{nil}
