@@ -21,6 +21,12 @@ every change to output is listed here with its measured effect.
   offline, a Flatpak of the terminal program, and a .deb recipe. CI builds each
   package. Publishing is left for a later issue. No audio output changes.
 
+- Fuzzing and sanitizers in CI (#84): a `source_read` fuzz target for the engine's DSF, DFF,
+  WAV and FLAC sources (seeds written by `fuzz/src/bin/make_seeds.rs`); `fuzz.yml` runs every
+  target for 60 s on pull requests and 10 minutes weekly; `sanitizers.yml` runs the sink under
+  Miri, the sink, engine and network outputs under ThreadSanitizer, and the network outputs
+  (libFLAC FFI) under AddressSanitizer. No audio output changes.
+
 - Resampler lifecycle (#89): gapless playback across consecutive same-rate tracks sharing one
   resampler on the decoder thread (start delay trimmed once per stream, flushed only at stop,
   seek, rate change or end of queue); seeking (`Command::Seek`, `Source::seek` for WAV, FLAC,
