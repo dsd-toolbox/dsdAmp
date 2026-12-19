@@ -56,6 +56,7 @@ apply from the first line of code.
 | 2026-12-19 | Edition 2024, MSRV 1.85; CI pins stable 1.100.0 (`RUST_STABLE`) | A new project takes the current edition, as sacdfs did (1.85). The libraries are checked at the MSRV on their own as well as with the whole workspace, so they can keep a lower MSRV if the GUI and TUI stacks later need a newer Rust. |
 | 2026-12-19 | `multiple-versions = "deny"` from the start | The toolbox rule. winit and the GUI stack will need a few `skip` entries, each with its reason beside it. |
 | 2026-12-19 | Nothing is published to crates.io before release 0.1 (after M3) | `publish = false` in the workspace until the release workflow with trusted publishing exists. |
+| 2026-12-19 | Playback keys live in one table, `crates/dsdamp-cli/keymap.toml`. The command line dispatches it and help text is rendered from it. The terminal UI and the skin window are rows in that table until those fronts exist. Repeat and shuffle are named and not performed until the core has those commands | The family key contract: one table, so the keys and the help cannot drift apart. A shared crate waits until a second program would load the same file. |
 
 ## Resampling limits (L1)
 
