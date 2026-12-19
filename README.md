@@ -67,6 +67,8 @@ needs cmake and a C and C++ compiler (libFLAC is built from source).
 ## Documentation
 
 - [Design and decisions](docs/design.md): the crates, the architecture and each decision with its reason
+- [Crate notes](docs/crates.md): licence, maintenance, advisories and the issues that matter for
+  cpal, symphonia, ratatui and rtrb
 - [Rules for contributors and agents](AGENTS.md)
 - [Changelog](CHANGELOG.md) · [Security policy](SECURITY.md) · [Provenance](PROVENANCE.md)
 
