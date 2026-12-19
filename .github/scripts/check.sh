@@ -36,12 +36,12 @@ scripts_parse() {
     for f in .github/scripts/*.sh; do bash -n "$f" || return 1; done
 }
 
-# Each crate states one of the two licences.
+# Each crate states one of the allowed licences (AGENTS.md, "Licence boundary").
 licences() {
     cargo metadata --format-version 1 --no-deps --locked | python3 -I -c '
 import json, sys
 bad = [p["name"] for p in json.load(sys.stdin)["packages"]
-       if p["license"] not in ("MIT OR Apache-2.0", "GPL-3.0-or-later")]
+       if p["license"] not in ("MIT OR Apache-2.0", "MIT", "GPL-3.0-or-later")]
 if bad:
     sys.exit("crates with another licence: " + ", ".join(bad))
 '

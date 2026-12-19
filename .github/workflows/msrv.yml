@@ -21,7 +21,29 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Documentation-only pull requests skip the jobs below (.github/scripts/changes.sh). Skipped
+  # jobs and steps count as passing, so the required checks still report.
+  changes:
+    name: changes
+    runs-on: ubuntu-24.04
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Code or documentation only
+        id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: .github/scripts/changes.sh
+
   msrv:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: msrv
     runs-on: ubuntu-24.04
     container:
@@ -51,14 +73,14 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # PRs read main's cache, only main writes it
           prefix-key: v0-rust-ubi10-msrv
-      # The libraries are the crates licensed MIT OR Apache-2.0 (.github/scripts/deny.sh uses
+      # The libraries are the crates licensed MIT OR Apache-2.0 or MIT (.github/scripts/deny.sh uses
       # the same rule).
       - name: The library crates alone
         run: |
           libs=$(cargo metadata --format-version 1 --no-deps --locked | python3 -I -c '
           import json, sys
           for p in json.load(sys.stdin)["packages"]:
-              if p["license"] == "MIT OR Apache-2.0":
+              if p["license"] in ("MIT OR Apache-2.0", "MIT"):
                   print("-p", p["name"])
           ')
           echo "$libs"

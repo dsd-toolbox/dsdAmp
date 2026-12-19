@@ -1,7 +1,8 @@
 #!/bin/bash
 # cargo-deny over the workspace, once per licence policy (cargo-deny applies one config per run):
 #
-#   - every crate licensed MIT OR Apache-2.0 (the libraries) with deny.toml, permissive only;
+#   - every library (licensed MIT OR Apache-2.0, or MIT alone for dsdamp-skin, which keeps the
+#     licence of g-amp's crates it is forked from) with deny.toml, permissive only;
 #   - every crate licensed GPL-3.0-or-later (the programs, dsdamp-asio) with deny-programs.toml.
 #
 # Each crate is its own graph root (--manifest-path of the member, no --workspace), so a GPL
@@ -26,9 +27,9 @@ for p in meta["packages"]:
 failed=0
 while IFS=$'\t' read -r licence manifest name; do
     case "$licence" in
-        "MIT OR Apache-2.0") config=deny.toml ;;
+        "MIT OR Apache-2.0" | "MIT") config=deny.toml ;;
         "GPL-3.0-or-later") config=deny-programs.toml ;;
-        *) echo "::error::$name has licence '$licence'; only MIT OR Apache-2.0 and GPL-3.0-or-later are allowed"
+        *) echo "::error::$name has licence '$licence'; only MIT OR Apache-2.0, MIT and GPL-3.0-or-later are allowed"
            failed=1; continue ;;
     esac
     echo "== $name ($licence): $config"
