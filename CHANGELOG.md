@@ -13,6 +13,8 @@ every change to output is listed here with its measured effect.
 - Dependabot also updates the hash-pinned zizmor requirement. AGENTS.md lists the pins
   it cannot bump (container image digests, cargo-deny, rustup-init, `RUST_STABLE`) and
   says to move each version with its checksum.
+- NOTICE names the copied zizmor requirements file as well as `rust-setup.sh`,
+  matching PROVENANCE.md.
 - Each crate directory carries the licence text it will be published with:
   `LICENSE-MIT` and `LICENSE-APACHE` for the MIT OR Apache-2.0 crates, `COPYING` for
   the GPL-3.0-or-later crates. The copies match the texts at the repository root.
