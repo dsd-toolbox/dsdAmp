@@ -17,6 +17,8 @@ every change to output is listed here with its measured effect.
 
 ### Added
 
+- Resampler quality gate (#96): `dsdamp-quality` and `.github/workflows/quality.yml` measure four paths with dsd-measure 0.1.3 on generated signals. Every path decodes to 88,200 Hz and FFT-downsamples to 44,100 Hz. The FFT, gapless and seek paths then resample 44,100 Hz to 48,000 Hz with the FFT backend. The sinc path forces the windowed-sinc backend on that same pair (playback would select the FFT; a 44,101 Hz source was not used, because reaching that rate moves the figures on its own). FFT reference: SINAD 133.940 dB, THD -156.715 dB, A-weighted THD+N -135.624 dB, peak SINAD 128.416 dB, dynamic range (A) 144.318 dB, noise (A) -151.149 dB, noise -149.117 dB, gain error 0.001, lowest level -126.021 dB, worst alias -165.735 dB. The sinc backend matches those figures within dsd-measure's repeatability except THD, which is -151.298 dB (+5.418 dB, repeatability 1.5 dB). The repeatability was not raised. The THD gap is #111. Gapless matches the FFT path in every figure and in the samples (maximum absolute difference 0). Seek at 1 s stays within repeatability (SINAD 134.163 dB, THD -156.130 dB) and matched the FFT samples on the generated noise signal.
+
 - Resampler lifecycle (#89): gapless playback across consecutive same-rate tracks sharing one
   resampler on the decoder thread (start delay trimmed once per stream, flushed only at stop,
   seek, rate change or end of queue); seeking (`Command::Seek`, `Source::seek` for WAV, FLAC,

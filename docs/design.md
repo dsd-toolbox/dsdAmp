@@ -27,6 +27,7 @@ tests.
 | `dsdamp-engine` | library: sources, conversion chain, threads, telemetry; no platform code | MIT OR Apache-2.0 | M2 |
 | `dsdamp-control` | library: the versioned control API | MIT OR Apache-2.0 | M2 |
 | `dsdamp-cli` | program: command line and TUI | GPL-3.0-or-later | M2, M4 |
+| `dsdamp-quality` | program: resampler paths for the dsd-measure gate | GPL-3.0-or-later | CI |
 | `dsdamp` | program: the skinned GUI (winit + softbuffer + tiny-skia) | GPL-3.0-or-later | M6a |
 | `dsdamp-skin` | library: `.wsz` skins, pixel-exact drawing and hit-testing (fork of g-amp's `gamp-skin` and `gamp-ui`), size-limited and fuzzed | MIT | M6a, added then |
 | `dsdamp-asio` | library: the ASIO backend, native DSD on Windows | GPL-3.0-or-later | M6b, added then |
@@ -56,11 +57,12 @@ apply from the first line of code.
 | 2026-12-19 | Edition 2024, MSRV 1.85; CI pins stable 1.100.0 (`RUST_STABLE`) | A new project takes the current edition, as sacdfs did (1.85). The libraries are checked at the MSRV on their own as well as with the whole workspace, so they can keep a lower MSRV if the GUI and TUI stacks later need a newer Rust. |
 | 2026-12-19 | `multiple-versions = "deny"` from the start | The toolbox rule. winit and the GUI stack will need a few `skip` entries, each with its reason beside it. |
 | 2026-12-19 | Nothing is published to crates.io before release 0.1 (after M3) | `publish = false` in the workspace until the release workflow with trusted publishing exists. |
+| 2026-12-19 | The resampler quality gate compares the sinc backend with the FFT backend on 44,100 Hz to 48,000 Hz and does not raise dsd-measure's repeatability | A 44,101 Hz source cannot be compared on the same files without mislabelling the rate or resampling onto that grid first, and both of those move the figures on their own. Forcing the sinc backend on the rate pair that playback resamples with the FFT measures the filter itself. Its THD is worse by more than repeatability, so the check fails and the threshold stays where dsd-measure published it. |
 
 ## Resampling limits (L1)
 
 - The resampler runs on the decoder thread, behind the ring; the output callback never resamples and does not allocate after start.
-- The FFT resampler is used only when the reduced ratio (`rate / gcd(in, out)`) keeps both FFT block sizes at or below 4,096 frames (every standard PCM pair up to 44.1 to 384 kHz). Odd or co-prime ratios (such as an untrusted file header claiming 44,101 Hz against a 48,000 Hz device) fall back to rubato's windowed-sinc resampler so latency and memory stay bounded; ratios above 64:1 and invalid rates or channel counts are refused. The header-rate path is fuzzed (`fuzz/fuzz_targets/resampler_rate.rs`).
+- The FFT resampler is used only when the reduced ratio (`rate / gcd(in, out)`) keeps both FFT block sizes at or below 4,096 frames (every standard PCM pair up to 44.1 to 384 kHz). Odd or co-prime ratios (such as an untrusted file header claiming 44,101 Hz against a 48,000 Hz device) fall back to rubato's windowed-sinc resampler so latency and memory stay bounded; ratios above 64:1 and invalid rates or channel counts are refused. The header-rate path is fuzzed (`fuzz/fuzz_targets/resampler_rate.rs`). On generated signals at 44,100 Hz to 48,000 Hz the sinc backend's THD is 5.418 dB worse than the FFT backend (-151.298 dB against -156.715 dB), past dsd-measure 0.1.3's 1.5 dB repeatability. SINAD, noise, gain and alias images stay within repeatability. That gap is #111 and a failing CI check; the repeatability is not raised. Figures are in the changelog.
 - Silent OS-mixer resampling varies by backend, and `OutputInfo::describe()` shows what can be known:
   - **Windows (WASAPI shared mode)**: cpal opens output streams with `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM`, so it accepts common rates while Windows resamples everything to the mix format from `GetMixFormat` (`default_output_config()`). `SystemSink` opens at the mix format's rate so dsdamp resamples once and reports the exact OS mixer rate (`OS mixer at ...`).
   - **macOS (CoreAudio)**: cpal tries to set the device's nominal sample rate, and `SystemSink` re-reads `default_output_config()` after opening to detect an immediate mismatch (`OS mixer resamples to ...`). Because `DefaultOutput` is shared and auto-reroutes, CoreAudio can still insert a resampler if another app or a device change alters the hardware rate, so `SystemSink` otherwise reports `OS mixer may resample`.
@@ -68,7 +70,7 @@ apply from the first line of code.
 - Consecutive tracks at the same rate and device channel count share one resampler on the decoder thread for gapless playback: the filter start delay is trimmed only when a stream starts, and the resampler is flushed only at stop, seek, a rate change or the end of the queue.
 - Seeking (`Command::Seek`) flushes the output ring in the real-time callback (no allocation), seeks the source back by a pre-roll window, resets the resampler and trims both the filter delay and the pre-roll output so playback lands at steady state with no click or lost transient.
 - Mid-track device or format changes (Bluetooth profile switches, unplugged headsets) are flagged by cpal's error callback (ignoring transient xruns and real-time priority denials). The local renderer closes the invalidated stream, opens the device at its new format and asks the decoder thread to rebuild the resampler and resume from the same track position with pre-roll.
-- A comparison of rubato's FFT resampler against its sinc resampler (quality with dsd-measure, CPU) is open.
+- Quality of the FFT and sinc backends at 44.1 to 48 kHz is measured (see above). A CPU comparison is still open.
 
 ## Network outputs limits (L1)
 
@@ -82,4 +84,4 @@ apply from the first line of code.
 - Which DAC and OS pair the S1 feasibility spike uses: no DAC is on hand yet (19 December 2026).
 - The binary name of the terminal front end (`dsdamp-cli` for now).
 - Whether the 2026-11-01 "no GPU offload" decision is reopened for real-time playback.
-- Resampler: compare rubato FFT against sinc at 44.1 to 48 kHz (quality with dsd-measure, CPU).
+- Resampler: CPU of the FFT backend against the sinc backend at 44.1 to 48 kHz. Quality is measured; the sinc THD gap is a failing check.
