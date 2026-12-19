@@ -71,7 +71,11 @@ jobs:
           rustup toolchain install "$RUST_STABLE" --profile minimal -c clippy
           rustup default "$RUST_STABLE"
       - name: Include path for the ASIO SDK (ndsd-asio-sys leaves the SDK root out, and asiodrivers.h includes host/pc/asiolist.h from it)
-        run: echo "CXXFLAGS=/I$(cygpath -w "$TEMP")\\asio_sdk" >> "$GITHUB_ENV"
+        run: |
+          sdk=$(cygpath -m "$TEMP")/asio_sdk
+          echo "CXXFLAGS=/I$(cygpath -w "$TEMP")\\asio_sdk" >> "$GITHUB_ENV"
+          # bindgen's libclang reads the same headers: the SDK root, and the MSVC STL check that wants Clang 22.
+          echo "BINDGEN_EXTRA_CLANG_ARGS=-I$sdk -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH" >> "$GITHUB_ENV"
       - name: clippy (s1-asio needs the ASIO SDK, which its build script downloads, and LLVM)
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: FlexASIO
