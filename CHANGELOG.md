@@ -8,6 +8,11 @@ every change to output is listed here with its measured effect.
 
 ## Unreleased
 
+### Fixed
+
+- Sonos (#99): a speaker's zone group reply is followed only to a coordinator that discovery
+  found (same UUID and address); otherwise commands go to the speaker itself.
+
 ### Changed
 
 - Network outputs (Sonos, Cast): hardened input handling. Device text is bounded and has control
