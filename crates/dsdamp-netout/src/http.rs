@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The largest request or response head accepted.
 pub const MAX_HEAD: usize = 8 * 1024;
@@ -430,9 +430,19 @@ pub struct HttpUrl {
     pub path: String,
 }
 
-/// Splits an `http://` URL; `None` for anything else.
+/// True if `s` holds a control character (CR, LF, NUL, anything below 0x20, DEL, C1) or a
+/// space: such text must never reach a request line or a header.
+fn has_control(s: &str) -> bool {
+    s.chars().any(|c| c.is_control() || c == ' ')
+}
+
+/// Splits an `http://` URL; `None` for anything else, and for a URL with a control character
+/// or a space in it (it would split or smuggle a request).
 pub fn parse_url(url: &str) -> Option<HttpUrl> {
-    let rest = url.trim().strip_prefix("http://")?;
+    if has_control(url) {
+        return None;
+    }
+    let rest = url.strip_prefix("http://")?;
     let (auth, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
@@ -448,7 +458,33 @@ pub fn parse_url(url: &str) -> Option<HttpUrl> {
     Some(HttpUrl { authority, path: path.to_owned() })
 }
 
-/// Sends one request (`Connection: close`) and reads the whole response.
+/// True for an address on the local network: private (10/8, 172.16/12, 192.168/16), link-local
+/// or unique-local IPv6. Loopback, unspecified, multicast and public addresses are not.
+pub fn is_lan_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => a.is_private() || a.is_link_local(),
+        IpAddr::V6(a) => {
+            let first = a.segments()[0];
+            (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// The IP address a `host:port` authority names; `None` for a host name.
+pub fn authority_ip(authority: &str) -> Option<IpAddr> {
+    authority.parse::<SocketAddr>().ok().map(|a| a.ip())
+}
+
+/// Like [`parse_url`], but only for a URL whose host is an IP address on the local network:
+/// what a device may point the player at.
+pub fn lan_url(url: &str) -> Option<HttpUrl> {
+    let u = parse_url(url)?;
+    authority_ip(&u.authority).is_some_and(is_lan_ip).then_some(u)
+}
+
+/// Sends one request (`Connection: close`) and reads the whole response, all within
+/// `timeout` (a slow trickle does not extend it). The method, path, authority and headers
+/// must hold no control character or space, so nothing can be added to the request.
 pub fn request(
     authority: &str,
     method: &str,
@@ -457,13 +493,26 @@ pub fn request(
     body: &[u8],
     timeout: Duration,
 ) -> Result<Response> {
+    let deadline = Instant::now() + timeout;
+    let clean = has_control(method)
+        || has_control(path)
+        || has_control(authority)
+        || headers.iter().any(|(k, v)| has_control(k) || v.chars().any(char::is_control));
+    if clean {
+        return Err(Error::Protocol("control character in a request".to_owned()));
+    }
+    let left = || {
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| Error::Protocol("the device took too long to answer".to_owned()))
+    };
     let addr = authority
         .to_socket_addrs()?
         .next()
         .ok_or_else(|| Error::Protocol(format!("no address for {authority}")))?;
-    let mut conn = TcpStream::connect_timeout(&addr, timeout)?;
-    conn.set_read_timeout(Some(timeout))?;
-    conn.set_write_timeout(Some(timeout))?;
+    let mut conn = TcpStream::connect_timeout(&addr, left()?)?;
+    conn.set_write_timeout(Some(left()?))?;
     let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n");
     for (k, v) in headers {
         head.push_str(&format!("{k}: {v}\r\n"));
@@ -474,7 +523,13 @@ pub fn request(
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
-        let n = conn.read(&mut chunk)?;
+        conn.set_read_timeout(Some(left()?))?;
+        let n = conn.read(&mut chunk).map_err(|e| match e.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
+                Error::Protocol("the device took too long to answer".to_owned())
+            }
+            _ => e.into(),
+        })?;
         buf.extend_from_slice(&chunk[..n]);
         if let Some(r) = parse_response(&buf, n == 0)? {
             return Ok(r);
@@ -554,6 +609,76 @@ mod tests {
         assert_eq!(parse_url("http://host").unwrap().authority, "host:80");
         assert!(parse_url("https://host/").is_none());
         assert!(parse_url("http://user@host/").is_none());
+        // Anything that could end the request line or add a header is refused.
+        for bad in [
+            "http://10.0.0.2:1400/a\r\nX: y",
+            "http://10.0.0.2:1400/a\nGET /b",
+            "http://10.0.0.2:1400/a b",
+            "http://10.0.0.2:1400/a\0",
+            "http://10.0.0.2:1400/a\x1b[2J",
+            "http://10.0.0.2:1400/a\u{85}",
+            "http://10.0.0.2 :1400/",
+            "http://10.0.0.2:1400/a\x7f",
+        ] {
+            assert!(parse_url(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_lan_addresses_are_trusted() {
+        for good in [
+            "http://10.1.2.3:1400/d.xml",
+            "http://172.16.0.9:1400/d.xml",
+            "http://192.168.1.5/d.xml",
+            "http://169.254.3.4:80/",
+            "http://[fd00::1]:1400/",
+            "http://[fe80::1]:1400/",
+        ] {
+            assert!(lan_url(good).is_some(), "{good}");
+        }
+        for bad in [
+            "http://127.0.0.1:1400/",
+            "http://[::1]:1400/",
+            "http://0.0.0.0:1400/",
+            "http://8.8.8.8:1400/",
+            "http://172.32.0.1:1400/",
+            "http://224.0.0.251:1400/",
+            "http://[2001:db8::1]:1400/",
+            "http://speaker.example:1400/",
+            "http://192.168.1.5:1400/a b",
+        ] {
+            assert!(lan_url(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn requests_refuse_control_characters() {
+        let t = Duration::from_secs(1);
+        // Refused before any connection is made, so the address is never tried.
+        let a = "10.255.255.1:9";
+        for (m, p) in [("GET", "/a\r\nX: y"), ("GET", "/a b"), ("GE\nT", "/"), ("GET", "/\0")] {
+            assert!(matches!(request(a, m, p, &[], b"", t), Err(Error::Protocol(_))), "{m:?} {p:?}");
+        }
+        let hdr = [("X-A", "b\r\nX-B: c")];
+        assert!(matches!(request(a, "GET", "/", &hdr, b"", t), Err(Error::Protocol(_))));
+        assert!(matches!(request("10.0.0.1:80\r\nX: y", "GET", "/", &[], b"", t), Err(Error::Protocol(_))));
+    }
+
+    #[test]
+    fn a_request_has_one_deadline() {
+        // A server that sends a byte every 100 ms never finishes its head.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            while c.write_all(b"H").is_ok() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let t = Instant::now();
+        let r = request(&addr.to_string(), "GET", "/", &[], b"", Duration::from_millis(500));
+        assert!(r.is_err());
+        assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
     }
 
     #[test]
