@@ -3,9 +3,9 @@
 # Design and decisions
 
 The full plan, with the review of the original proposal, the reuse inventory and the
-milestones, is the dsdAmp development plan (19 December 2026). This page records what the
-repository has decided, each with its reason. Major decisions also get a row in the DSD
-Toolbox's DECISIONS.md.
+milestones, is [the dsdAmp development plan](https://github.com/dsd-toolbox/dsdamp/issues/1)
+(19 December 2026). This page records what the repository has decided, each with its
+reason. Major decisions also get a row in the DSD Toolbox's DECISIONS.md.
 
 ## Architecture: one core, thin front ends
 
@@ -56,6 +56,7 @@ apply from the first line of code.
 | 2026-12-19 | Edition 2024, MSRV 1.85; CI pins stable 1.100.0 (`RUST_STABLE`) | A new project takes the current edition, as sacdfs did (1.85). The libraries are checked at the MSRV on their own as well as with the whole workspace, so they can keep a lower MSRV if the GUI and TUI stacks later need a newer Rust. |
 | 2026-12-19 | `multiple-versions = "deny"` from the start | The toolbox rule. winit and the GUI stack will need a few `skip` entries, each with its reason beside it. |
 | 2026-12-19 | Nothing is published to crates.io before release 0.1 (after M3) | `publish = false` in the workspace until the release workflow with trusted publishing exists. |
+| 2026-12-19 | Conversion stays CPU-only; GPU offload is not reopened | The owner decided. The toolbox's November 2026 decision stands. Higher live rates come from CPU headroom (U2), including a per-channel pipeline, not from a GPU. |
 
 ## Resampling limits (L1)
 
@@ -81,5 +82,4 @@ apply from the first line of code.
 
 - Which DAC and OS pair the S1 feasibility spike uses: no DAC is on hand yet (19 December 2026).
 - The binary name of the terminal front end (`dsdamp-cli` for now).
-- Whether the 2026-11-01 "no GPU offload" decision is reopened for real-time playback.
 - Resampler: compare rubato FFT against sinc at 44.1 to 48 kHz (quality with dsd-measure, CPU).
