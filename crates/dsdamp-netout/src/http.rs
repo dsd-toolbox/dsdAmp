@@ -295,7 +295,7 @@ impl Drop for MediaServer {
 }
 
 /// 64 random bits from the standard library's per-process random hash keys and the clock.
-fn random_u64() -> u64 {
+pub(crate) fn random_u64() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();

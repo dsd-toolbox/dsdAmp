@@ -8,9 +8,9 @@ use crate::encode::encode;
 use crate::error::{Error, Result};
 use crate::http::{self, MediaServer};
 use crate::upnp::{self, attribute, element_text, escape, tags};
+use crate::workdir::WorkDir;
 use dsdamp_engine::renderer::{OutputInfo, Progress, Renderer};
 use dsdamp_engine::source::{Source, khz};
-use std::fs::File;
 use std::io::BufWriter;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
@@ -221,7 +221,7 @@ pub struct SonosRenderer {
     /// Where AVTransport commands go.
     transport: String,
     server: Option<MediaServer>,
-    dir: PathBuf,
+    dir: Option<WorkDir>,
     current: Option<Current>,
     tracks: u64,
 }
@@ -230,8 +230,7 @@ impl SonosRenderer {
     /// A renderer for `device`.
     pub fn new(device: SonosDevice) -> SonosRenderer {
         let transport = transport_authority(&device);
-        let dir = std::env::temp_dir().join(format!("dsdamp-sonos-{}", std::process::id()));
-        SonosRenderer { device, transport, server: None, dir, current: None, tracks: 0 }
+        SonosRenderer { device, transport, server: None, dir: None, current: None, tracks: 0 }
     }
 
     fn call(&self, action: &str, args: &[(&str, &str)]) -> Result<String> {
@@ -248,11 +247,14 @@ impl SonosRenderer {
     }
 
     fn begin(&mut self, mut source: Box<dyn Source>) -> Result<OutputInfo> {
-        std::fs::create_dir_all(&self.dir)?;
+        if self.dir.is_none() {
+            self.dir = Some(WorkDir::create("sonos")?);
+        }
+        let dir = self.dir.as_ref().ok_or_else(|| Error::Protocol("work directory".to_owned()))?;
         self.tracks += 1;
-        let file = self.dir.join(format!("track-{}.flac", self.tracks));
+        let (created, file) = dir.create_file(&format!("track-{}.flac", self.tracks))?;
         let title = source.info().title.clone();
-        let out = BufWriter::new(File::create(&file)?);
+        let out = BufWriter::new(created);
         let encoded = encode(source.as_mut(), MAX_RATE, out, &AtomicBool::new(false));
         let enc = match encoded {
             Ok((enc, _)) => enc,
@@ -297,7 +299,6 @@ impl SonosRenderer {
 impl Drop for SonosRenderer {
     fn drop(&mut self) {
         self.stop();
-        let _ = std::fs::remove_dir(&self.dir);
     }
 }
 

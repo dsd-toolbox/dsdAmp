@@ -11,6 +11,7 @@
 use crate::encode::encode;
 use crate::error::{Error, Result};
 use crate::http::MediaServer;
+use crate::workdir::WorkDir;
 use dsdamp_engine::renderer::{OutputInfo, Progress, Renderer};
 use dsdamp_engine::source::{Source, khz};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -591,7 +592,7 @@ pub struct CastRenderer {
     device: CastDevice,
     session: Option<Session>,
     server: Option<MediaServer>,
-    dir: PathBuf,
+    dir: Option<WorkDir>,
     current: Option<Current>,
     tracks: u64,
     connector: Connector,
@@ -606,12 +607,11 @@ impl std::fmt::Debug for CastRenderer {
 impl CastRenderer {
     /// A renderer for `device`; it connects when the first track starts.
     pub fn new(device: CastDevice) -> CastRenderer {
-        let dir = std::env::temp_dir().join(format!("dsdamp-cast-{}", std::process::id()));
         CastRenderer {
             device,
             session: None,
             server: None,
-            dir,
+            dir: None,
             current: None,
             tracks: 0,
             connector: connect,
@@ -626,12 +626,14 @@ impl CastRenderer {
     }
 
     fn begin(&mut self, mut source: Box<dyn Source>) -> Result<OutputInfo> {
-        std::fs::create_dir_all(&self.dir)?;
+        if self.dir.is_none() {
+            self.dir = Some(WorkDir::create("cast")?);
+        }
+        let dir = self.dir.as_ref().ok_or_else(|| Error::Protocol("work directory".to_owned()))?;
         self.tracks += 1;
-        let file = self.dir.join(format!("track-{}.flac", self.tracks));
+        let (created, file) = dir.create_file(&format!("track-{}.flac", self.tracks))?;
         let title = source.info().title.clone();
-        let encoded =
-            encode(source.as_mut(), MAX_RATE, BufWriter::new(File::create(&file)?), &AtomicBool::new(false));
+        let encoded = encode(source.as_mut(), MAX_RATE, BufWriter::new(created), &AtomicBool::new(false));
         let enc = match encoded {
             Ok((enc, _)) => enc,
             Err(e) => {
@@ -671,7 +673,6 @@ impl Drop for CastRenderer {
     fn drop(&mut self) {
         self.stop();
         self.session = None;
-        let _ = std::fs::remove_dir(&self.dir);
     }
 }
 
