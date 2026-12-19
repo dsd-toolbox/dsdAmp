@@ -51,14 +51,14 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # PRs read main's cache, only main writes it
           prefix-key: v0-rust-ubi10-msrv
-      # The libraries are the crates licensed MIT OR Apache-2.0 (.github/scripts/deny.sh uses
+      # The libraries are the crates licensed MIT OR Apache-2.0 or MIT (.github/scripts/deny.sh uses
       # the same rule).
       - name: The library crates alone
         run: |
           libs=$(cargo metadata --format-version 1 --no-deps --locked | python3 -I -c '
           import json, sys
           for p in json.load(sys.stdin)["packages"]:
-              if p["license"] == "MIT OR Apache-2.0":
+              if p["license"] in ("MIT OR Apache-2.0", "MIT"):
                   print("-p", p["name"])
           ')
           echo "$libs"

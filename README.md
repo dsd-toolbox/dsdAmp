@@ -39,7 +39,8 @@ cargo run -p dsdamp-cli
 ## Licence and credits
 
 The library crates (`dsdamp-sink`, `dsdamp-engine`, `dsdamp-control`) are licensed under either
-of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. The programs (`dsdamp`,
+of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option; `dsdamp-skin`, forked from
+g-amp, will be MIT only. The programs (`dsdamp`,
 `dsdamp-cli`) and, later, the ASIO backend `dsdamp-asio` are licensed under
 [GPL-3.0-or-later](COPYING). The documentation is licensed under
 [CC BY 4.0](LICENSES/CC-BY-4.0.txt). [NOTICE](NOTICE) and [PROVENANCE.md](PROVENANCE.md) list

@@ -15,7 +15,7 @@ Recorded now so the boundary is decided before the code arrives (docs/design.md)
 
 | Item | Source | Licence | Milestone |
 |---|---|---|---|
-| `dsdamp-skin` | Fork of g-amp's `gamp-skin` and `gamp-ui` crates (https://github.com/gworkshopapps/g-amp), notice kept in NOTICE | MIT | M6a |
+| `dsdamp-skin` | Fork of g-amp's `gamp-skin` and `gamp-ui` crates (https://github.com/gworkshopapps/g-amp). The crate stays MIT only (not MIT OR Apache-2.0) and keeps g-amp's copyright notice in its own licence file and in NOTICE | MIT | M6a |
 | Skin parsing and layout behaviour (reference) | Webamp (https://github.com/captbaritone/webamp); any ported logic keeps its notice | MIT | M6a |
 | NeoAmp (https://github.com/BlakeGardner/NeoAmp) | Behaviour reference only: no licence, so no code is taken | — | — |
 | cliamp | TUI layout and keys, ideas only, no code | MIT | M4 |
