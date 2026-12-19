@@ -1,0 +1,99 @@
+# S1 feasibility spike (spikes/s1, docs/spikes/s1.md): lint and test the throwaway crates,
+# run the real-time conversion benchmark on Linux and Windows runners (two more CPUs besides
+# the reference machine), and run the ASIO spike against FlexASIO on Windows. Reports go to the
+# job summary. Not a required check; it runs only when the spike changes.
+name: spike-s1
+
+on:
+  pull_request:
+    paths: ['spikes/s1/**', '.github/workflows/spike-s1.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_STABLE: 1.100.0
+
+jobs:
+  linux:
+    name: lint + bench (x86_64-linux)
+    runs-on: ubuntu-24.04
+    container:
+      # UBI 10 (ubi10/ubi 10.3), pinned by digest.
+      image: registry.access.redhat.com/ubi10/ubi@sha256:1e9193f051ac70582821c8a941325c5053488c54c75cd0c31b577d871ac29dba
+    defaults:
+      run:
+        shell: bash
+        working-directory: spikes/s1
+    steps:
+      - name: Packages
+        working-directory: /
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc util-linux && dnf clean all
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust (.github/scripts/rust-setup.sh)
+        working-directory: .
+        run: .github/scripts/rust-setup.sh "$RUST_STABLE" rustfmt,clippy
+      - name: fmt, clippy, tests
+        run: |
+          cargo fmt --all --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+      - name: Benchmark (20 s per row)
+        run: |
+          cargo build --release --locked -p s1-realtime
+          {
+            echo "### s1-realtime on $(lscpu | sed -n 's/^Model name: *//p'), $(nproc) CPUs"
+            ./target/release/s1-realtime --seconds 20
+            ./target/release/s1-realtime --seconds 20 --input pass --mult 2048 --no-header
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  windows:
+    name: ASIO + bench (x86_64-windows)
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+        working-directory: spikes/s1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_STABLE" --profile minimal -c clippy
+          rustup default "$RUST_STABLE"
+      - name: clippy (s1-asio needs the ASIO SDK, which its build script downloads, and LLVM)
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: FlexASIO
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo dechamps/FlexASIO --pattern 'FlexASIO-*.exe' --dir "$RUNNER_TEMP"
+          ls "$RUNNER_TEMP"/FlexASIO-*.exe
+          sha256sum "$RUNNER_TEMP"/FlexASIO-*.exe
+          "$(ls "$RUNNER_TEMP"/FlexASIO-*.exe | head -n1)" //VERYSILENT //SUPPRESSMSGBOXES //NORESTART
+      - name: ASIO spike against FlexASIO (report only)
+        run: |
+          cargo build --release --locked -p s1-asio
+          {
+            echo "### s1-asio on windows-2025"
+            echo '```'
+            ./target/release/s1-asio.exe 2>&1 && echo "exit 0" || echo "exit $?"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Benchmark (20 s per row)
+        run: |
+          cargo build --release --locked -p s1-realtime
+          {
+            echo "### s1-realtime on $(powershell -NoProfile -Command '(Get-CimInstance Win32_Processor).Name'), $(nproc) CPUs"
+            ./target/release/s1-realtime.exe --seconds 20
+            ./target/release/s1-realtime.exe --seconds 20 --input pass --mult 2048 --no-header
+          } | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,2 +1,3 @@
 /target
+/spikes/*/target
 __pycache__/

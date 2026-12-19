@@ -16,3 +16,6 @@ every change to output is listed here with its measured effect.
   one policy for the libraries and one for the programs; `make check`; CI for formatting,
   clippy, docs, tests on Linux, macOS and Windows, MSRV, cargo-deny, CodeQL, zizmor,
   dependency review and Scorecard; the project's decisions in `docs/design.md`.
+- The S1 feasibility spike (`spikes/s1`, throwaway): real-time conversion through dsd-upsample
+  with a thread per channel on a simulated device clock, a draft pull-model `Sink` trait and an
+  ASIO player on ndsd-asio-sys. Results and the go/no-go on live DSD1024 in `docs/spikes/s1.md`.

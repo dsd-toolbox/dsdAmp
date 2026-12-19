@@ -10,6 +10,8 @@ members = [
     "crates/dsdamp-cli",
     "crates/dsdamp",
 ]
+# Throwaway spikes are workspaces of their own (spikes/s1: docs/spikes/s1.md).
+exclude = ["spikes"]
 
 [workspace.package]
 version = "0.0.0"
