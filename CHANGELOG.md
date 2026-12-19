@@ -17,6 +17,9 @@ every change to output is listed here with its measured effect.
 
 ### Added
 
+- Crate notes (#28): `docs/crates.md` records the vetting of cpal 0.18.2, rtrb 0.4.1, symphonia
+  0.6.1 and ratatui 0.30.2. No dependency was added or changed.
+
 - Resampler lifecycle (#89): gapless playback across consecutive same-rate tracks sharing one
   resampler on the decoder thread (start delay trimmed once per stream, flushed only at stop,
   seek, rate change or end of queue); seeking (`Command::Seek`, `Source::seek` for WAV, FLAC,
