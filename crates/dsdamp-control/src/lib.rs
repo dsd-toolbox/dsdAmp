@@ -103,4 +103,23 @@ pub mod outputs {
         let device = dsdamp_netout::sonos::find(name, DISCOVERY)?;
         Ok(Box::new(dsdamp_netout::sonos::SonosRenderer::new(device)))
     }
+
+    /// A Chromecast or other Cast device on the network.
+    #[cfg(feature = "network")]
+    pub use dsdamp_netout::cast::CastDevice;
+
+    /// The Cast devices on the local network, by name.
+    #[cfg(feature = "network")]
+    pub fn cast_devices() -> crate::Result<Vec<CastDevice>> {
+        Ok(dsdamp_netout::cast::discover(DISCOVERY)?)
+    }
+
+    /// Plays on the Cast device named `name` (or the only one on the network) through its
+    /// Default Media Receiver: each track is converted to 24-bit FLAC at up to 96 kHz, which
+    /// the device pulls over HTTP. Never bit-perfect.
+    #[cfg(feature = "network")]
+    pub fn cast(name: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
+        let device = dsdamp_netout::cast::find(name, DISCOVERY)?;
+        Ok(Box::new(dsdamp_netout::cast::CastRenderer::new(device)))
+    }
 }

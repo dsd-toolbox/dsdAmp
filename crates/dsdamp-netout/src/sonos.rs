@@ -119,7 +119,7 @@ fn transport_authority(d: &SonosDevice) -> String {
 }
 
 /// The local address that reaches `authority`.
-fn local_ip_for(authority: &str) -> Result<IpAddr> {
+pub(crate) fn local_ip_for(authority: &str) -> Result<IpAddr> {
     let addr: SocketAddr = std::net::ToSocketAddrs::to_socket_addrs(authority)?
         .next()
         .ok_or_else(|| Error::NotFound(authority.to_owned()))?;

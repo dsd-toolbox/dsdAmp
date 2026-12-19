@@ -42,6 +42,8 @@ skip = [
     { crate = "thiserror-impl@1", reason = "the proc macro of thiserror 1, above" },
     { crate = "jni-sys@0.3", reason = "cpal's ndk and ndk-sys (Android only) use jni-sys 0.3, its jni uses 0.4" },
     { crate = "windows-link@0.2", reason = "cpal's Windows backend and the windows crates use different windows-link releases" },
+    # The network outputs (dsdamp-netout): rustls with the ring provider.
+    { crate = "windows-sys@0.52", reason = "ring 0.17 (rustls's crypto provider, Cast control) uses windows-sys 0.52; the rest of the tree uses 0.61" },
 ]
 
 [sources]
