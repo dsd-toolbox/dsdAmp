@@ -19,3 +19,5 @@ every change to output is listed here with its measured effect.
 - The licence checks accept MIT-only libraries (for `dsdamp-skin`); the rules for window chrome,
   native file pickers (rfd, no egui) and the dsd-measure quality gate in AGENTS.md and
   `docs/design.md`.
+- The rule for working an issue under a unique agent identifier (claim comment, label, branch
+  name, commit trailer, release, hand-over and stale claims) in AGENTS.md and CONTRIBUTING.md.

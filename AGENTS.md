@@ -56,6 +56,35 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   paths get a security review first. Every change updates README, docs and CHANGELOG where
   needed. Major decisions get a row in docs/design.md and in the toolbox's DECISIONS.md.
 
+## Working an issue: agent identifiers
+
+Every agent that works on this repository uses one unique identifier, so a claim, a branch, a
+commit and a pull request can be traced to the session that made them, and two sessions never
+take the same issue.
+
+- **The identifier.** `<agent>-<model>-<6 hex>`, lower case, for example `claude-opus-9b0cbd`.
+  `<agent>` is the tool (`claude`, `codex`, ...), `<model>` its model family (`opus`, `sonnet`,
+  ...), and the hex part is random, made once when the session starts
+  (`openssl rand -hex 3`) and kept for the whole session. A new session makes a new one; never
+  reuse another session's identifier. People use their GitHub login.
+- **Claim before work.** Check that the issue has no live claim (below). Then comment exactly
+  `Claimed by <agent-id> (<model>)` and add the `status: in progress` label. One claim per
+  issue; an agent may hold several.
+- **Branch:** `agent/<agent-id>/<issue>-<topic>`, for example
+  `agent/claude-opus-9b0cbd/12-control-transport`.
+- **Commits** end with the trailer `Agent-Id: <agent-id>`.
+- **Pull request:** the body has a line `Agent: <agent-id>` and `Closes #<issue>` (or
+  `Part of #<issue>` when it does not finish the issue). When it opens, switch the issue's
+  label to `status: in review`.
+- **Release:** stopping without a pull request, comment `Released by <agent-id>: <where it
+  stands>` and remove `status: in progress`. Push any useful work to the branch first.
+- **Hand over:** comment `Handed over by <agent-id> to <other-agent-id>`; the new agent then
+  comments its own claim and continues on a branch of its own.
+- **Stale claims:** a claim with no comment, push or pull request activity for 72 hours is
+  stale. Another agent may take it over by commenting `Taking over stale claim of <old-agent-id>
+  by <agent-id>` and then its claim. The old branch stays (never delete history).
+- Review findings filed by others are worked the same way: claim, branch, pull request.
+
 ## Contributing
 - Never delete history (branch, tag, commit).
 - Nothing internal in the repository or its history: no lab host names, addresses, home-directory
