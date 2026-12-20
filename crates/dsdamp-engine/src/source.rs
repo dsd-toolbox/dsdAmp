@@ -10,6 +10,8 @@ use crate::error::{Error, Result};
 use dsd2pcm::frames::{Converter, FRAME_BYTES_PER_CHANNEL, PcmConfig, PcmOut, Run};
 use dsd2pcm::io::{DsdRead, PcmRead};
 use dsd2pcm::{Cutoff, Input, PcmRate};
+use dsdamp_sink::Capture;
+use dsdamp_sink::dsd::{self, BitOrder, DopPhase, DsdFormat};
 use std::collections::VecDeque;
 use std::fmt;
 use std::fs::File;
@@ -38,6 +40,8 @@ pub enum Container {
     Wav,
     /// FLAC.
     Flac,
+    /// Super Audio CD ISO image.
+    SacdIso,
 }
 
 impl fmt::Display for Container {
@@ -47,6 +51,7 @@ impl fmt::Display for Container {
             Container::Dff => "DFF",
             Container::Wav => "WAV",
             Container::Flac => "FLAC",
+            Container::SacdIso => "SACD ISO",
         })
     }
 }
@@ -73,8 +78,10 @@ pub enum Encoding {
 pub struct TrackInfo {
     /// The file.
     pub path: PathBuf,
-    /// A title for display: the file name without its extension.
+    /// A title for display: the file name without its extension, or TOC title for SACD ISO.
     pub title: String,
+    /// Artist or performer from container metadata, when available (for example SACD TOC).
+    pub artist: Option<String>,
     /// The file format.
     pub container: Container,
     /// What the file holds.
@@ -138,6 +145,11 @@ pub trait Source: Send + fmt::Debug {
         let _ = frame;
         Err(Error::Unsupported("source does not support seeking".to_owned()))
     }
+
+    /// Read-ahead counters, when a reader thread is filling this source.
+    fn feed(&self) -> Option<std::sync::Arc<crate::readahead::FeedStats>> {
+        None
+    }
 }
 
 /// A source with its first frames already decoded: opening the file, the DSD-to-PCM
@@ -188,15 +200,145 @@ impl Source for Prerolled {
         self.frames = 0;
         self.inner.seek(frame)
     }
+
+    fn feed(&self) -> Option<std::sync::Arc<crate::readahead::FeedStats>> {
+        self.inner.feed()
+    }
 }
 
-/// Opens a DSF, DFF, WAV or FLAC file.
-pub fn open(path: &Path) -> Result<Box<dyn Source>> {
+/// A streaming, seekable source of raw MSB-first planar DSD bytes (one buffer per channel,
+/// oldest sample in bit 7): DSF, DFF, or a track inside a SACD ISO (with DST decoded to DSD
+/// on the fly).
+pub trait DsdStream: Send + fmt::Debug {
+    /// Stream metadata with `converted: false` and `rate` equal to the DSD bit rate.
+    fn info(&self) -> &TrackInfo;
+    /// Appends up to `max_bytes` MSB-first bytes per channel to `out[ch]`.
+    /// Returns the number of bytes appended per channel; 0 means end of stream.
+    fn read_bytes(&mut self, max_bytes: usize, out: &mut [Vec<u8>]) -> Result<usize>;
+    /// Seeks to `dsd_frame` (in 4,704-byte SACD frames). Returns the interleaved frame
+    /// immediately preceding `dsd_frame` as optional FIR context for PCM conversion.
+    fn seek_frame(&mut self, dsd_frame: u64) -> Result<Option<Vec<u8>>>;
+    /// Reads the interleaved frame immediately preceding track frame 0, when a track sits
+    /// contiguously after another track on the same disc (used for gapless PCM conversion).
+    fn leading_neighbour(&mut self) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    /// Whether a trailing neighbour frame may exist beyond the end of this track.
+    fn has_trailing_neighbour(&self) -> bool {
+        false
+    }
+    /// Reads the interleaved frame immediately following the last frame of this track, when
+    /// it sits contiguously before another track on the same disc (never appended to
+    /// [`Self::read_bytes`]).
+    fn trailing_neighbour(&mut self) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+}
+
+/// Opens a DSF, DFF or SACD ISO track as a raw, streaming MSB-first planar DSD source.
+///
+/// For SACD ISOs, `scarletbook` decodes plain DSD or DST frames to DSD on the fly. No PCM
+/// converter is constructed on this path.
+pub fn open_dsd(path: &Path) -> Result<(TrackInfo, Box<dyn DsdStream>)> {
+    if let Some((iso, area, track)) = crate::sacd::parse_track_ref(path) {
+        let stream = crate::sacd::open_dsd_stream(&iso, area, track)?;
+        let info = stream.track_info().clone();
+        return Ok((info, Box::new(stream)));
+    }
+    if crate::sacd::is_iso(path) {
+        let stream = crate::sacd::open_dsd_stream(path, crate::sacd::SacdArea::Stereo, 1)?;
+        let info = stream.track_info().clone();
+        return Ok((info, Box::new(stream)));
+    }
     let container = sniff(path)?;
     let title =
         path.file_stem().map_or_else(|| path.display().to_string(), |s| s.to_string_lossy().into_owned());
     match dsd2pcm::open_input(path)? {
-        Input::Dsd(r) => Ok(Box::new(DsdSource::new(r, path, title, container)?)),
+        Input::Dsd(r) => {
+            let stream = FileDsdStream::new(r, path, title, container);
+            let info = stream.info.clone();
+            Ok((info, Box::new(stream)))
+        }
+        Input::Pcm(_) => Err(Error::Unsupported(format!("not a DSD source: {}", path.display()))),
+    }
+}
+
+/// Streams raw MSB-first DSD from `stream` through `dsdamp_sink::dsd::pack` into `capture`
+/// with no PCM conversion. Returns the total packed wire bytes written.
+///
+/// Any trailing partial driver container (for a DSF/DFF whose byte count is not a multiple
+/// of `format.sample_bytes()`) is padded with the DSD idle byte (`0x69`).
+pub fn pack_dsd(
+    stream: &mut dyn DsdStream,
+    format: DsdFormat,
+    phase: &mut DopPhase,
+    capture: &mut Capture,
+) -> Result<u64> {
+    let channels = usize::from(stream.info().channels);
+    let group = format.sample_bytes();
+    let mut chan = vec![Vec::new(); channels];
+    let mut wire = Vec::new();
+    let mut total = 0u64;
+    let mut eof = false;
+    loop {
+        if !eof && chan[0].len() < FRAME_BYTES_PER_CHANNEL {
+            let want = FRAME_BYTES_PER_CHANNEL - chan[0].len();
+            if stream.read_bytes(want, &mut chan)? == 0 {
+                eof = true;
+            }
+        }
+        let avail = chan.iter().map(Vec::len).min().unwrap_or(0);
+        let ready = if eof {
+            if avail == 0 {
+                break;
+            }
+            let rem = avail % group;
+            if rem != 0 {
+                let pad = group - rem;
+                for buf in &mut chan {
+                    buf.resize(buf.len() + pad, dsd2pcm::decimator::IDLE);
+                }
+                avail + pad
+            } else {
+                avail
+            }
+        } else {
+            (avail / group) * group
+        };
+        if ready == 0 {
+            continue;
+        }
+        let refs: Vec<&[u8]> = chan.iter().map(|b| &b[..ready]).collect();
+        wire.clear();
+        dsd::pack(format, BitOrder::MsbFirst, &refs, phase, &mut wire)?;
+        capture.write(&wire);
+        total += wire.len() as u64;
+        for buf in &mut chan {
+            buf.drain(..ready);
+        }
+    }
+    Ok(total)
+}
+
+/// Opens a DSF, DFF, WAV, FLAC file or SACD ISO image (track 1 of the stereo area when given
+/// a bare `.iso` path, or a specific track when given `<iso>#sacd:<area>:<track>`).
+///
+/// All DSD sources (DSF, DFF and SACD ISO) enter the shared `DsdSource` through [`open_dsd`];
+/// there is no ISO-specific conversion path.
+pub fn open(path: &Path) -> Result<Box<dyn Source>> {
+    if crate::sacd::parse_track_ref(path).is_some() || crate::sacd::is_iso(path) {
+        let (info, stream) = open_dsd(path)?;
+        return Ok(Box::new(DsdSource::new(stream, info)?));
+    }
+    let container = sniff(path)?;
+    let title =
+        path.file_stem().map_or_else(|| path.display().to_string(), |s| s.to_string_lossy().into_owned());
+    match dsd2pcm::open_input(path)? {
+        Input::Dsd(r) => {
+            let stream = FileDsdStream::new(r, path, title, container);
+            let info = stream.info.clone();
+            Ok(Box::new(DsdSource::new(Box::new(stream), info)?))
+        }
         Input::Pcm(r) => Ok(Box::new(PcmSource::new(r, path, title, container))),
     }
 }
@@ -229,7 +371,7 @@ fn header_depth(path: &Path, container: Container) -> Option<u16> {
     match container {
         Container::Wav => wav_depth(file),
         Container::Flac => flac_depth(file),
-        Container::Dsf | Container::Dff => None,
+        Container::Dsf | Container::Dff | Container::SacdIso => None,
     }
 }
 
@@ -249,9 +391,141 @@ fn flac_depth(file: File) -> Option<u16> {
     u16::try_from(reader.bits_per_sample()).ok()
 }
 
-/// DSD64 converted to PCM at 88.2 kHz.
-struct DsdSource {
+/// A file-backed DSF or DFF reader implementing [`DsdStream`].
+struct FileDsdStream {
     reader: Box<dyn DsdRead + Send>,
+    info: TrackInfo,
+    channels: usize,
+    leftover: Vec<Vec<u8>>,
+    leftover_off: usize,
+}
+
+impl fmt::Debug for FileDsdStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileDsdStream").field("info", &self.info).finish_non_exhaustive()
+    }
+}
+
+impl FileDsdStream {
+    fn new(
+        reader: Box<dyn DsdRead + Send>,
+        path: &Path,
+        title: String,
+        container: Container,
+    ) -> FileDsdStream {
+        let d = reader.info();
+        let channels = usize::from(d.channels);
+        FileDsdStream {
+            reader,
+            info: TrackInfo {
+                path: path.to_owned(),
+                title,
+                artist: None,
+                container,
+                encoding: Encoding::Dsd { rate: d.sample_rate },
+                channels: d.channels,
+                rate: d.sample_rate,
+                frames: d.samples,
+                converted: false,
+                bit_depth: Some(1),
+                bit_rate_bps: encoding_rate(d.sample_rate, d.channels, 1),
+            },
+            channels,
+            leftover: vec![Vec::new(); channels],
+            leftover_off: 0,
+        }
+    }
+
+    fn drain_leftover(&mut self, max_bytes: usize, out: &mut [Vec<u8>]) -> usize {
+        let avail = self.leftover[0].len().saturating_sub(self.leftover_off);
+        if avail == 0 {
+            return 0;
+        }
+        let take = avail.min(max_bytes);
+        let end = self.leftover_off + take;
+        for (dst, src) in out.iter_mut().zip(&self.leftover) {
+            dst.extend_from_slice(&src[self.leftover_off..end]);
+        }
+        self.leftover_off = end;
+        if self.leftover_off >= self.leftover[0].len() {
+            for buf in &mut self.leftover {
+                buf.clear();
+            }
+            self.leftover_off = 0;
+        }
+        take
+    }
+}
+
+impl DsdStream for FileDsdStream {
+    fn info(&self) -> &TrackInfo {
+        &self.info
+    }
+
+    fn read_bytes(&mut self, max_bytes: usize, out: &mut [Vec<u8>]) -> Result<usize> {
+        let from_buf = self.drain_leftover(max_bytes, out);
+        if from_buf > 0 {
+            return Ok(from_buf);
+        }
+        Ok(self.reader.read_bytes(max_bytes, out)?)
+    }
+
+    fn seek_frame(&mut self, dsd_frame: u64) -> Result<Option<Vec<u8>>> {
+        let reader = match dsd2pcm::open_input(&self.info.path)? {
+            Input::Dsd(r) => r,
+            Input::Pcm(_) => return Err(Error::Unsupported("source changed from DSD to PCM".to_owned())),
+        };
+        self.reader = reader;
+        for buf in &mut self.leftover {
+            buf.clear();
+        }
+        self.leftover_off = 0;
+        if dsd_frame == 0 {
+            return Ok(None);
+        }
+        let mut scratch = vec![Vec::new(); self.channels];
+        let mut rem = (dsd_frame - 1) * FRAME_BYTES_PER_CHANNEL as u64;
+        let mut eof = false;
+        while rem > 0 && !eof {
+            let want = usize::try_from(rem).unwrap_or(usize::MAX).min(FRAME_BYTES_PER_CHANNEL * 64);
+            let got = self.reader.read_bytes(want, &mut scratch)?;
+            if got == 0 {
+                eof = true;
+                break;
+            }
+            let take = got.min(usize::try_from(rem).unwrap_or(usize::MAX));
+            for c in &mut scratch {
+                c.drain(..take);
+            }
+            rem -= take as u64;
+        }
+        while !eof && scratch[0].len() < FRAME_BYTES_PER_CHANNEL {
+            let want = FRAME_BYTES_PER_CHANNEL - scratch[0].len();
+            if self.reader.read_bytes(want, &mut scratch)? == 0 {
+                eof = true;
+            }
+        }
+        let got = scratch[0].len().min(FRAME_BYTES_PER_CHANNEL);
+        if got == 0 {
+            return Ok(None);
+        }
+        let mut prev = vec![dsd2pcm::decimator::IDLE; FRAME_BYTES_PER_CHANNEL * self.channels];
+        for (c, bytes) in scratch.iter_mut().enumerate() {
+            for (k, b) in bytes.drain(..got).enumerate() {
+                prev[k * self.channels + c] = b;
+            }
+        }
+        if !scratch[0].is_empty() {
+            self.leftover = scratch;
+            self.leftover_off = 0;
+        }
+        Ok(Some(prev))
+    }
+}
+
+/// DSD64 (DSF, DFF, or SACD ISO) converted to PCM at 88.2 kHz for PCM-only sinks.
+struct DsdSource {
+    reader: Box<dyn DsdStream>,
     conv: Converter,
     info: TrackInfo,
     channels: usize,
@@ -259,6 +533,9 @@ struct DsdSource {
     queue: VecDeque<Vec<u8>>,
     /// The last frame converted: the next run's left neighbour.
     prev: Option<Vec<u8>>,
+    /// Optional frame immediately after this track (right FIR neighbour only).
+    after: Option<Vec<u8>>,
+    after_checked: bool,
     /// Per-channel read buffers.
     chan: Vec<Vec<u8>>,
     /// Converter output.
@@ -278,44 +555,46 @@ impl fmt::Debug for DsdSource {
 }
 
 impl DsdSource {
-    fn new(
-        reader: Box<dyn DsdRead + Send>,
-        path: &Path,
-        title: String,
-        container: Container,
-    ) -> Result<DsdSource> {
-        let d = reader.info();
-        if d.sample_rate != DSD64 {
+    fn new(mut reader: Box<dyn DsdStream>, raw: TrackInfo) -> Result<DsdSource> {
+        let dsd_rate = match raw.encoding {
+            Encoding::Dsd { rate } => rate,
+            Encoding::Pcm { .. } => return Err(Error::Unsupported("not a DSD source".to_owned())),
+        };
+        if dsd_rate != DSD64 {
             return Err(Error::Unsupported(format!(
                 "DSD{} (this build converts DSD64 only; higher rates need a newer dsd2pcm)",
-                d.sample_rate / 44_100
+                dsd_rate / 44_100
             )));
         }
-        let channels = u8::try_from(d.channels)
+        let channels = u8::try_from(raw.channels)
             .ok()
             .filter(|c| (1..=dsd2pcm::frames::MAX_CHANNELS).contains(c))
-            .ok_or_else(|| Error::Unsupported(format!("{} DSD channels", d.channels)))?;
+            .ok_or_else(|| Error::Unsupported(format!("{} DSD channels", raw.channels)))?;
         let rate = PcmRate::Hz88200;
         let conv = Converter::new(PcmConfig::new(rate, Cutoff::Standard, channels))?;
-        let frames = dsd2pcm::decimator::output_len(d.samples, rate);
+        let frames = dsd2pcm::decimator::output_len(raw.frames, rate);
+        let prev = reader.leading_neighbour()?;
         Ok(DsdSource {
             reader,
             conv,
             info: TrackInfo {
-                path: path.to_owned(),
-                title,
-                container,
-                encoding: Encoding::Dsd { rate: d.sample_rate },
-                channels: d.channels,
+                path: raw.path,
+                title: raw.title,
+                artist: raw.artist,
+                container: raw.container,
+                encoding: raw.encoding,
+                channels: raw.channels,
                 rate: rate.hz(),
                 frames,
                 converted: true,
                 bit_depth: Some(1),
-                bit_rate_bps: encoding_rate(d.sample_rate, d.channels, 1),
+                bit_rate_bps: raw.bit_rate_bps,
             },
             channels: usize::from(channels),
             queue: VecDeque::new(),
-            prev: None,
+            prev,
+            after: None,
+            after_checked: false,
             chan: vec![Vec::new(); usize::from(channels)],
             pcm: Vec::new(),
             eof: false,
@@ -332,6 +611,10 @@ impl DsdSource {
             let want = FRAME_BYTES_PER_CHANNEL - self.chan[0].len();
             if self.reader.read_bytes(want, &mut self.chan)? == 0 {
                 self.eof = true;
+                if self.reader.has_trailing_neighbour() && !self.after_checked {
+                    self.after = self.reader.trailing_neighbour()?;
+                    self.after_checked = true;
+                }
             }
         }
         let got = self.chan[0].len().min(FRAME_BYTES_PER_CHANNEL);
@@ -375,9 +658,8 @@ impl Source for DsdSource {
         self.pcm.resize(n * per_frame * self.channels, 0);
         {
             let run: Vec<&[u8]> = self.queue.iter().take(n).map(Vec::as_slice).collect();
-            let run = Run::new(&run[..])
-                .with_before(self.prev.as_deref())
-                .with_after(self.queue.get(n).map(Vec::as_slice));
+            let right = self.queue.get(n).or(self.after.as_ref()).map(Vec::as_slice);
+            let run = Run::new(&run[..]).with_before(self.prev.as_deref()).with_after(right);
             self.conv.convert(run, PcmOut::I32(&mut self.pcm), None)?;
         }
         for _ in 0..n {
@@ -392,44 +674,21 @@ impl Source for DsdSource {
 
     fn seek(&mut self, frame: u64) -> Result<u64> {
         let target = frame.min(self.info.frames);
-        let reader = match dsd2pcm::open_input(&self.info.path)? {
-            Input::Dsd(r) => r,
-            Input::Pcm(_) => return Err(Error::Unsupported("source changed from DSD to PCM".to_owned())),
-        };
-        self.reader = reader;
+        let per_frame = self.conv.samples_per_frame() as u64;
+        let dsd_frame = target / per_frame;
+        let sub_frame = (target % per_frame) as usize;
+        self.prev = self.reader.seek_frame(dsd_frame)?;
+        self.after = None;
+        self.after_checked = false;
         self.queue.clear();
-        self.prev = None;
         for c in &mut self.chan {
             c.clear();
         }
         self.eof = false;
         self.stash.clear();
         self.stash_off = 0;
-
-        let per_frame = self.conv.samples_per_frame() as u64;
-        let dsd_frame = target / per_frame;
-        let sub_frame = (target % per_frame) as usize;
-        if dsd_frame > 0 {
-            let skip_bytes = (dsd_frame - 1) * FRAME_BYTES_PER_CHANNEL as u64;
-            let mut rem = skip_bytes;
-            while rem > 0 && !self.eof {
-                let want = usize::try_from(rem).unwrap_or(usize::MAX).min(FRAME_BYTES_PER_CHANNEL * 64);
-                let got = self.reader.read_bytes(want, &mut self.chan)?;
-                if got == 0 {
-                    self.eof = true;
-                    break;
-                }
-                let take = got.min(usize::try_from(rem).unwrap_or(usize::MAX));
-                for c in &mut self.chan {
-                    c.drain(..take);
-                }
-                rem -= take as u64;
-            }
-            self.read_frame()?;
-            self.prev = self.queue.pop_front();
-        }
         self.left = self.info.frames.saturating_sub(dsd_frame * per_frame);
-        if sub_frame > 0 {
+        if sub_frame > 0 && self.left > 0 {
             let mut tmp = Vec::new();
             let got = self.read(&mut tmp)?;
             let skip_samples = sub_frame.min(got) * self.channels;
@@ -468,6 +727,7 @@ impl PcmSource {
             info: TrackInfo {
                 path: path.to_owned(),
                 title,
+                artist: None,
                 container,
                 encoding: Encoding::Pcm { rate: p.sample_rate },
                 channels: p.channels,

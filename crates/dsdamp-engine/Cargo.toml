@@ -15,6 +15,7 @@ dsd-upsample.workspace = true
 dsdamp-sink.workspace = true
 rubato.workspace = true
 audioadapter-buffers.workspace = true
+scarletbook.workspace = true
 thiserror.workspace = true
 
 [lints]

@@ -2,15 +2,16 @@
 //! queue, settings and telemetry.
 //!
 //! Every front end (command line, terminal UI, Winamp-style GUI, the Android remote) is a
-//! client of this API, so none of them gets a feature another can't reach. Used in-process.
-//! Another app can also send a subset of the MPD text protocol ([`mpd`]).
+//! client of this API, so none of them gets a feature another can't reach. Used in-process,
+//! and over TCP with pairing ([`remote`]). Another app can also send a subset of the MPD text
+//! protocol ([`mpd`]).
 //!
 //! The first slice (milestone L1) is in-process: start a [`Session`] on a renderer, send it
 //! [`Command`]s, read its [`State`] and subscribe to its [`Event`]s.
 //!
 //! Version 1 adds queue editing, volume, balance, mute, shuffle, repeat and format fields.
-//! Version 2 adds the equalizer and the visualiser. Version 3 adds bit-perfect mode. The
-//! contract is docs/control-api.md.
+//! Version 2 adds the equalizer and the visualiser. Version 3 adds bit-perfect mode, headroom,
+//! fixed volume and the read-ahead report. The contract is docs/control-api.md.
 //!
 //! ```
 //! use dsdamp_control::{Command, Session, Status, outputs};
@@ -23,15 +24,18 @@
 
 pub use dsdamp_engine::player::{
     Command, EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB, Equalizer, Event, HEADROOM_MIN_DB, Preset,
-    Repeat, State, Status, VOLUME_MAX_DB, VOLUME_MIN_DB,
+    QueueMeta, Repeat, State, Status, VOLUME_MAX_DB, VOLUME_MIN_DB,
 };
 pub use dsdamp_engine::playlist_file;
+pub use dsdamp_engine::readahead::{BYTE_CAP, FeedReport, MountKind, TARGET};
 pub use dsdamp_engine::renderer::{Delivery, MixerResampling, OutputInfo, Renderer};
+pub use dsdamp_engine::sacd::{self, SacdArea, SacdTrackMeta};
 pub use dsdamp_engine::source::{Container, Encoding, TrackInfo};
 pub use dsdamp_engine::{Error, Result};
 pub use dsdamp_sink::pcm::Visualiser;
 
 pub mod mpd;
+pub mod remote;
 
 use dsdamp_engine::player::Player;
 use std::path::Path;
@@ -155,6 +159,25 @@ pub mod outputs {
     pub fn cast(name: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
         let device = dsdamp_netout::cast::find(name, DISCOVERY)?;
         Ok(Box::new(dsdamp_netout::cast::CastRenderer::new(device)))
+    }
+
+    /// A connected SlimProto player.
+    #[cfg(feature = "network")]
+    pub use dsdamp_netout::slimproto::SlimprotoDevice;
+
+    /// A running SlimProto listener and player registry.
+    #[cfg(feature = "network")]
+    pub use dsdamp_netout::slimproto::SlimprotoServer;
+
+    /// Starts a SlimProto server on the standard port (3483 TCP and UDP discovery) and waits
+    /// briefly for a player matching `name_or_mac` (or the only connected player). FLAC and
+    /// standard integer WAV files are streamed bit-perfect; volume uses `audg`.
+    #[cfg(feature = "network")]
+    pub fn slimproto(name_or_mac: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
+        let addr = std::net::SocketAddr::from(([0, 0, 0, 0], dsdamp_netout::slimproto::DEFAULT_PORT));
+        let server = SlimprotoServer::bind_with_discovery(addr, addr, "dsdamp")?;
+        let device = server.wait_for_player(name_or_mac, std::time::Duration::from_secs(5))?;
+        Ok(Box::new(dsdamp_netout::slimproto::SlimprotoRenderer::new(server, &device)))
     }
 
     /// An AirPlay 1 (RAOP) receiver on the network.

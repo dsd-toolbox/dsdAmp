@@ -13,6 +13,9 @@ pub enum Error {
     /// dsd-upsample refused the conversion, or a conversion thread stopped.
     #[error("upsample: {0}")]
     Upsample(String),
+    /// The read-ahead reader failed or stopped.
+    #[error("read-ahead: {0}")]
+    Feed(String),
     /// The file holds something this build can't play.
     #[error("unsupported: {0}")]
     Unsupported(String),

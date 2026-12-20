@@ -18,4 +18,12 @@ This product includes code copied from:
 - Webamp (https://github.com/captbaritone/webamp), Copyright (c) Jordan Eldredge, MIT: the
   sprite table of the Winamp 2 skin format (crates/dsdamp-skin/src/sprites.json), via g-amp.
 
+This product also bundles unmodified font files:
+
+- Liberation Sans Regular and Bold (crates/dsdamp/assets/LiberationSans-Regular.ttf,
+  crates/dsdamp/assets/LiberationSans-Bold.ttf), SIL Open Font License 1.1
+  (LICENSES/OFL-1.1-LiberationSans.txt):
+  Digitized data copyright (c) 2010 Google Corporation with Reserved Font Arimo, Tinos and
+  Cousine. Copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation.
+
 PROVENANCE.md has the file-by-file details.

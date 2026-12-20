@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later
-     Unsigned per-user installer for dsdamp-cli (#63).
+     Unsigned per-user installer for dsdamp and dsdamp-cli (#63, #208).
      Build: wix build packaging/windows/dsdamp.wxs -arch x64 -d Version=X.Y.Z
-       -d Exe=PATH\dsdamp-cli.exe -d Copying=COPYING -d Notice=NOTICE
-       -d SourceNote=PATH\SOURCE.txt -o dsdamp-X.Y.Z-x86_64-windows-unsigned.msi
-     WiX 4.0.5, the same command sacdfs uses. The GUI is not installed.
-     No administrator rights: files go under Local AppData and the user PATH.
-     The installed command is dsdamp-cli. Version must be at least 0.0.1. -->
+       -d Exe=PATH\dsdamp-cli.exe -d GuiExe=PATH\dsdamp.exe -d Copying=COPYING
+       -d Notice=NOTICE -d SourceNote=PATH\SOURCE.txt
+       -o dsdamp-X.Y.Z-x86_64-windows-unsigned.msi
+     WiX 4.0.5, the same command sacdfs uses.
+     No administrator rights: files go under Local AppData and the user PATH,
+     with a Start menu shortcut for dsdamp.exe. Version must be at least 0.0.1. -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="dsdamp" Manufacturer="dsd-toolbox" Version="$(Version)"
            UpgradeCode="7abebe95-2f6f-431c-9e6b-0e8df72f0d30" Scope="perUser"
@@ -24,6 +25,10 @@
                        System="no" Permanent="no" />
         </Component>
 
+        <Component Id="GuiProgram" Guid="54217585-d230-4150-9e22-1fe3eb13c5d5">
+          <File Id="DsdampGui" Source="$(GuiExe)" KeyPath="yes" />
+        </Component>
+
         <Component Id="Notices" Guid="4ae0be5d-b8d0-47c9-9604-6f63a5d5ed39">
           <File Id="Copying" Source="$(Copying)" KeyPath="yes" />
           <File Id="Notice" Source="$(Notice)" />
@@ -35,8 +40,23 @@
       </Directory>
     </StandardDirectory>
 
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="2bdecaca-20ca-4ab6-99b1-d3dc4601642f">
+        <Shortcut Id="DsdampStartMenuShortcut"
+                  Name="dsdamp"
+                  Description="Play DSD and PCM files in a classic skinned window"
+                  Target="[INSTALLFOLDER]dsdamp.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <!-- HKCU KeyPath satisfies ICE38/ICE43 for a per-user non-advertised shortcut. -->
+        <RegistryValue Root="HKCU" Key="Software\dsd-toolbox\dsdamp"
+                       Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
     <Feature Id="Main" Level="1">
       <ComponentRef Id="Program" />
+      <ComponentRef Id="GuiProgram" />
+      <ComponentRef Id="StartMenuShortcut" />
       <ComponentRef Id="Notices" />
       <ComponentRef Id="SourceNote" />
     </Feature>

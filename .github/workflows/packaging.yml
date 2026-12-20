@@ -55,7 +55,7 @@ jobs:
         shell: bash
     steps:
       - name: Packages
-        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc gcc-c++ make cmake pkgconf-pkg-config alsa-lib-devel cargo rust rpm-build xz gzip libappstream-glib findutils && dnf clean all
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc gcc-c++ make cmake pkgconf-pkg-config alsa-lib-devel cargo rust rpm-build xz gzip desktop-file-utils libappstream-glib findutils && dnf clean all
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
@@ -69,7 +69,14 @@ jobs:
           rpmbuild --define "_topdir $top" --rebuild "$srpm"
           rpm=$(find "$top/RPMS" -type f -name 'dsdamp-*.rpm')
           test -n "$rpm"
-          rpm -qpl "$rpm" | grep -q '/usr/bin/dsdamp-cli'
+          listing=$(rpm -qpl "$rpm")
+          printf '%s\n' "$listing"
+          printf '%s\n' "$listing" | grep -q '^/usr/bin/dsdamp$'
+          printf '%s\n' "$listing" | grep -q '^/usr/bin/dsdamp-cli$'
+          printf '%s\n' "$listing" | grep -q '^/usr/share/applications/org\.dsdtoolbox\.DsdAmp\.desktop$'
+          printf '%s\n' "$listing" | grep -q '^/usr/share/icons/hicolor/scalable/apps/org\.dsdtoolbox\.DsdAmp\.svg$'
+          printf '%s\n' "$listing" | grep -q '^/usr/share/metainfo/org\.dsdtoolbox\.DsdAmp\.metainfo\.xml$'
+          printf '%s\n' "$listing" | grep -q '^/usr/share/metainfo/org\.dsdtoolbox\.DsdAmp\.Tui\.metainfo\.xml$'
           ls -l "$rpm"
           mkdir -p dist/rpm
           cp "$srpm" $rpm dist/rpm/
@@ -116,7 +123,7 @@ jobs:
       - name: Packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libasound2-dev dpkg-dev appstream-util
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libasound2-dev dpkg-dev desktop-file-utils appstream-util
       - name: Rust
         run: |
           rustup toolchain install "$RUST_STABLE" --profile minimal
