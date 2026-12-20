@@ -70,6 +70,19 @@ the TLS session or the timeout fails, playback stops on the current track. The f
 the speaker connect back to this computer. Building the network outputs needs cmake and a C and
 C++ compiler (libFLAC is built from source).
 
+## Another app
+
+`dsdamp-cli mpd` listens for a subset of the MPD text protocol, so another app can list a
+directory, add files and change playback. The default bind is `127.0.0.1:6600` and the default
+output is the null output. `--root` is the only directory `add` and `lsinfo` can see. This does
+not play to a DAC. A real DAC ([#7](https://github.com/dsd-toolbox/dsdAmp/issues/7)) is what
+still confirms native DSD, bit order, channel mapping and a listen on hardware. The commands
+are [the protocol note](docs/mpd-protocol.md).
+
+```sh
+cargo run --release -p dsdamp-cli -- mpd --root music
+```
+
 ## Network endpoint
 
 `dsdamp-endpoint` receives packed DSD over TCP and writes an ALSA playback device, or a capture
@@ -93,6 +106,7 @@ is Linux only.
 
 - [Design and decisions](docs/design.md): the crates, the architecture and each decision with its reason
 - [Network endpoint protocol](docs/net-protocol.md)
+- [MPD protocol subset](docs/mpd-protocol.md)
 - [Linux packaging](docs/packaging.md): Fedora RPM, Flatpak bundles and a .deb
 - [Windows packaging](docs/packaging-windows.md): unsigned installer and portable zip
 - [Crate notes](docs/crates.md): licence, maintenance, advisories and the issues that matter for

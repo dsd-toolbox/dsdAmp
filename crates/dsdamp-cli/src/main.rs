@@ -3,6 +3,7 @@
 //! equal to the GUI: it holds no playback logic, it sends commands and prints state.
 
 mod keys;
+mod mpd_cmd;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use dsdamp_control::{Command, Event, Session, State, Status, outputs};
@@ -43,6 +44,22 @@ enum Cmd {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
+    /// Listen for another app that speaks the MPD text protocol.
+    /// The default bind is the loopback interface. `--root` is the only directory it can add.
+    Mpd {
+        /// Where this machine plays. The other app does not open a device of its own.
+        #[arg(long, short, value_enum, default_value_t = Output::Null)]
+        output: Output,
+        /// The room or device name, for `--output sonos` or `--output cast`.
+        #[arg(long, short)]
+        device: Option<String>,
+        /// `host:port`. Default `127.0.0.1:6600`.
+        #[arg(long, default_value = "127.0.0.1:6600")]
+        bind: String,
+        /// The library directory. `add` and `lsinfo` cannot leave it.
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -63,6 +80,7 @@ fn main() -> ExitCode {
         Cmd::Play { output, device, files } => play(output, device.as_deref(), files),
         Cmd::Speakers => speakers(),
         Cmd::Info { files } => info(&files),
+        Cmd::Mpd { output, device, bind, root } => mpd(output, device.as_deref(), &bind, root.as_deref()),
     };
     match r {
         Ok(code) => code,
@@ -112,12 +130,21 @@ fn speakers() -> Result<ExitCode, Box<dyn std::error::Error>> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn play(
+fn mpd(
     output: Output,
     device: Option<&str>,
-    files: Vec<PathBuf>,
+    bind: &str,
+    root: Option<&std::path::Path>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let renderer = match output {
+    let session = Session::start(open_output(output, device)?)?;
+    mpd_cmd::serve(session, bind, root)
+}
+
+fn open_output(
+    output: Output,
+    device: Option<&str>,
+) -> Result<Box<dyn dsdamp_control::Renderer>, Box<dyn std::error::Error>> {
+    Ok(match output {
         Output::System => outputs::system(),
         Output::Sonos => {
             eprintln!("looking for Sonos speakers...");
@@ -128,8 +155,15 @@ fn play(
             outputs::cast(device)?
         }
         Output::Null => outputs::null(),
-    };
-    let session = Session::start(renderer)?;
+    })
+}
+
+fn play(
+    output: Output,
+    device: Option<&str>,
+    files: Vec<PathBuf>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let session = Session::start(open_output(output, device)?)?;
     let events = session.subscribe();
     let (tx, keys) = mpsc::channel();
     std::thread::spawn(move || {

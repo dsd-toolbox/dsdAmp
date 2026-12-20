@@ -140,3 +140,9 @@ is separate from the floor, bit rate comes from the encoding, and the equalizer 
 visualiser are this version. Equalizer gains ramp and then snap, and the callback clips
 only while it is shaping, because a one-pole smoother never gets back to a bit-exact bypass
 and an unsmoothed coefficient swap can ring.
+
+## From another app
+
+A subset of the MPD text protocol sends these same commands. The command list, the library
+directory and what the loopback tests stand in for are
+[the protocol note](mpd-protocol.md). The listener does not carry audio.
