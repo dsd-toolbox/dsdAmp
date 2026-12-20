@@ -185,8 +185,9 @@ and down for volume, left and right to seek, M to mute. Volume and the equalizer
 output only. Click the visualiser to switch between the spectrum, the oscilloscope and off.
 The title bar moves the window, and the EQ and PL buttons and the shade buttons open, close
 and roll up the windows. `--skin` loads a classic `.wsz` skin, and `--zoom` sets the
-size (2, Winamp's double size, by default). Playlist text uses the system's Liberation Sans,
-Arial or DejaVu Sans. On Linux it runs on Wayland or X11, loading their libraries at run time.
+size (2, Winamp's double size, by default). Playlist text uses a bundled Liberation Sans font
+(SIL OFL 1.1; `LICENSES/OFL-1.1-LiberationSans.txt`) with system fallback for scripts it lacks.
+On Linux it runs on Wayland or X11, loading their libraries at run time.
 
 ## Documentation
 
