@@ -3,6 +3,7 @@
 //! [`Renderer`].
 
 use crate::error::{Error, Result};
+use crate::playlist_file;
 use crate::queue::{Playlist, Transport};
 use crate::renderer::{Delivery, OutputInfo, Renderer};
 use crate::source::{self, TrackInfo};
@@ -81,7 +82,8 @@ impl Default for Equalizer {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Command {
-    /// Replace the queue with these files and play the first.
+    /// Replace the queue with these files and play the first. An M3U, M3U8 or PLS file is
+    /// replaced by the files it lists.
     Open(Vec<PathBuf>),
     /// Play: resume when paused, start the current track when stopped.
     Play,
@@ -99,7 +101,8 @@ pub enum Command {
     Seek(Duration),
     /// Play this queue entry from the start, including when playback is stopped.
     PlayIndex(usize),
-    /// Append files. Does not start playback and does not interrupt the current entry.
+    /// Append files. Does not start playback and does not interrupt the current entry. An M3U,
+    /// M3U8 or PLS file is replaced by the files it lists.
     Enqueue(Vec<PathBuf>),
     /// Remove these entries. Unknown indexes are ignored.
     Remove(Vec<usize>),
@@ -424,6 +427,7 @@ impl Core {
                 self.apply(effect, PlayPolicy::Always);
             }
             Command::Enqueue(paths) => {
+                let paths = self.expand_playlists(paths);
                 let effect = self.playlist.enqueue(paths);
                 self.apply(effect, PlayPolicy::IfRunning);
             }
@@ -459,7 +463,25 @@ impl Core {
         }
     }
 
+    /// Replaces each M3U, M3U8 or PLS file in `paths` with the files it lists. A playlist
+    /// that can't be read is reported with [`Event::TrackFailed`] and left out.
+    fn expand_playlists(&self, paths: Vec<PathBuf>) -> Vec<PathBuf> {
+        let mut out = Vec::with_capacity(paths.len());
+        for path in paths {
+            if !playlist_file::is_playlist(&path) {
+                out.push(path);
+                continue;
+            }
+            match playlist_file::read(&path, playlist_file::Limits::default()) {
+                Ok(list) => out.extend(list.entries),
+                Err(e) => self.emit(&Event::TrackFailed { path, error: e.to_string() }),
+            }
+        }
+        out
+    }
+
     fn open(&mut self, paths: Vec<PathBuf>) {
+        let paths = self.expand_playlists(paths);
         self.renderer.stop();
         *lock(&self.live) = None;
         self.queued_tracks.clear();

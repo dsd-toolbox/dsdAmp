@@ -427,6 +427,24 @@ fn player_plays_a_queue_to_its_end_and_skips_bad_files() {
 }
 
 #[test]
+fn a_playlist_file_opens_the_files_it_lists() {
+    let dir = scratch("playlist");
+    write_wav(&dir.join("a.wav"), 100);
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    write_wav(&dir.join("sub").join("b.wav"), 100);
+    std::fs::write(dir.join("list.m3u"), "#EXTM3U\na.wav\nsub/b.wav\nhttp://radio/x\n").unwrap();
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::Unpaced)))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![dir.join("list.m3u")])).unwrap();
+    wait_for(&events, |e| *e == Event::QueueEnded);
+    assert_eq!(player.state().queue, vec![dir.join("a.wav"), dir.join("sub").join("b.wav")]);
+    // An unreadable playlist is reported and left out.
+    player.send(Command::Enqueue(vec![dir.join("missing.pls")])).unwrap();
+    wait_for(&events, |e| matches!(e, Event::TrackFailed { .. }));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn pause_resume_stop_and_next() {
     let dir = scratch("transport");
     let a = dir.join("a.dsf");

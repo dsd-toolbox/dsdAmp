@@ -73,6 +73,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "playlist_file"
+path = "fuzz_targets/playlist_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "source_read"
 path = "fuzz_targets/source_read.rs"
 test = false

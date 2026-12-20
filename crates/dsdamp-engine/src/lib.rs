@@ -18,6 +18,7 @@
 mod decode;
 pub mod error;
 pub mod player;
+pub mod playlist_file;
 mod queue;
 pub mod renderer;
 pub mod resample;
