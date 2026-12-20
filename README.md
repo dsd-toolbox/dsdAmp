@@ -21,6 +21,7 @@ as converted; nothing here is bit-perfect yet.
 | Linux, macOS, Windows | Built and tested in CI from source; no release yet (0.1 is planned after milestone M3) | [design](docs/design.md) |
 | Linux packages | Fedora RPM, two Flatpaks and a .deb, built in CI, not published | [packaging](docs/packaging.md) |
 | Windows packages | Unsigned MSI and a portable `dsdamp-cli` zip, built nightly, on tags and when started by hand. Not a release, and not signed | [Windows packaging](docs/packaging-windows.md) |
+| macOS PCM | Nightly build of `dsdamp-cli` on macos-latest (CoreAudio). Not a release and not a DAC. DoP frames are not in this build yet | [design](docs/design.md) |
 
 Native DSD output will be claimed only for DAC and OS pairs tested on real hardware.
 
