@@ -7,6 +7,7 @@
 //! address that reaches the device, never to every interface.
 
 use crate::error::{Error, Result, unreachable_io};
+use crate::stream::{Growth, STEP};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -31,6 +32,8 @@ const HEAD_DEADLINE: Duration = Duration::from_secs(10);
 const MAX_REQUESTS: usize = 1000;
 /// How long a connection may sit idle before a request starts, or a device may take to read.
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a request for part of a file that is still being written waits for its end.
+const GROWING_WAIT: Duration = Duration::from_secs(300);
 
 /// The request methods the server knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,6 +226,8 @@ impl Drop for Slot {
 struct Media {
     path: PathBuf,
     mime: &'static str,
+    /// Set while the file may still be growing.
+    growth: Option<Arc<Growth>>,
 }
 
 type Catalogue = Arc<Mutex<HashMap<String, Arc<Media>>>>;
@@ -265,13 +270,27 @@ impl MediaServer {
 
     /// Offers `path` as `mime` under a new unguessable URL, which it returns.
     pub fn publish(&self, path: PathBuf, mime: &'static str, ext: &str) -> String {
+        self.publish_growing(path, mime, ext, None)
+    }
+
+    /// [`publish`](MediaServer::publish) for a file that is still being written: until
+    /// `growth` says it is complete, a request for the whole file gets `200 OK` with no
+    /// `Content-Length` and the bytes as they are written, then the connection closes. A
+    /// request for any other range waits until the file is complete.
+    pub fn publish_growing(
+        &self,
+        path: PathBuf,
+        mime: &'static str,
+        ext: &str,
+        growth: Option<Arc<Growth>>,
+    ) -> String {
         let n = self.counter.fetch_add(1, Ordering::Relaxed);
         let token = format!("{:016x}{n:x}", random_u64());
         let key = format!("/m/{token}.{ext}");
         self.files
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.clone(), Arc::new(Media { path, mime }));
+            .insert(key.clone(), Arc::new(Media { path, mime, growth }));
         format!("http://{}{key}", self.addr)
     }
 
@@ -369,7 +388,11 @@ fn serve(conn: TcpStream, files: &Catalogue, head_deadline: Duration) -> std::io
         match (req.method, media) {
             (Method::Other, _) => respond_status(&mut out, "405 Method Not Allowed", req.close)?,
             (_, None) => respond_status(&mut out, "404 Not Found", req.close)?,
-            (method, Some(m)) => send_file(&mut out, &m, &req, method == Method::Head)?,
+            (method, Some(m)) => {
+                if !send_media(&mut out, &m, &req, method == Method::Head)? {
+                    break;
+                }
+            }
         }
         if req.close {
             break;
@@ -381,6 +404,65 @@ fn serve(conn: TcpStream, files: &Catalogue, head_deadline: Duration) -> std::io
 fn respond_status(out: &mut TcpStream, status: &str, close: bool) -> std::io::Result<()> {
     let conn = if close { "close" } else { "keep-alive" };
     write!(out, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: {conn}\r\n\r\n")
+}
+
+/// Answers a request for `m`; false if the connection must close afterwards.
+fn send_media(out: &mut TcpStream, m: &Media, req: &Request, head_only: bool) -> std::io::Result<bool> {
+    if let Some(g) = m.growth.as_deref() {
+        if g.failed() {
+            respond_status(out, "503 Service Unavailable", true)?;
+            return Ok(false);
+        }
+        let whole = matches!(req.range, None | Some(ByteRange::From(0, None)));
+        if whole && !g.complete() {
+            send_growing(out, m, g, head_only)?;
+            return Ok(false);
+        }
+        // A part of the file: wait for its final length.
+        let waited = Instant::now();
+        while !g.ended() && waited.elapsed() < GROWING_WAIT {
+            std::thread::sleep(STEP);
+        }
+        if !g.complete() {
+            respond_status(out, "503 Service Unavailable", true)?;
+            return Ok(false);
+        }
+    }
+    send_file(out, m, req, head_only)?;
+    Ok(true)
+}
+
+/// Streams a file while it is written: no length, the connection closes at its end. A
+/// failed writer cuts the stream short.
+fn send_growing(out: &mut TcpStream, m: &Media, g: &Growth, head_only: bool) -> std::io::Result<()> {
+    write!(
+        out,
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+        m.mime
+    )?;
+    if head_only {
+        return out.flush();
+    }
+    let mut file = File::open(&m.path)?;
+    let mut sent = 0u64;
+    loop {
+        // Read `ended` before `written`, so a complete file is sent to its final length.
+        let ended = g.ended();
+        if g.failed() {
+            break;
+        }
+        let have = if ended { file.metadata()?.len() } else { g.written() };
+        if have > sent {
+            file.seek(SeekFrom::Start(sent))?;
+            sent += std::io::copy(&mut (&mut file).take(have - sent), out)?;
+        } else if ended {
+            break;
+        } else {
+            out.flush()?;
+            std::thread::sleep(STEP);
+        }
+    }
+    out.flush()
 }
 
 fn send_file(out: &mut TcpStream, m: &Media, req: &Request, head_only: bool) -> std::io::Result<()> {

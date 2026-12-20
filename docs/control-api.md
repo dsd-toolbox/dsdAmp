@@ -144,3 +144,10 @@ is separate from the floor, bit rate comes from the encoding, and the equalizer 
 visualiser are this version. Equalizer gains ramp and then snap, and the callback clips
 only while it is shaping, because a one-pole smoother never gets back to a bit-exact bypass
 and an unsmoothed coefficient swap can ring.
+
+## Terminal UI
+
+`dsdamp-cli tui` is a client of this API. It sends the commands above and draws `State`, plus the
+levels from `Session::visualiser`. It does not play audio itself. Choosing an output, editing
+the queue and seeking are commands. Which row is selected, which rows are marked and whether
+help is open stay in the terminal. The local socket transport is not part of this client.

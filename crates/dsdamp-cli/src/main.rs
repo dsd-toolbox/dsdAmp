@@ -1,12 +1,13 @@
 //! The terminal front end of dsdamp: command-line subcommands for scripts and headless hosts,
-//! and later a full-screen TUI with keyboard and mouse control. A client of the control API,
-//! equal to the GUI: it holds no playback logic, it sends commands and prints state.
+//! and a full-screen TUI with keyboard and mouse control. A client of the control API,
+//! equal to the GUI: it holds no playback logic, it sends commands and draws state.
 
 mod keys;
+mod tui;
 mod upsample;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use dsdamp_control::{Command, Event, Session, State, Status, outputs};
+use dsdamp_control::{Command, Event, Renderer, Session, State, Status, outputs};
 use std::io::{BufRead as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -38,6 +39,19 @@ enum Cmd {
     },
     /// List the Sonos speakers and Cast devices on the local network.
     Speakers,
+    /// Full-screen controls: transport, playlist, format and levels.
+    /// Keys are the terminal rows of the keymap. The mouse clicks the transport,
+    /// drags the progress bar and scrolls the playlist.
+    Tui {
+        /// Where to play.
+        #[arg(long, short, value_enum, default_value_t = Output::System)]
+        output: Output,
+        /// The Sonos room or Cast device name, for `--output sonos` or `--output cast`.
+        #[arg(long, short)]
+        device: Option<String>,
+        /// DSF, DFF, WAV or FLAC files. Omit them to open an empty queue.
+        files: Vec<PathBuf>,
+    },
     /// Show what files are and how they would play.
     Info {
         /// DSF, DFF, WAV or FLAC files.
@@ -73,6 +87,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let r = match cli.command {
         Cmd::Play { output, device, files } => play(output, device.as_deref(), files),
+        Cmd::Tui { output, device, files } => tui_session(output, device.as_deref(), files),
         Cmd::Speakers => speakers(),
         Cmd::Info { files } => info(&files),
         Cmd::Convert { rate, volume, file } => upsample::convert(rate, volume, &file),
@@ -130,19 +145,7 @@ fn play(
     device: Option<&str>,
     files: Vec<PathBuf>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let renderer = match output {
-        Output::System => outputs::system(),
-        Output::Sonos => {
-            eprintln!("looking for Sonos speakers...");
-            outputs::sonos(device)?
-        }
-        Output::Cast => {
-            eprintln!("looking for Cast devices...");
-            outputs::cast(device)?
-        }
-        Output::Null => outputs::null(),
-    };
-    let session = Session::start(renderer)?;
+    let session = Session::start(renderer(output, device)?)?;
     let events = session.subscribe();
     let (tx, keys) = mpsc::channel();
     std::thread::spawn(move || {
@@ -192,6 +195,33 @@ fn play(
             return Ok(ExitCode::FAILURE);
         }
     }
+}
+
+fn tui_session(
+    output: Output,
+    device: Option<&str>,
+    files: Vec<PathBuf>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let session = Session::start(renderer(output, device)?)?;
+    if !files.is_empty() {
+        session.send(Command::Open(files))?;
+    }
+    tui::run(&session)
+}
+
+fn renderer(output: Output, device: Option<&str>) -> Result<Box<dyn Renderer>, Box<dyn std::error::Error>> {
+    Ok(match output {
+        Output::System => outputs::system(),
+        Output::Sonos => {
+            eprintln!("looking for Sonos speakers...");
+            outputs::sonos(device)?
+        }
+        Output::Cast => {
+            eprintln!("looking for Cast devices...");
+            outputs::cast(device)?
+        }
+        Output::Null => outputs::null(),
+    })
 }
 
 /// `true` when the line was quit.
