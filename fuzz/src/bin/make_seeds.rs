@@ -114,6 +114,23 @@ fn main() {
         fs::write(dir.join(name), bytes).unwrap();
     }
     net_message_seeds();
+    dsd_pack_seeds();
+}
+
+/// Raw inputs for `dsd_pack`: channel count, format, bit order, then payload bytes.
+fn dsd_pack_seeds() {
+    let dir = Path::new("corpus/dsd_pack");
+    fs::create_dir_all(dir).unwrap();
+    let seeds: &[(&str, &[u8])] = &[
+        ("mono-u8", &[0, 0, 0, 0x80, 0x01, 0x11, 0x22]),
+        ("stereo-u32-le", &[1, 3, 0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]),
+        ("stereo-dop", &[1, 7, 0, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]),
+        ("lsb-u16-be", &[1, 2, 1, 0x01, 0x80, 0x00, 0xFF]),
+        ("six-asio-lsb", &[5, 5, 0, 0x80, 0x01, 0x02, 0x03, 0x04, 0x05]),
+    ];
+    for (name, bytes) in seeds {
+        fs::write(dir.join(name), bytes).unwrap();
+    }
 }
 
 fn net_message_seeds() {
