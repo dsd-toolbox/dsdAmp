@@ -619,7 +619,7 @@ dependencies = [
 
 [[package]]
 name = "dsdamp"
-version = "0.0.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "clap",
  "dsdamp-control",
@@ -630,7 +630,7 @@ dependencies = [
 
 [[package]]
 name = "dsdamp-cli"
-version = "0.0.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "clap",
  "crossterm",
@@ -639,7 +639,7 @@ dependencies = [
 
 [[package]]
 name = "dsdamp-control"
-version = "0.0.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "dsdamp-engine",
  "dsdamp-netout",
@@ -648,7 +648,7 @@ dependencies = [
 
 [[package]]
 name = "dsdamp-endpoint"
-version = "0.0.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "alsa",
  "dsdamp-net",
@@ -657,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "dsdamp-engine"
-version = "0.0.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "audioadapter-buffers",
  "dsd2pcm",
@@ -668,7 +668,7 @@ dependencies = [
 
 [[package]]
 name = "dsdamp-net"
-version = "0.0.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "rtrb",
  "thiserror 2.0.21",
@@ -676,7 +676,7 @@ dependencies = [
 
 [[package]]
 name = "dsdamp-netout"
-version = "0.0.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "aes",
  "base64",
@@ -695,7 +695,7 @@ dependencies = [
 
 [[package]]
 name = "dsdamp-quality"
-version = "0.0.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "dsdamp-engine",
  "thiserror 2.0.21",
@@ -703,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "dsdamp-sink"
-version = "0.0.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "cpal",
  "rtrb",
@@ -712,7 +712,7 @@ dependencies = [
 
 [[package]]
 name = "dsdamp-skin"
-version = "0.0.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "ab_glyph_rasterizer",
  "image",
