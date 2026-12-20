@@ -96,6 +96,12 @@ take the same issue.
   label to `status: in review`.
 - **Release:** stopping without a pull request, comment `Released by <agent-id>: <where it
   stands>` and remove `status: in progress`. Push any useful work to the branch first.
+- **Close:** when an issue is closed, remove every `status:` label, so a status search lists
+  only open work. If a merged pull request finishes the issue, the closing comment links that
+  pull request. If the issue stays open because something named in it is not done, say what
+  remains and replace `status: in review` with `status: blocked` (it waits on that remainder)
+  or `status: fixed on main` (the change is merged and waits for a release check). Do not
+  leave `status: ready` on work that already has a pull request.
 - **Hand over:** comment `Handed over by <agent-id> to <other-agent-id>`; the new agent then
   comments its own claim and continues on a branch of its own.
 - **Stale claims:** a claim with no comment, push or pull request activity for 72 hours is
