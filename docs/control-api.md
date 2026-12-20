@@ -29,6 +29,13 @@ volume, shuffle, repeat and the format fields below.
 
 `Open` still replaces the queue and plays the first file.
 
+`Open` and `Enqueue` replace an M3U, M3U8 or PLS file with the files it lists
+(`playlist_file`, in the core so every front end gets it). Relative entries resolve against
+the playlist's folder, `file://` URLs are decoded, and a `.m3u` that is not UTF-8 is read as
+Windows-1252. Network URLs are left out until a network source exists. A playlist is at
+most 1 MiB and 10 000 entries. One that can't be read is reported with `TrackFailed` and
+left out; the other paths still open.
+
 ### Queue, shuffle and repeat
 
 The queue in `State` is file order. Shuffle does not reorder that list. It is a play order
@@ -140,6 +147,51 @@ is separate from the floor, bit rate comes from the encoding, and the equalizer 
 visualiser are this version. Equalizer gains ramp and then snap, and the callback clips
 only while it is shaping, because a one-pole smoother never gets back to a bit-exact bypass
 and an unsmoothed coefficient swap can ring.
+
+## Version 3
+
+Version 3 adds bit-perfect mode and a pause at format changes. Earlier commands and fields
+keep their meaning.
+
+| Command | Effect |
+|---|---|
+| `SetBitPerfect(bool)` | On: volume, balance, mute and the equalizer are bypassed, and a track the output cannot take at its own rate fails with `TrackFailed` instead of being resampled. The settings are kept and return when it is turned off. |
+| `SetHeadroom(f32)` | Decibels, clamped to `-12..=0`, default `0`. A ceiling applied on DSP paths only: a stream the engine resamples, PCM converted from DSD, or the equalizer away from flat. A plain PCM path is not touched. Not a number is ignored. |
+| `SetFixedVolume(bool)` | For an external preamp: volume and balance stay at unity while their settings are kept. Mute, headroom and the equalizer still apply. |
+
+`State.bit_perfect` is the setting. `State.gain_applied` is false while it is on, so a
+front end draws volume and the equalizer as inactive. The bypass takes effect at once: the
+callback ramps to unity and the equalizer to flat, then copies samples untouched (the same
+bit-exact path as unity volume). The rate rule applies from the next track opened, so a
+track already playing through the resampler keeps playing.
+
+Bit-perfect here means the engine does not change the samples. What the operating system's
+mixer does is reported in `OutputInfo.mixer`, as before; a shared-mode mixer can still
+resample or mix.
+
+`State.headroom_db` and `State.fixed_volume` are the settings. `Session::clipped_samples`
+counts samples the engine clipped to full scale on the current stream. Only a shaped path
+clips (volume, balance, headroom or the equalizer away from unity): it multiplies, then
+clips anything past full scale, such as an inter-sample peak from the resampler, and counts
+it. The bit-exact path does not look at the samples, so an over there reaches the device
+as it is. Headroom is what keeps a DSP path from clipping: -3 dB covers typical
+inter-sample peaks, -6 dB leaves room for equalizer boosts.
+
+A new local stream whose rate or channel count differs from the stream before it starts
+with 200 ms of digital silence (`FORMAT_SWITCH_SILENCE`), so a DAC that relocks or
+switches relays does not click or swallow the first notes. The position counts from the end
+of the silence. Gapless tracks of one format, and a stream reopened at the same format, get
+none. When the next entry has another rate or channel count, so it can't follow gaplessly,
+the engine opens it and decodes its first 500 ms (`PREFETCH`) as soon as the current entry
+starts, so the switch does not wait for opening, the DSD-to-PCM filters or the first read.
+A queue edit that changes the next entry drops it. A native DSD output, once one exists, uses its idle pattern (`0x69`) for the same
+pause; none exists yet (#175).
+
+## From another app
+
+A subset of the MPD text protocol sends these same commands. The command list, the library
+directory and what the loopback tests stand in for are
+[the protocol note](mpd-protocol.md). The listener does not carry audio.
 
 ## Terminal UI
 

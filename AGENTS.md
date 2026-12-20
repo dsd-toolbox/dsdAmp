@@ -9,7 +9,12 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   job runs the same). CI also runs the tests on Linux x86_64 and aarch64, macOS arm64 and
   Windows x86_64 (those two only in the merge queue and on `main`), MSRV, cargo-deny (`make deny`), CodeQL and zizmor.
   The unsigned Windows installer and portable zip are `.github/workflows/windows-packaging.yml`
-  (nightly, version tags and manual dispatch), not part of `make check`.
+  (nightly and manual dispatch), not part of `make check`. A version tag (`v*`) runs
+  `.github/workflows/release.yml`: it checks the tag against `Cargo.toml` and that
+  `changelog.d/` is folded, builds the Linux packages and the Windows files, and creates a
+  draft GitHub Release with them; a maintainer publishes the draft.
+  The release 1.0 stand-ins are `.github/workflows/release-plan.yml` (nightly and manual
+  dispatch). They are not a DAC, and not part of `make check`. The plan is `docs/release-1.0.md`.
   The macOS PCM build is `.github/workflows/macos-pcm.yml` (nightly and manual dispatch, on
   macos-latest). It is a CoreAudio stand-in, not a DAC, and not part of `make check`.
   A pull request that changes only documentation (Markdown, `docs/`, licence texts) skips the
