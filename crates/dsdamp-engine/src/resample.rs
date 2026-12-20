@@ -7,7 +7,10 @@
 //! sinc resampler. Extreme rate ratios and invalid channel counts are refused with an error.
 //!
 //! Both backends hold the audio back by the filter delay and return the exact number of frames
-//! the ratio gives, so a track keeps its length.
+//! the ratio gives, so a track keeps its length. That count is `input * out_rate / in_rate`,
+//! rounded half away from zero in integer arithmetic. A stored `f64` ratio is not used: for
+//! 95 frames at 12,800 Hz into 65,280 Hz the true length is 484.5, and `N * (out/in)` in `f64`
+//! falls just short of the half and would round the other way.
 //!
 //! The sinc kernel is 256 taps. Accumulating that many products in `f32` leaves a full-scale
 //! tone with a few decibels more harmonic distortion than the FFT backend. The coefficients and
@@ -92,6 +95,20 @@ fn gcd(mut a: u32, mut b: u32) -> u32 {
         (a, b) = (b, a % b);
     }
     a
+}
+
+/// Output frames for `input_frames` at `from` Hz into `to` Hz, rounded half away from zero.
+///
+/// `from == 0` returns 0. The product uses `u128`, so a fuzzed `u64` frame count cannot wrap.
+/// The result saturates at `u64::MAX`.
+fn rounded_output_frames(from: u32, to: u32, input_frames: u64) -> u64 {
+    if from == 0 {
+        return 0;
+    }
+    let from = u128::from(from);
+    let to = u128::from(to);
+    let frames = u128::from(input_frames).saturating_mul(to).saturating_add(from / 2) / from;
+    u64::try_from(frames).unwrap_or(u64::MAX)
 }
 
 /// Reduced `(in, out)` rate pair if the resulting `Fft::new` block sizes stay within
@@ -391,7 +408,7 @@ impl Resampler32 {
     pub fn reset_with_preroll(&mut self, preroll_in: u64) {
         self.inner.reset();
         self.pending.clear();
-        let preroll_out = (preroll_in as f64 * self.ratio).round() as u64;
+        let preroll_out = rounded_output_frames(self.from, self.to, preroll_in);
         self.skip =
             self.inner.output_delay().saturating_add(usize::try_from(preroll_out).unwrap_or(usize::MAX));
         self.preroll_out = preroll_out;
@@ -400,8 +417,11 @@ impl Resampler32 {
     }
 
     /// Total post-preroll output frames that all input frames pushed so far correspond to.
+    ///
+    /// Rounded half away from zero (`input * out_rate / in_rate`), then the seek pre-roll is
+    /// subtracted.
     pub fn expected_output_frames(&self) -> u64 {
-        ((self.in_frames as f64 * self.ratio).round() as u64).saturating_sub(self.preroll_out)
+        rounded_output_frames(self.from, self.to, self.in_frames).saturating_sub(self.preroll_out)
     }
 
     /// Resamples one buffer, `chunk` input frames (`partial` of them real, if given) starting
@@ -539,6 +559,32 @@ mod tests {
                 assert_eq!(out.len(), want, "{from} to {to}, blocks of {block}");
             }
         }
+    }
+
+    #[test]
+    fn half_frame_boundary_rounds_away_from_zero() {
+        // 95 * 65280 / 12800 = 484.5 exactly. Half away from zero is 485 frames.
+        // The emitted length is checked against that literal, not against the helper,
+        // so a wrong helper cannot satisfy this test by itself.
+        let from = 12_800;
+        let to = 65_280;
+        let frames = 95usize;
+        let channels = 9usize;
+        assert_eq!(rounded_output_frames(from, to, frames as u64), 485);
+        let mut r = Resampler32::new(from, to, channels).unwrap();
+        let mut out = Vec::new();
+        r.push(&vec![0.25f32; frames * channels], &mut out).unwrap();
+        r.finish(&mut out).unwrap();
+        assert_eq!(out.len(), 485 * channels);
+        assert_eq!(r.expected_output_frames(), 485);
+
+        // The same rates fit the FFT backend. Force sinc as well: the length target is shared,
+        // and finish has to be able to emit the rounded-up frame from either backend.
+        let mut sinc = Resampler32::with_kind(from, to, 1, ResamplerKind::Sinc).unwrap();
+        let mut sinc_out = Vec::new();
+        sinc.push(&vec![0.25f32; frames], &mut sinc_out).unwrap();
+        sinc.finish(&mut sinc_out).unwrap();
+        assert_eq!(sinc_out.len(), 485);
     }
 
     #[test]
