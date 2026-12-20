@@ -13,11 +13,12 @@ use dsdamp_control::{Event, Session};
 use dsdamp_skin::Frame;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key as WKey, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
-use crate::ui::{Action, Ui};
+use crate::ui::{Action, Key, Ui};
 
 /// Redraws per second while something moves (the time, the marquee).
 const FRAME: Duration = Duration::from_millis(40);
@@ -35,6 +36,7 @@ struct App {
     /// The pointer, in layout pixels.
     cursor: (i32, i32),
     button_down: bool,
+    modifiers: ModifiersState,
     dropped: Vec<PathBuf>,
     last_tick: Instant,
     error: Option<String>,
@@ -174,8 +176,8 @@ impl ApplicationHandler<Event> for App {
                 let k = f64::from(self.scale());
                 self.cursor = ((position.x / k).floor() as i32, (position.y / k).floor() as i32);
                 if self.button_down {
-                    self.ui.drag(self.cursor.0, self.cursor.1);
-                    self.act(Vec::new(), event_loop);
+                    let actions = self.ui.drag(self.cursor.0, self.cursor.1);
+                    self.act(actions, event_loop);
                 }
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
@@ -201,6 +203,16 @@ impl ApplicationHandler<Event> for App {
                 self.act(Vec::new(), event_loop);
             }
             WindowEvent::DroppedFile(path) => self.dropped.push(path),
+            WindowEvent::ModifiersChanged(m) => {
+                self.modifiers = m.state();
+                self.ui.modifiers(self.modifiers.control_key(), self.modifiers.shift_key());
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let Some(key) = key(&event, self.modifiers) {
+                    let actions = self.ui.key(key);
+                    self.act(actions, event_loop);
+                }
+            }
             _ => {}
         }
     }
@@ -209,8 +221,12 @@ impl ApplicationHandler<Event> for App {
         // A drop of several files arrives as one event per file, then this.
         if !self.dropped.is_empty() {
             let files = std::mem::take(&mut self.dropped);
-            let actions = self.ui.drop_files(files);
+            let actions = self.ui.drop_files(files, self.cursor.0, self.cursor.1);
             self.act(actions, event_loop);
+        }
+        if self.ui.wants_visualiser() {
+            let v = self.session.visualiser();
+            self.ui.visualiser(&v.levels, &v.samples, v.channels);
         }
         let now = Instant::now();
         let moved = self.ui.tick(now - self.last_tick);
@@ -227,6 +243,34 @@ impl ApplicationHandler<Event> for App {
 }
 
 /// Forwards the core's events to the window's event loop, on a thread of its own.
+/// Winamp's keys, from a key press.
+fn key(event: &KeyEvent, modifiers: ModifiersState) -> Option<Key> {
+    if event.state != ElementState::Pressed {
+        return None;
+    }
+    Some(match &event.logical_key {
+        WKey::Named(NamedKey::ArrowUp) => Key::VolumeUp,
+        WKey::Named(NamedKey::ArrowDown) => Key::VolumeDown,
+        WKey::Named(NamedKey::ArrowLeft) => Key::Back,
+        WKey::Named(NamedKey::ArrowRight) => Key::Forward,
+        WKey::Named(NamedKey::Delete) => Key::Delete,
+        WKey::Named(NamedKey::Enter) => Key::Enter,
+        WKey::Character(_) if event.repeat => return None,
+        WKey::Character(c) => match (c.to_lowercase().as_str(), modifiers.control_key()) {
+            ("a", true) => Key::SelectAll,
+            (_, true) => return None,
+            ("z", _) => Key::Previous,
+            ("x", _) => Key::Play,
+            ("c", _) => Key::Pause,
+            ("v", _) => Key::Stop,
+            ("b", _) => Key::Next,
+            ("m", _) => Key::Mute,
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
 fn forward(events: Receiver<Event>, proxy: EventLoopProxy<Event>) {
     std::thread::spawn(move || {
         for e in events {
@@ -259,6 +303,7 @@ pub fn run(
         frame: Frame::new(1, 1),
         cursor: (0, 0),
         button_down: false,
+        modifiers: ModifiersState::empty(),
         dropped: Vec::new(),
         last_tick: Instant::now(),
         error: None,
