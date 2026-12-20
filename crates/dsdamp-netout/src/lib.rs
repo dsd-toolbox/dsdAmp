@@ -10,6 +10,8 @@
 //!   and a small client for device control.
 //! - [`upnp`]: SSDP discovery, SOAP calls and the XML reading they need.
 //! - [`sonos`]: Sonos speakers, as an engine [`Renderer`](dsdamp_engine::renderer::Renderer).
+//! - [`cast`]: Chromecast and other Cast devices, the same way.
+//! - [`stream`]: encoding on a worker thread while the media server already serves the file.
 //!
 //! Everything a device sends is untrusted input: size-limited, never panicking, fuzzed
 //! (`fuzz/`). Audio sent this way is converted to PCM and re-encoded; it is never bit-perfect.
@@ -22,6 +24,7 @@ pub mod flac;
 pub mod http;
 mod mdns;
 pub mod sonos;
+pub mod stream;
 pub mod upnp;
 mod workdir;
 

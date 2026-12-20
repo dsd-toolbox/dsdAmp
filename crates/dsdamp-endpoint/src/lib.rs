@@ -2,8 +2,12 @@
 //!
 //! `listen` writes an ALSA device or a capture file. `send` and `check` are the player side
 //! of a loopback or a lab soak. The wire protocol is `docs/net-protocol.md`.
+//! Tests in this crate play the simulated DAC matrix (`docs/dac-matrix.md`): an in-memory
+//! capture and, on Linux when `DSDAMP_ALOOP=1`, an ALSA loopback. That stand-in is not a real DAC.
 
 mod parse;
+#[cfg(test)]
+mod simdac;
 
 #[cfg(target_os = "linux")]
 mod alsa_out;
