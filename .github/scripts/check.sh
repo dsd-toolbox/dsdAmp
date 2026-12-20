@@ -33,7 +33,10 @@ doc_no_warnings() {
 
 scripts_parse() {
     local f
-    for f in .github/scripts/*.sh; do bash -n "$f" || return 1; done
+    for f in .github/scripts/*.sh scripts/*.sh; do
+        [[ -f "$f" ]] || continue
+        bash -n "$f" || return 1
+    done
 }
 
 # Allowed licences, deny configs and per-crate licence texts: one list

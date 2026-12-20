@@ -144,6 +144,8 @@ fn play(
     });
     session.send(Command::Open(files))?;
     let mut failed = false;
+    let mut stdin_closed = false;
+    let mut output_lost = false;
     loop {
         while let Ok(e) = events.try_recv() {
             match e {
@@ -151,6 +153,10 @@ fn play(
                 Event::TrackFailed { path, error } => {
                     failed = true;
                     eprintln!("skipped {}: {error}", path.display());
+                }
+                Event::OutputLost { error } => {
+                    output_lost = true;
+                    eprintln!("{error}");
                 }
                 Event::QueueEnded => {
                     return Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS });
@@ -164,8 +170,13 @@ fn play(
                     return Ok(ExitCode::SUCCESS);
                 }
             }
-            Ok(Input::Closed) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {}
+            Ok(Input::Closed) => stdin_closed = true,
+            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {}
+        }
+        // A script has no terminal to retry from. Leave instead of waiting for a
+        // queue-ended event that will not come.
+        if output_lost && stdin_closed {
+            return Ok(ExitCode::FAILURE);
         }
     }
 }

@@ -19,6 +19,7 @@ as converted; nothing here is bit-perfect yet.
 | System | How | Guide |
 |---|---|---|
 | Linux, macOS, Windows | Built and tested in CI from source; no release yet (0.1 is planned after milestone M3) | [design](docs/design.md) |
+| Windows packages | Unsigned MSI and a portable `dsdamp-cli` zip, built nightly, on tags and when started by hand. Not a release, and not signed | [Windows packaging](docs/packaging-windows.md) |
 
 Native DSD output will be claimed only for DAC and OS pairs tested on real hardware.
 
@@ -47,6 +48,8 @@ rebuilds the output at the new rate from the same position. CI measures the sinc
 gapless playback and seek against the FFT path with dsd-measure (the figures are in the changelog). A mono track plays on both channels
 of a stereo pair. Building needs the ALSA development files on Linux (`alsa-lib-devel` on Fedora
 and RHEL, `libasound2-dev` on Debian and Ubuntu). `--output null` plays into nothing, for tests.
+If the output cannot be reached, playback stops on the current track and reports that once;
+it does not fail the rest of the queue. A file that cannot be read is still skipped.
 
 To play on a Sonos speaker on the same network:
 
@@ -64,9 +67,30 @@ the speaker fetches from dsdamp over HTTP, so it starts a few seconds after it i
 firewall must let the speaker connect back to this computer. Building the network outputs
 needs cmake and a C and C++ compiler (libFLAC is built from source).
 
+## Network endpoint
+
+`dsdamp-endpoint` receives packed DSD over TCP and writes an ALSA playback device, or a capture
+file. The player sends audio only when the endpoint grants credit, so the output clock paces the
+stream. Buffer underruns and clock underruns are counted separately. The capture file matches
+the bytes the player sent when both counts are zero. The message layout is
+[the protocol note](docs/net-protocol.md).
+
+```sh
+cargo run --release -p dsdamp-endpoint -- listen --capture capture.raw
+cargo run --release -p dsdamp-endpoint -- send --connect 127.0.0.1:57055 --rate 11289600 --channels 2 --packing DSD_U8 --seconds 1
+cargo run --release -p dsdamp-endpoint -- check --capture capture.raw --rate 11289600 --channels 2 --packing DSD_U8 --seconds 1
+```
+
+The two-hour stereo DSD256 run over gigabit, on aarch64 hardware, is
+[scripts/endpoint-soak.sh](scripts/endpoint-soak.sh). CI does not run it. Loopback tests cover
+the capture path. `--alsa` needs the same ALSA development files as the system output, and it
+is Linux only.
+
 ## Documentation
 
 - [Design and decisions](docs/design.md): the crates, the architecture and each decision with its reason
+- [Network endpoint protocol](docs/net-protocol.md)
+- [Windows packaging](docs/packaging-windows.md): unsigned installer and portable zip
 - [Crate notes](docs/crates.md): licence, maintenance, advisories and the issues that matter for
   cpal, symphonia, ratatui and rtrb
 - [Rules for contributors and agents](AGENTS.md)
@@ -74,10 +98,10 @@ needs cmake and a C and C++ compiler (libFLAC is built from source).
 
 ## Licence and credits
 
-The library crates (`dsdamp-sink`, `dsdamp-engine`, `dsdamp-control`) are licensed under either
+The library crates (`dsdamp-sink`, `dsdamp-engine`, `dsdamp-control`, `dsdamp-net`) are licensed under either
 of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option; `dsdamp-skin`, forked from
 g-amp, will be MIT only. The programs (`dsdamp`,
-`dsdamp-cli`, `dsdamp-quality`) and, later, the ASIO backend `dsdamp-asio` are licensed under
+`dsdamp-cli`, `dsdamp-quality`, `dsdamp-endpoint`) and, later, the ASIO backend `dsdamp-asio` are licensed under
 [GPL-3.0-or-later](COPYING). The documentation is licensed under
 [CC BY 4.0](LICENSES/CC-BY-4.0.txt). [NOTICE](NOTICE) and [PROVENANCE.md](PROVENANCE.md) list
 what comes from elsewhere.
