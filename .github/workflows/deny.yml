@@ -5,6 +5,7 @@ name: cargo-deny
 
 on:
   pull_request:
+  merge_group:  # the merge queue tests each pull request on top of main once
   push:
     branches: [main]
   schedule:

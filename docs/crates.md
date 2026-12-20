@@ -107,6 +107,72 @@ PipeWire initialisation report, not a wrapper leak. No open data-loss report tur
 pass. 0.12.1 fixes a timespec stack overflow and other defects; taking it while cpal stays on
 0.11.0 would put two copies of alsa in the tree, which the dependency policy forbids.
 
+## ndsd-asio-sys 0.2.5
+
+**Verdict: spike only; do not adopt as a production dependency.** It is useful for prototyping
+ASIO DSD mode, but `dsdamp-asio` (GPL-3.0-or-later) should not depend on it as published: it has
+no issue-triage history, drops its `LICENSE` and `NOTICE` files at HEAD, takes a global `Mutex`
+in the real-time callback, and downloads the ASIO SDK without a pin or checksum when
+`CPAL_ASIO_DIR` is unset. Prefer upstream cpal once it adds ASIO DSD mode, or maintain a local
+binding in `dsdamp-asio` with lock-free callback state, checked pointers, intact attribution,
+and a pinned local SDK.
+
+**Licence.** `Cargo.toml` declares `Apache-2.0`. However, commit
+[`a4305f1`](https://github.com/KGAFT/ndsd-asio-sys/commit/a4305f1789e4ee9091ecd9c5c64a3a5f9cfd2861)
+(26 January 2026) removed both `LICENSE` and `NOTICE`, so GitHub reports no detected licence
+and `README.md` points to a missing `../LICENSE`. The underlying Steinberg ASIO SDK is
+GPL-3.0-or-later or proprietary (`docs/design.md`), so any crate built against it stays in the
+GPL-3.0-or-later `dsdamp-asio` crate, separate from the permissive libraries.
+
+**Maintenance.** Checked on 20 December 2026. Single maintainer (`kgaft`), forked from cpal's
+`asio-sys`. 9 commits total, all between 5 November 2025 and 26 January 2026, with no commits
+since (nearly 11 months). No GitHub releases or tags. `CHANGELOG.md` is copied unchanged from
+upstream `asio-sys` (its comparison links still point to `RustAudio/cpal`). Commit
+[`c4ffeda`](https://github.com/KGAFT/ndsd-asio-sys/commit/c4ffeda4165a1e0110b38ebeb70bee9edda51680)
+(26 January 2026) added `ASIOClockSource`, `ASIOGetLatencies`, `ASIOGetClockSources`,
+`ASIOSetClockSource`, and `ASIOGetBuffer` to the bindgen allowlist and changed `build.rs` to
+regenerate bindings on every build. The earlier import added `ASIOFuture`, `ASIOIoFormat`,
+`ASIOIoFormatType_e`, `kASIODSDFormat`, `kAsioCanDoIoFormat`, `kAsioSetIoFormat`, and
+`kAsioGetIoFormat`. None of those DSD symbols have safe `Driver` wrappers, and
+`asio_stub_bindings.rs` omits them, so callers do not type-check off Windows against the docs.rs
+stubs.
+
+**Tracker, read 20 December 2026.**
+[KGAFT/ndsd-asio-sys](https://github.com/KGAFT/ndsd-asio-sys). Issues are enabled, with 0 open
+issues, 0 closed issues, 0 open or closed pull requests, 0 stars, and 0 forks. There are no open
+data-loss bugs and no unanswered reports, and equally no response history by which to judge
+maintenance.
+
+**Advisories.** None found in `rustsec/advisory-db` on 20 December 2026. (Web searches for
+`asio.sys` match unrelated ASUS kernel driver CVEs.)
+
+**Unsafe.** 20 `unsafe` keywords in `src/bindings/mod.rs` and 17 in `asio_stub_bindings.rs`
+(0 in `src/lib.rs`, `src/bindings/errors.rs`, `src/bindings/asio_import.rs`, `build.rs`, and
+`examples/`). Key risks in `src/bindings/mod.rs`:
+
+- `buffer_switch_time_info` locks the global `BUFFER_CALLBACK: Mutex<Vec<...>>` with `.unwrap()`
+  on the real-time audio callback thread; `asio_message` locks `MESSAGE_CALLBACKS` with
+  `.unwrap()`.
+- `buffer_switch_time_info` casts and dereferences `time` as `&mut AsioTime` without a null
+  check.
+- `stream_data_type` panics via `.expect("unknown `ASIOSampletype` value")` if a driver returns
+  an unrecognised `ASIOSampleType`.
+- `add_callback` and `remove_callback` panic if the callback mutex is poisoned or the callback ID
+  overflows.
+
+**MSRV.** `rust-version = "1.82"` (edition 2021), below this workspace's 1.85.
+
+**Dependencies.** Runtime: `num-derive = "0.4"`, `num-traits = "0.2"`. Build: `bindgen = "0.72"`,
+`walkdir = "2"`, `cc = "1.2"`, `parse_cfg = "4.1"`. When `CPAL_ASIO_DIR` is unset, `build.rs`
+downloads `https://www.steinberg.net/asiosdk` with PowerShell `Invoke-WebRequest` (Windows) or
+`curl` (other platforms) and extracts it with `Expand-Archive` or `unzip`, with no version pin
+and no checksum.
+
+**Evidence.** [Repository](https://github.com/KGAFT/ndsd-asio-sys) ·
+[Cargo.toml](https://github.com/KGAFT/ndsd-asio-sys/blob/abf33324330cbcedc4aa8e6b9974ab46919f6f56/Cargo.toml) ·
+[build.rs](https://github.com/KGAFT/ndsd-asio-sys/blob/abf33324330cbcedc4aa8e6b9974ab46919f6f56/build.rs) ·
+[src/bindings/mod.rs](https://github.com/KGAFT/ndsd-asio-sys/blob/abf33324330cbcedc4aa8e6b9974ab46919f6f56/src/bindings/mod.rs)
+
 ## symphonia 0.6.1
 
 **Verdict: hold.** Do not add 0.6.1. WAV and FLAC stay on dsd2pcm. A later release is in range
@@ -225,9 +291,10 @@ needs a C toolchain and `unsafe` FFI. `audiopus` was last updated April 2021. Wa
 
 ## ratatui 0.30.2
 
-**Verdict: adopt later, in the GPL program only.** `dsdamp-cli` may take the 0.30 line once that
-program is built with Rust 1.88 or newer and `make deny` is run again. It does not go in a
-library. 0.29.0 is not a way to stay on Rust 1.85.
+**Verdict: adopt later, in the GPL program only.** The first terminal UI paints with crossterm
+0.29.0 instead. `dsdamp-cli` may take the 0.30 line once that program is built with Rust 1.88
+or newer and `make deny` is run again. It does not go in a library. 0.29.0 is not a way to stay
+on Rust 1.85.
 
 **Licence.** MIT. The default backend is crossterm 0.29.0, also MIT.
 [crates.io](https://crates.io/crates/ratatui/0.30.2).
@@ -286,6 +353,35 @@ default Windows path and was not in the Linux graph, so the passing run does not
 **Evidence.** [Repository](https://github.com/ratatui/ratatui) ·
 [0.30.2](https://crates.io/crates/ratatui/0.30.2) ·
 [0.29.0](https://crates.io/crates/ratatui/0.29.0)
+
+## crossterm 0.29.0
+
+**Verdict: adopt, in the GPL program only, pinned `=0.29.0`.** The terminal UI uses raw mode,
+the alternate screen, mouse capture, `poll`/`read` and printing lines. It does not call
+`cursor::position` or `supports_keyboard_enhancement`. Bracketed paste is off.
+
+**Licence.** MIT. [crates.io](https://crates.io/crates/crossterm/0.29.0).
+
+**Maintenance.** 0.29.0 was published on 5 April 2025. That is still the crates.io release.
+Issue [1023](https://github.com/crossterm-rs/crossterm/issues/1023) (January 2026, still open
+in December 2026) says later fixes are on the repository and not in this release. Issue
+[1175](https://github.com/crossterm-rs/crossterm/issues/1175) (17 November 2026) had a reply
+the next day. The oldest open bug found in this pass is
+[993](https://github.com/crossterm-rs/crossterm/issues/993) (30 May 2025): an escape-sequence
+read can treat a split reply as a key. That is the cursor-position query, which this program
+does not call. The same class of hang is
+[1133](https://github.com/crossterm-rs/crossterm/issues/1133) and
+[1175](https://github.com/crossterm-rs/crossterm/issues/1175) on the keyboard-enhancement
+query, also not called, and
+[1060](https://github.com/crossterm-rs/crossterm/issues/1060) on bracketed paste, which is not
+enabled. No open report in that pass was audio data loss. The crate is not on the audio path.
+This pass did not read every open bug, so an older one may exist.
+
+**Features.** `events` and `windows` only. `windows` pulls `winapi` 0.3.9 on Windows, whose
+published licence string is `MIT/Apache-2.0`. The Linux graph does not build it.
+
+**Evidence.** [Repository](https://github.com/crossterm-rs/crossterm) ·
+[0.29.0](https://crates.io/crates/crossterm/0.29.0)
 
 ## rtrb 0.4.1
 
