@@ -12,7 +12,12 @@ one shared core: a Winamp 2.x-style skinned GUI and a command line with a full-s
 **Status: listenable prototype (milestone L1), in progress.** The command line plays DSF and DFF
 (DSD64, converted to PCM), WAV and FLAC files through the shared core, on the system output
 (Bluetooth included), a Sonos speaker or a Chromecast. Converted audio is labelled
-as converted; nothing here is bit-perfect yet.
+as converted; nothing here is bit-perfect yet. DSF and DFF above DSD64 are refused, and
+SACD ISO images are not opened. AAC, ALAC, MP1, MP2, MP3, Vorbis, ADPCM, Opus, WavPack,
+Monkey's Audio, TTA, AIFF, CAF, MP4, Ogg, Matroska, Wave64, A-law and mu-law were surveyed
+on 20 December 2026 and are not played. Each verdict is in
+[the crate notes](docs/crates.md#formats-surveyed-on-20-december-2026) and
+[issue 134](https://github.com/dsd-toolbox/dsdAmp/issues/134).
 
 ## Platforms
 
