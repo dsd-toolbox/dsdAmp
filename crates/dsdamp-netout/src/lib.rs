@@ -8,6 +8,7 @@
 //! - [`upnp`]: SSDP discovery, SOAP calls and the XML reading they need.
 //! - [`sonos`]: Sonos speakers, as an engine [`Renderer`](dsdamp_engine::renderer::Renderer).
 //! - [`cast`]: Chromecast and other Cast devices, the same way.
+//! - [`roon`]: Roon zones through the official audio-input extension API.
 //! - [`stream`]: encoding on a worker thread while the media server already serves the file.
 //!
 //! Everything a device sends is untrusted input: size-limited, never panicking, fuzzed
@@ -18,6 +19,7 @@ pub mod encode;
 pub mod error;
 pub mod flac;
 pub mod http;
+pub mod roon;
 pub mod sonos;
 pub mod stream;
 pub mod upnp;

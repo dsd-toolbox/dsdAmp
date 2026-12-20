@@ -136,4 +136,31 @@ pub mod outputs {
         let device = dsdamp_netout::cast::find(name, DISCOVERY)?;
         Ok(Box::new(dsdamp_netout::cast::CastRenderer::new(device)))
     }
+
+    /// A Roon Core discovered over SOOD on the local network.
+    #[cfg(feature = "network")]
+    pub use dsdamp_netout::roon::RoonCore;
+
+    /// The Roon Cores discovered on the local network over SOOD. Empty when no Core answers.
+    #[cfg(feature = "network")]
+    pub fn roon_cores() -> crate::Result<Vec<RoonCore>> {
+        Ok(dsdamp_netout::roon::discover(DISCOVERY)?)
+    }
+
+    /// Connects to a discovered Roon Core, waits for pairing approval if not yet paired
+    /// (persisting the pairing token in dsdamp's config dir), selects `zone`, and returns
+    /// a renderer streaming 24-bit FLAC over HTTP through `com.roonlabs.audioinput:1`.
+    #[cfg(feature = "network")]
+    pub fn roon(zone: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
+        let cores = dsdamp_netout::roon::discover(DISCOVERY)?;
+        let core = dsdamp_netout::roon::find_core_among(&cores, None)?;
+        let store = dsdamp_netout::roon::default_config_path();
+        let client = std::sync::Arc::new(dsdamp_netout::roon::RoonClient::connect(
+            &core.authority,
+            store,
+            dsdamp_netout::roon::PAIR_TIMEOUT,
+        )?);
+        let target = client.find_zone(zone)?;
+        Ok(Box::new(dsdamp_netout::roon::RoonRenderer::new(client, target)))
+    }
 }

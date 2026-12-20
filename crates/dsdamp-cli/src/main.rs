@@ -32,11 +32,14 @@ enum Cmd {
         /// (needed when there are several; `dsdamp-cli speakers` lists them).
         #[arg(long, short)]
         device: Option<String>,
+        /// The Roon zone name, for `--output roon`.
+        #[arg(long)]
+        zone: Option<String>,
         /// DSF, DFF, WAV or FLAC files.
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
-    /// List the Sonos speakers and Cast devices on the local network.
+    /// List the Sonos speakers, Cast devices, and Roon Cores on the local network.
     Speakers,
     /// Full-screen controls: transport, playlist, format and levels.
     /// Keys are the terminal rows of the keymap. The mouse clicks the transport,
@@ -48,6 +51,9 @@ enum Cmd {
         /// The Sonos room or Cast device name, for `--output sonos` or `--output cast`.
         #[arg(long, short)]
         device: Option<String>,
+        /// The Roon zone name, for `--output roon`.
+        #[arg(long)]
+        zone: Option<String>,
         /// DSF, DFF, WAV or FLAC files. Omit them to open an empty queue.
         files: Vec<PathBuf>,
     },
@@ -67,6 +73,8 @@ enum Output {
     Sonos,
     /// A Chromecast or other Cast device on the local network (`--device` names it).
     Cast,
+    /// A Roon zone via the official audio-input extension API (`--zone` names the zone).
+    Roon,
     /// Play into nothing (for testing).
     Null,
 }
@@ -74,8 +82,10 @@ enum Output {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let r = match cli.command {
-        Cmd::Play { output, device, files } => play(output, device.as_deref(), files),
-        Cmd::Tui { output, device, files } => tui_session(output, device.as_deref(), files),
+        Cmd::Play { output, device, zone, files } => play(output, device.as_deref(), zone.as_deref(), files),
+        Cmd::Tui { output, device, zone, files } => {
+            tui_session(output, device.as_deref(), zone.as_deref(), files)
+        }
         Cmd::Speakers => speakers(),
         Cmd::Info { files } => info(&files),
     };
@@ -111,9 +121,12 @@ enum Input {
 
 fn speakers() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let cast = std::thread::spawn(outputs::cast_devices);
+    let roon = std::thread::spawn(outputs::roon_cores);
     let sonos = outputs::sonos_speakers()?;
     let cast = cast.join().map_err(|_| "Cast discovery failed")??;
-    if sonos.is_empty() && cast.is_empty() {
+    // Hide Roon silently when no Core answers.
+    let roon = roon.join().ok().and_then(Result::ok).unwrap_or_default();
+    if sonos.is_empty() && cast.is_empty() && roon.is_empty() {
         eprintln!("no Sonos speaker or Cast device answered (same network? multicast allowed?)");
         return Ok(ExitCode::FAILURE);
     }
@@ -124,15 +137,19 @@ fn speakers() -> Result<ExitCode, Box<dyn std::error::Error>> {
     for d in cast {
         writeln!(out, "cast\t{}\t{}\t{}", d.name, d.model, d.addr)?;
     }
+    for c in roon {
+        writeln!(out, "roon\t{}\t{}\t{}", c.name, c.version, c.authority)?;
+    }
     Ok(ExitCode::SUCCESS)
 }
 
 fn play(
     output: Output,
     device: Option<&str>,
+    zone: Option<&str>,
     files: Vec<PathBuf>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let session = Session::start(renderer(output, device)?)?;
+    let session = Session::start(renderer(output, device, zone)?)?;
     let events = session.subscribe();
     let (tx, keys) = mpsc::channel();
     std::thread::spawn(move || {
@@ -187,16 +204,21 @@ fn play(
 fn tui_session(
     output: Output,
     device: Option<&str>,
+    zone: Option<&str>,
     files: Vec<PathBuf>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let session = Session::start(renderer(output, device)?)?;
+    let session = Session::start(renderer(output, device, zone)?)?;
     if !files.is_empty() {
         session.send(Command::Open(files))?;
     }
     tui::run(&session)
 }
 
-fn renderer(output: Output, device: Option<&str>) -> Result<Box<dyn Renderer>, Box<dyn std::error::Error>> {
+fn renderer(
+    output: Output,
+    device: Option<&str>,
+    zone: Option<&str>,
+) -> Result<Box<dyn Renderer>, Box<dyn std::error::Error>> {
     Ok(match output {
         Output::System => outputs::system(),
         Output::Sonos => {
@@ -206,6 +228,10 @@ fn renderer(output: Output, device: Option<&str>) -> Result<Box<dyn Renderer>, B
         Output::Cast => {
             eprintln!("looking for Cast devices...");
             outputs::cast(device)?
+        }
+        Output::Roon => {
+            eprintln!("looking for Roon Core (enable dsdamp in Roon Settings > Extensions if asked)...");
+            outputs::roon(zone)?
         }
         Output::Null => outputs::null(),
     })
