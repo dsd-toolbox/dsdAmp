@@ -100,8 +100,9 @@ pub mod outputs {
     /// HTTP. Never bit-perfect.
     #[cfg(feature = "network")]
     pub fn sonos(name: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
-        let device = dsdamp_netout::sonos::find(name, DISCOVERY)?;
-        Ok(Box::new(dsdamp_netout::sonos::SonosRenderer::new(device)))
+        let all = dsdamp_netout::sonos::discover(DISCOVERY)?;
+        let device = dsdamp_netout::sonos::find_among(&all, name)?;
+        Ok(Box::new(dsdamp_netout::sonos::SonosRenderer::with_speakers(device, &all)))
     }
 
     /// A Chromecast or other Cast device on the network.

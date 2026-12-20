@@ -34,8 +34,7 @@ cargo run --release -p dsdamp-cli -- info "01 - Track.dsf"
 cargo run --release -p dsdamp-cli -- play "01 - Track.dsf" "02 - Track.flac"
 ```
 
-While it plays, type a key and Enter: `p` pause or resume, `s` stop, `n` next, `b` previous,
-`f` forward 10 s, `r` back 10 s, `q` quit; Enter alone shows the position.
+While it plays, type a key and Enter: `p` or `Space` pause or resume, `c` pause, `x` play, `s` or `v` stop, `n` next, `b` or `z` previous, `f` forward 10 s, `r` back 10 s, `R` repeat (not available yet), `S` shuffle (not available yet), `q` quit, `Enter` show the position.
 
 `play` uses the system's default output (`--output system`): speakers, headphones, or Bluetooth
 earbuds once the system routes them. The operating system's mixer handles the stream, so this
@@ -94,7 +93,7 @@ Arial or DejaVu Sans. On Linux it runs on Wayland or X11, loading their librarie
 
 The library crates (`dsdamp-sink`, `dsdamp-engine`, `dsdamp-control`, `dsdamp-netout`) are
 licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option;
-`dsdamp-skin`, forked from g-amp, is [MIT](crates/dsdamp-skin/LICENSE) only. The programs (`dsdamp`,
+`dsdamp-skin`, forked from g-amp, is [MIT](crates/dsdamp-skin/LICENSE-MIT) only, with g-amp's notice in [its NOTICE](crates/dsdamp-skin/NOTICE). The programs (`dsdamp`,
 `dsdamp-cli`) and, later, the ASIO backend `dsdamp-asio` are licensed under
 [GPL-3.0-or-later](COPYING). The documentation is licensed under
 [CC BY 4.0](LICENSES/CC-BY-4.0.txt). [NOTICE](NOTICE) and [PROVENANCE.md](PROVENANCE.md) list

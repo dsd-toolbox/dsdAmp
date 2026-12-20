@@ -26,5 +26,6 @@ headless in tests.
 ## Licence
 
 MIT only (not MIT OR Apache-2.0 like the other libraries): the crate is a fork of g-amp's
-`gamp-skin` and `gamp-ui` crates and keeps their licence and notice ([LICENSE](LICENSE)).
+`gamp-skin` and `gamp-ui` crates and keeps their licence and notice ([NOTICE](NOTICE));
+[LICENSE-MIT](LICENSE-MIT) is the repository's MIT text.
 [PROVENANCE.md](../../PROVENANCE.md) records the source commit and what changed.
