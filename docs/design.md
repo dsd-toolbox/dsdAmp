@@ -60,6 +60,7 @@ apply from the first line of code.
 | 2026-12-19 | Nothing is published to crates.io before release 0.1 (after M3) | `publish = false` in the workspace until the release workflow with trusted publishing exists. |
 | 2026-12-19 | Conversion stays CPU-only; GPU offload is not reopened | The owner decided. The toolbox's November 2026 decision stands. Higher live rates come from CPU headroom (U2), including a per-channel pipeline, not from a GPU. |
 | 2026-12-19 | Playback keys live in one table, `crates/dsdamp-cli/keymap.toml`. The command line dispatches it and help text is rendered from it. The terminal UI and the skin window are rows in that table until those fronts exist. Repeat and shuffle are named and not performed until the core has those commands | The family key contract: one table, so the keys and the help cannot drift apart. A shared crate waits until a second program would load the same file. |
+| 2026-12-20 | An output that cannot be reached stops the queue once. `Error::OutputUnavailable`, and a lost device (`Error::Output` of a device error), are output-level: the player stays on the current index, the status is stopped, and it emits `OutputLost`. A bad file, an unsupported format, a protocol fault or a refusal from a device that answered stays a track error and the queue continues. There is no second device to fall back to, and the player does not retry the dead output. | Failing every remaining track repeats the same wait and blocks the player thread for the whole queue. Skipping cannot succeed while the output is gone. The player reports the failure once and waits until the user plays again. |
 
 ## Resampling limits (L1)
 
@@ -80,6 +81,7 @@ apply from the first line of code.
 - A grouped Sonos speaker is played through its group's coordinator. Volume is the speaker's own.
 - A Cast device plays through the Default Media Receiver; another sender that takes the device over ends the track. Cast audio devices take FLAC up to 96 kHz, so 88.2 and 96 kHz tracks (and DSD64, converted to 88.2 kHz) go at their own rate; higher rates are halved until they fit.
 - The media server binds to the local address that reaches the speaker on a free port; a firewall that blocks incoming connections on that address stops playback (the speaker reports an error or never starts, which the player reports after 30 seconds).
+- When playback fails because the output cannot be reached, the player stops at the current queue index and emits one output-lost event. It does not try the remaining tracks. A fault in one file is still skipped.
 
 ## Open
 

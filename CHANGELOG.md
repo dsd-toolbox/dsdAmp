@@ -10,6 +10,9 @@ every change to output is listed here with its measured effect.
 
 ### Fixed
 
+- An unreachable output stops the queue once (#94). The player reports that and stays
+  on the current track, instead of failing every later entry. A file that cannot be
+  read is still skipped. No audio output changes.
 - Seeking while the output callback is slow or stalled no longer discards the audio decoded
   after the seek. The callback drops only samples committed before the seek (atomics, no lock
   or allocation on the callback) and keeps samples pushed after that mark. The seek still waits

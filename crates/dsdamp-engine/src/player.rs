@@ -87,6 +87,11 @@ pub enum Event {
         /// Why.
         error: String,
     },
+    /// The output cannot be reached. The queue has stopped on the current track.
+    OutputLost {
+        /// Why the output cannot be reached.
+        error: String,
+    },
     /// The end of the queue was reached.
     QueueEnded,
 }
@@ -301,6 +306,10 @@ impl Core {
                     self.publish();
                     return;
                 }
+                Err(e) if e.is_output_level() => {
+                    self.output_lost(Some(index), &e);
+                    return;
+                }
                 Err(e) => self.emit(&Event::TrackFailed { path, error: e.to_string() }),
             }
             index += 1;
@@ -330,10 +339,23 @@ impl Core {
     }
 
     fn fail(&mut self, e: &Error) {
+        if e.is_output_level() {
+            self.output_lost(self.state.index, e);
+            return;
+        }
         if let Some(path) = self.state.track.as_ref().map(|t| t.path.clone()) {
             self.emit(&Event::TrackFailed { path, error: e.to_string() });
         }
         self.play_from(self.state.index.map_or(0, |i| i + 1));
+    }
+
+    /// Stops on `index` and reports the output failure once. The queue is not advanced.
+    fn output_lost(&mut self, index: Option<usize>, e: &Error) {
+        if let Some(index) = index {
+            self.state.index = Some(index);
+        }
+        self.stop();
+        self.emit(&Event::OutputLost { error: e.to_string() });
     }
 
     fn tick(&mut self) {
