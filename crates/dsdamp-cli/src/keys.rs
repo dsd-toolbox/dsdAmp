@@ -324,16 +324,34 @@ fn display_one(key: &str) -> String {
     .to_string()
 }
 
-/// Help for a front that is not on screen yet: one line per binding, then the
-/// command-line note on the terminal and the skin shortcut list.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the terminal UI and the skin window render this overlay when they are built"
-    )
-)]
-fn overlay(front: &str) -> Result<String, String> {
+/// One binding the keymap names for a key on a front.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Action {
+    /// The action name from the table.
+    pub action: String,
+    /// Seconds for a seek action.
+    pub seek_secs: Option<u32>,
+    /// Quit asks first while audio is playing.
+    pub confirm_if_playing: bool,
+}
+
+/// What `key` does on `front` while `focus` is active. The table is the only key list.
+pub(crate) fn lookup(
+    front: &str,
+    focus: &str,
+    letters_on: bool,
+    key: &str,
+) -> Result<Option<Action>, String> {
+    Ok(find_in(map()?, front, focus, letters_on, key)?.map(|binding| Action {
+        action: binding.action.clone(),
+        seek_secs: binding.seek_secs,
+        confirm_if_playing: binding.confirm_if_playing,
+    }))
+}
+
+/// Help for one front: one line per binding, then the command-line note on the terminal
+/// and the skin shortcut list.
+pub(crate) fn overlay(front: &str) -> Result<String, String> {
     let map = map()?;
     let mut lines: Vec<String> = map
         .bindings
@@ -827,6 +845,8 @@ mod tests {
         assert_eq!(action("tui", "main", false, "ctrl+shift+c"), "pause");
         assert_eq!(action("tui", "playlist", false, "ctrl+left"), "seek-backward");
         assert_eq!(action("tui", "main", true, "ctrl+right"), "seek-forward");
+        assert_eq!(found("tui", "main", true, "ctrl+left").unwrap().seek_secs, Some(10));
+        assert_eq!(found("tui", "main", true, "ctrl+right").unwrap().seek_secs, Some(10));
         assert_eq!(action("tui", "main", false, "ctrl+up"), "volume-up");
         assert_eq!(action("tui", "main", true, "ctrl+down"), "volume-down");
         assert_eq!(action("tui", "main", true, "ctrl+space"), "mark");

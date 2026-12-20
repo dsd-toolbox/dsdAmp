@@ -175,9 +175,10 @@ ISO MP4 are off by default.
 
 ## ratatui 0.30.2
 
-**Verdict: adopt later, in the GPL program only.** `dsdamp-cli` may take the 0.30 line once that
-program is built with Rust 1.88 or newer and `make deny` is run again. It does not go in a
-library. 0.29.0 is not a way to stay on Rust 1.85.
+**Verdict: adopt later, in the GPL program only.** The first terminal UI paints with crossterm
+0.29.0 instead. `dsdamp-cli` may take the 0.30 line once that program is built with Rust 1.88
+or newer and `make deny` is run again. It does not go in a library. 0.29.0 is not a way to stay
+on Rust 1.85.
 
 **Licence.** MIT. The default backend is crossterm 0.29.0, also MIT.
 [crates.io](https://crates.io/crates/ratatui/0.30.2).
@@ -236,6 +237,35 @@ default Windows path and was not in the Linux graph, so the passing run does not
 **Evidence.** [Repository](https://github.com/ratatui/ratatui) ·
 [0.30.2](https://crates.io/crates/ratatui/0.30.2) ·
 [0.29.0](https://crates.io/crates/ratatui/0.29.0)
+
+## crossterm 0.29.0
+
+**Verdict: adopt, in the GPL program only, pinned `=0.29.0`.** The terminal UI uses raw mode,
+the alternate screen, mouse capture, `poll`/`read` and printing lines. It does not call
+`cursor::position` or `supports_keyboard_enhancement`. Bracketed paste is off.
+
+**Licence.** MIT. [crates.io](https://crates.io/crates/crossterm/0.29.0).
+
+**Maintenance.** 0.29.0 was published on 5 April 2025. That is still the crates.io release.
+Issue [1023](https://github.com/crossterm-rs/crossterm/issues/1023) (January 2026, still open
+in December 2026) says later fixes are on the repository and not in this release. Issue
+[1175](https://github.com/crossterm-rs/crossterm/issues/1175) (17 November 2026) had a reply
+the next day. The oldest open bug found in this pass is
+[993](https://github.com/crossterm-rs/crossterm/issues/993) (30 May 2025): an escape-sequence
+read can treat a split reply as a key. That is the cursor-position query, which this program
+does not call. The same class of hang is
+[1133](https://github.com/crossterm-rs/crossterm/issues/1133) and
+[1175](https://github.com/crossterm-rs/crossterm/issues/1175) on the keyboard-enhancement
+query, also not called, and
+[1060](https://github.com/crossterm-rs/crossterm/issues/1060) on bracketed paste, which is not
+enabled. No open report in that pass was audio data loss. The crate is not on the audio path.
+This pass did not read every open bug, so an older one may exist.
+
+**Features.** `events` and `windows` only. `windows` pulls `winapi` 0.3.9 on Windows, whose
+published licence string is `MIT/Apache-2.0`. The Linux graph does not build it.
+
+**Evidence.** [Repository](https://github.com/crossterm-rs/crossterm) ·
+[0.29.0](https://crates.io/crates/crossterm/0.29.0)
 
 ## rtrb 0.4.1
 
