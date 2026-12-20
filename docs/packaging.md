@@ -74,7 +74,7 @@ Finish arguments, and why each one is there:
 | `--device=all` | both | Direct ALSA device nodes, including for native DSD. This is every device node, not only the sound devices. The packaging issue requires it. |
 | `--device=dri` | GUI | The GPU node for the window. `--device=all` already includes it; the manifest names it so the reason is next to the window sockets. |
 | `--socket=pulseaudio` | both | The default ALSA device reaches the host sound server (PulseAudio or PipeWire) |
-| `--socket=wayland`, `--socket=fallback-x11`, `--share=ipc` | GUI | The window on Wayland, and on X11 when Wayland is not there |
+| `--socket=x11`, `--share=ipc` | GUI | The window on X11 (XWayland on Wayland desktops) until native Wayland drag-and-drop works (#209) |
 | `--share=network` | both | Discovery, and network speakers fetching audio from this program. Discovery sends its own SSDP and mDNS packets, so a session bus name is not required. |
 | `home`, `xdg-music`, `xdg-download`, `/run/media`, `/mnt` | both | Files the user names. `home` covers the usual music and downloads folders; the `xdg` paths cover those folders when they sit outside the home directory. Other paths need a local `flatpak override`. |
 | `--own-name=org.freedesktop.ReserveDevice1.*` | both | Reservation names such as `org.freedesktop.ReserveDevice1.Audio0`. Owning the name includes talking to the current owner. |

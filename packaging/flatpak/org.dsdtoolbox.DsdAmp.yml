@@ -18,9 +18,9 @@ finish-args:
   - --device=dri
   # Default ALSA device reaches the host sound server (PulseAudio or PipeWire).
   - --socket=pulseaudio
-  # The window on Wayland, and on X11 when Wayland is not available.
-  - --socket=wayland
-  - --socket=fallback-x11
+  # Force X11 (XWayland on Wayland desktops) until native Wayland drag-and-drop
+  # is supported; winit 0.30 does not deliver drop events on Wayland (#209).
+  - --socket=x11
   - --share=ipc
   # Network speakers fetch audio from this program, and discovery sends its own
   # SSDP and mDNS packets, so a session bus name is not required.
