@@ -19,6 +19,11 @@ network = ["dep:dsdamp-netout"]
 dsdamp-netout = { workspace = true, optional = true }
 dsdamp-engine.workspace = true
 dsdamp-sink.workspace = true
+getrandom.workspace = true
+mdns-sd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true

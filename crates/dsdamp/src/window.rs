@@ -25,11 +25,38 @@ const FRAME: Duration = Duration::from_millis(40);
 
 type Surface = softbuffer::Surface<Rc<Window>, Rc<Window>>;
 
+/// Integer render scale and matching physical window size, derived from one factor
+/// (`zoom * scale_factor`) so the OS window and the rendered frame never disagree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WindowMetrics {
+    /// Physical pixels per layout pixel.
+    scale: u32,
+    /// Window inner size in physical pixels.
+    physical_size: PhysicalSize<u32>,
+}
+
+impl WindowMetrics {
+    fn compute(layout_size: (u32, u32), zoom: f64, scale_factor: f64) -> Self {
+        let sf = if scale_factor.is_finite() && scale_factor > 0.0 { scale_factor } else { 1.0 };
+        let z = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
+        let scale = (sf * z).round().clamp(1.0, 8.0) as u32;
+        Self {
+            scale,
+            physical_size: PhysicalSize::new(
+                layout_size.0.saturating_mul(scale),
+                layout_size.1.saturating_mul(scale),
+            ),
+        }
+    }
+}
+
 struct App {
     session: Session,
     ui: Ui,
     /// Layout pixels per logical pixel (Winamp's "double size").
     zoom: f64,
+    /// Display scale factor reported by the window system (1.0 until known).
+    scale_factor: f64,
     window: Option<Rc<Window>>,
     surface: Option<Surface>,
     frame: Frame,
@@ -43,16 +70,23 @@ struct App {
 }
 
 impl App {
+    fn metrics(&self) -> WindowMetrics {
+        WindowMetrics::compute(self.ui.size(), self.zoom, self.scale_factor)
+    }
+
     /// Physical pixels per layout pixel.
     fn scale(&self) -> u32 {
-        let sf = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
-        (sf * self.zoom).round().clamp(1.0, 8.0) as u32
+        self.metrics().scale
     }
 
     fn physical_size(&self) -> PhysicalSize<u32> {
-        let (w, h) = self.ui.size();
-        let k = self.scale();
-        PhysicalSize::new(w * k, h * k)
+        self.metrics().physical_size
+    }
+
+    /// Updates the display scale factor and returns the matching physical window size.
+    fn apply_scale_factor(&mut self, scale_factor: f64) -> PhysicalSize<u32> {
+        self.scale_factor = scale_factor;
+        self.physical_size()
     }
 
     fn act(&mut self, actions: Vec<Action>, event_loop: &ActiveEventLoop) {
@@ -123,11 +157,13 @@ impl ApplicationHandler<Event> for App {
         if self.window.is_some() {
             return;
         }
+        let initial_sf = event_loop.primary_monitor().map_or(1.0, |m| m.scale_factor());
+        let initial_size = self.apply_scale_factor(initial_sf);
         let attrs = Window::default_attributes()
             .with_title("dsdamp")
             .with_decorations(false)
             .with_resizable(false)
-            .with_inner_size(self.physical_size());
+            .with_inner_size(initial_size);
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Rc::new(w),
             Err(e) => {
@@ -136,8 +172,12 @@ impl ApplicationHandler<Event> for App {
                 return;
             }
         };
-        // Now that the display's scale is known, fit the window to it.
-        let _ = window.request_inner_size(self.physical_size());
+        // Now that the display's scale is known, update it before storing the window so
+        // the inner size and render scale stay derived from the same factor.
+        let actual_size = self.apply_scale_factor(window.scale_factor());
+        if actual_size != initial_size {
+            let _ = window.request_inner_size(actual_size);
+        }
         let surface = softbuffer::Context::new(window.clone()).and_then(|c| Surface::new(&c, window.clone()));
         match surface {
             Ok(s) => self.surface = Some(s),
@@ -162,9 +202,21 @@ impl ApplicationHandler<Event> for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => self.redraw(),
-            WindowEvent::ScaleFactorChanged { .. } => {
+            WindowEvent::Resized(_) => {
                 if let Some(w) = &self.window {
-                    let _ = w.request_inner_size(self.physical_size());
+                    w.request_redraw();
+                }
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, mut inner_size_writer } => {
+                let target = self.apply_scale_factor(scale_factor);
+                let _ = inner_size_writer.request_inner_size(target);
+                if let Some(w) = &self.window {
+                    // On X11, inner_size_writer does not update WM_NORMAL_HINTS for
+                    // non-resizable windows; requesting the size on the window does.
+                    // Gate to X11 to avoid a double configure race on Wayland.
+                    if is_x11(w) {
+                        let _ = w.request_inner_size(target);
+                    }
                     w.request_redraw();
                 }
             }
@@ -242,6 +294,15 @@ impl ApplicationHandler<Event> for App {
     }
 }
 
+/// Whether `window` is backed by X11 (Xlib or XCB).
+fn is_x11(window: &Window) -> bool {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    matches!(
+        window.window_handle().ok().map(|h| h.as_raw()),
+        Some(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_))
+    )
+}
+
 /// Forwards the core's events to the window's event loop, on a thread of its own.
 /// Winamp's keys, from a key press.
 fn key(event: &KeyEvent, modifiers: ModifiersState) -> Option<Key> {
@@ -298,6 +359,7 @@ pub fn run(
         session,
         ui,
         zoom,
+        scale_factor: 1.0,
         window: None,
         surface: None,
         frame: Frame::new(1, 1),
@@ -312,5 +374,72 @@ pub fn run(
     match app.error {
         Some(e) => Err(e.into()),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CLASSIC_STACK: (u32, u32) = (275, 116 + 116 + 232);
+
+    #[test]
+    fn metrics_match_at_standard_and_fractional_scales() {
+        // (zoom, scale_factor, expected_scale)
+        let cases = [
+            (1.0, 1.0, 1),
+            (1.0, 1.25, 1),
+            (1.0, 1.5, 2),
+            (1.0, 2.0, 2),
+            (2.0, 1.0, 2),
+            (2.0, 1.25, 3),
+            (2.0, 1.5, 3),
+            (2.0, 2.0, 4),
+        ];
+        for (zoom, sf, expected_scale) in cases {
+            let m = WindowMetrics::compute(CLASSIC_STACK, zoom, sf);
+            assert_eq!(m.scale, expected_scale, "zoom={zoom} sf={sf}");
+            assert_eq!(
+                m.physical_size,
+                PhysicalSize::new(CLASSIC_STACK.0 * expected_scale, CLASSIC_STACK.1 * expected_scale),
+                "inner size must derive from the same scale as rendering (zoom={zoom} sf={sf})"
+            );
+        }
+    }
+
+    #[test]
+    fn metrics_clamp_and_reject_invalid_factors() {
+        let clamped = WindowMetrics::compute(CLASSIC_STACK, 4.0, 4.0);
+        assert_eq!(clamped.scale, 8);
+        assert_eq!(clamped.physical_size, PhysicalSize::new(CLASSIC_STACK.0 * 8, CLASSIC_STACK.1 * 8));
+
+        for bad in [0.0, -2.0, f64::NAN, f64::INFINITY] {
+            let m = WindowMetrics::compute(CLASSIC_STACK, 2.0, bad);
+            assert_eq!(m.scale, 2, "bad scale_factor={bad}");
+            assert_eq!(m.physical_size, PhysicalSize::new(CLASSIC_STACK.0 * 2, CLASSIC_STACK.1 * 2));
+        }
+
+        let bad_zoom = WindowMetrics::compute(CLASSIC_STACK, f64::NAN, 1.5);
+        assert_eq!(bad_zoom.scale, 2);
+        assert_eq!(bad_zoom.physical_size, PhysicalSize::new(CLASSIC_STACK.0 * 2, CLASSIC_STACK.1 * 2));
+    }
+
+    #[test]
+    fn metrics_cover_window_combinations_and_scale_transitions() {
+        let layouts = [
+            (275, 116),          // main only
+            (275, 116 + 116),    // main + eq
+            (275, 116 + 232),    // main + playlist
+            (275, 14 + 14 + 14), // all shaded
+            CLASSIC_STACK,       // main + eq + playlist
+        ];
+        // Both X11 and Wayland pass scale_factor changes through the same calculation.
+        for layout in layouts {
+            for sf in [1.0, 1.25, 1.5, 2.0, 1.0] {
+                let m = WindowMetrics::compute(layout, 2.0, sf);
+                assert_eq!(m.physical_size.width, layout.0 * m.scale);
+                assert_eq!(m.physical_size.height, layout.1 * m.scale);
+            }
+        }
     }
 }

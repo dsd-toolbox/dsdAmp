@@ -7,7 +7,7 @@ mod ui;
 mod window;
 
 use clap::{Parser, ValueEnum};
-use dsdamp_control::{Command, Session, outputs};
+use dsdamp_control::{Command, SacdArea, Session, outputs};
 use dsdamp_skin::Skin;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -27,8 +27,29 @@ struct Cli {
     /// Size of the windows: 1 is Winamp's original size, 2 its double size.
     #[arg(long, default_value_t = 2.0)]
     zoom: f64,
-    /// DSF, DFF, WAV or FLAC files to play. Files dropped on the window play too.
+    /// Which area to read from SACD ISO images.
+    #[arg(long, value_enum, default_value_t = Area::Stereo)]
+    area: Area,
+    /// DSF, DFF, WAV, FLAC or SACD ISO files to play. Files dropped on the window play too.
     files: Vec<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum Area {
+    /// Two-channel stereo area.
+    #[default]
+    Stereo,
+    /// Multichannel area, when the disc has one.
+    Multichannel,
+}
+
+impl Area {
+    fn sacd_area(self) -> SacdArea {
+        match self {
+            Area::Stereo => SacdArea::Stereo,
+            Area::Multichannel => SacdArea::Multichannel,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -60,12 +81,22 @@ fn load_skin(path: Option<&PathBuf>) -> Result<Skin, Box<dyn std::error::Error>>
     Ok(skin)
 }
 
+/// Unmodified Liberation Sans (SIL OFL 1.1; see `LICENSES/OFL-1.1-LiberationSans.txt`).
+/// Embedded directly so playlist text always renders in every package (Flatpak, RPM,
+/// deb, MSI, zip) regardless of which fonts are installed on the host.
+const BUNDLED_REGULAR: &[u8] = include_bytes!("../assets/LiberationSans-Regular.ttf");
+const BUNDLED_BOLD: &[u8] = include_bytes!("../assets/LiberationSans-Bold.ttf");
+
+/// Installs the bundled default font (falling back to system fonts only if installation
+/// failed). Returns whether a font is installed afterwards.
+fn install_default_font() -> bool {
+    dsdamp_skin::font::install(BUNDLED_REGULAR, BUNDLED_BOLD) || dsdamp_skin::font::install_system()
+}
+
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let skin = load_skin(cli.skin.as_ref())?;
-    if !dsdamp_skin::font::install_system() {
-        eprintln!(
-            "dsdamp: no system font found (Liberation Sans, Arial or DejaVu Sans): playlist text is hidden"
-        );
+    if !install_default_font() {
+        eprintln!("dsdamp: no font could be installed: playlist text is hidden");
     }
     let renderer = match cli.output {
         Output::System => outputs::system(),
@@ -76,6 +107,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let session = Session::start(renderer)?;
     // Subscribed before the first command, so no state change is missed.
     let events = session.subscribe();
+    session.send(Command::SetSacdArea(cli.area.sacd_area()))?;
     if !cli.files.is_empty() {
         session.send(Command::Open(cli.files))?;
     }
@@ -89,6 +121,54 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("dsdamp: {e}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dsdamp_control::{Event, State, Status};
+    use dsdamp_skin::{Frame, font};
+
+    #[test]
+    fn bundled_font_renders_playlist_text_without_system_fonts() {
+        // Installs strictly from the embedded bytes; never reads host font paths.
+        let _ = font::install(BUNDLED_REGULAR, BUNDLED_BOLD);
+        for text in ["01. Test Track", "Łódź Şişli Café"] {
+            assert!(font::measure(text, 9.5, false) > 0, "regular measure failed for {text:?}");
+            assert!(font::measure(text, 9.5, true) > 0, "bold measure failed for {text:?}");
+        }
+
+        // Render an empty playlist vs a populated one and verify text pixels appear.
+        let mut empty_ui = ui::Ui::new(Skin::default_skin(), State::default());
+        let mut filled_ui = ui::Ui::new(Skin::default_skin(), State::default());
+        let mut state = State::default();
+        state.queue = vec!["/music/01 - Bundled Font Test.flac".into()];
+        state.index = Some(0);
+        state.status = Status::Stopped;
+        filled_ui.event(Event::State(state));
+        // Keep focus identical on both frames.
+        empty_ui.focus(true);
+        filled_ui.focus(true);
+
+        for scale in [1, 2] {
+            let mut empty_frame = Frame::new(1, 1);
+            empty_frame.set_scale(scale);
+            empty_ui.render(&mut empty_frame);
+
+            let mut filled_frame = Frame::new(1, 1);
+            filled_frame.set_scale(scale);
+            filled_ui.render(&mut filled_frame);
+
+            assert_eq!(empty_frame.width, filled_frame.width);
+            assert_eq!(empty_frame.height, filled_frame.height);
+            let diff_pixels =
+                empty_frame.pixels.iter().zip(&filled_frame.pixels).filter(|(a, b)| a != b).count();
+            assert!(
+                diff_pixels > 20 * scale as usize,
+                "expected playlist text ink pixels at scale {scale}, got {diff_pixels}"
+            );
         }
     }
 }

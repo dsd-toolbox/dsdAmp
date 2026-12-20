@@ -15,6 +15,8 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   draft GitHub Release with them; a maintainer publishes the draft.
   The release 1.0 stand-ins are `.github/workflows/release-plan.yml` (nightly and manual
   dispatch). They are not a DAC, and not part of `make check`. The plan is `docs/release-1.0.md`.
+  The macOS PCM build is `.github/workflows/macos-pcm.yml` (nightly and manual dispatch, on
+  macos-latest). It is a CoreAudio stand-in, not a DAC, and not part of `make check`.
   A pull request that changes only documentation (Markdown, `docs/`, licence texts) skips the
   build, test, MSRV, cargo-deny and CodeQL work (`.github/scripts/changes.sh`); the required
   checks still report as passed. Workflow changes always run everything.

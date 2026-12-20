@@ -215,8 +215,12 @@ impl Ui {
     fn title(&self) -> String {
         let Some(t) = &self.state.track else { return String::new() };
         let n = self.state.index.map_or(String::new(), |i| format!("{}. ", i + 1));
+        let label = match &t.artist {
+            Some(a) if !a.is_empty() => format!("{a} - {}", t.title),
+            _ => t.title.clone(),
+        };
         let note = format_note(t).map_or(String::new(), |f| format!(" [{f}]"));
-        format!("{n}{} ({}){note}", t.title, clock(t.duration()))
+        format!("{n}{label} ({}){note}", clock(t.duration()))
     }
 
     fn slid(&self, c: Press) -> Option<f32> {
@@ -304,10 +308,18 @@ impl Ui {
             .queue
             .iter()
             .map(|p| {
-                let name = p
-                    .file_stem()
-                    .map_or_else(|| p.display().to_string(), |s| s.to_string_lossy().into_owned());
-                playlist_window::Track { title: name, length: String::new() }
+                if let Some(meta) = self.state.queue_meta.get(p) {
+                    let title = match &meta.artist {
+                        Some(a) if !a.is_empty() => format!("{a} - {}", meta.title),
+                        _ => meta.title.clone(),
+                    };
+                    playlist_window::Track { title, length: clock(meta.duration) }
+                } else {
+                    let name = p
+                        .file_stem()
+                        .map_or_else(|| p.display().to_string(), |s| s.to_string_lossy().into_owned());
+                    playlist_window::Track { title: name, length: String::new() }
+                }
             })
             .collect();
         let mut v = playlist_window::View {
@@ -1070,5 +1082,22 @@ mod tests {
     fn clock_formats() {
         assert_eq!(clock(Duration::from_secs(83)), "1:23");
         assert_eq!(clock(Duration::from_secs(5000)), "1:23:20");
+    }
+
+    #[test]
+    fn playlist_uses_queue_meta_for_sacd_tracks() {
+        let mut ui = ui();
+        let path: std::path::PathBuf = "/music/disc.iso#sacd:stereo:1".into();
+        let mut state = State::default();
+        state.queue = vec![path.clone()];
+        state.queue_meta.insert(
+            path,
+            dsdamp_control::QueueMeta::new("Opening", Some("Soloist".to_owned()), Duration::from_secs(125)),
+        );
+        ui.event(Event::State(state));
+        let view = ui.playlist_view();
+        assert_eq!(view.tracks.len(), 1);
+        assert_eq!(view.tracks[0].title, "Soloist - Opening");
+        assert_eq!(view.tracks[0].length, "2:05");
     }
 }

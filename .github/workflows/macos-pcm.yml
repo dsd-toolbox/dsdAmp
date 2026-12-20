@@ -1,0 +1,70 @@
+# macOS PCM build through CoreAudio (#67). Nightly and manual dispatch only.
+# Pull requests already test on macos-15. This job is the macos-latest build, and
+# it opens the default output for a short PCM buffer when the runner has one.
+#
+# Software stand-in. CoreAudio's shared output is not a DAC. DoP frames are not
+# in this tree yet (#9). A real DAC adds a DoP listen. Native DSD on macOS stays
+# after 1.0. CoreAudio does not offer native DSD (#7).
+name: macos-pcm
+
+on:
+  schedule:
+    - cron: "23 5 * * *" # nightly, 05:23 UTC
+  workflow_dispatch:
+
+# One macOS nightly at a time. Do not cancel a running build.
+concurrency:
+  group: macos-pcm
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The pinned stable toolchain for CI and releases (bumped by a pull request). Same as ci.yml.
+  RUST_STABLE: 1.100.0
+
+jobs:
+  pcm:
+    name: PCM build (CoreAudio stand-in)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_STABLE" --profile minimal
+          rustup default "$RUST_STABLE"
+          rustc -vV
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          prefix-key: v0-rust-macos-pcm
+      - name: Tests
+        run: cargo test --workspace --locked
+      - name: Release build of dsdamp-cli
+        run: cargo build --release --locked -p dsdamp-cli
+      - name: Open the default output for a short PCM buffer
+        run: |
+          cargo test -p dsdamp-sink --features cpal --locked -- --ignored system::device_test::default_device_accepts_a_short_pcm_buffer --exact --nocapture | tee device-open.txt
+          grep -E 'played |no default output device' device-open.txt
+          {
+            echo "## macOS PCM (software stand-in)"
+            echo
+            echo "\`dsdamp-cli\` built on macos-latest. CoreAudio's shared output is not a DAC."
+            echo "DoP frames are not in this build (#9). A real DAC adds a DoP listen (#7)."
+            echo "Native DSD on macOS stays after 1.0. CoreAudio does not offer it."
+            echo
+            echo '```'
+            cat device-open.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsdamp-cli-macos-pcm
+          path: target/release/dsdamp-cli
+          if-no-files-found: error
+          retention-days: 14
