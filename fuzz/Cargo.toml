@@ -15,11 +15,19 @@ libfuzzer-sys = "0.4"
 # Same pin as the workspace (Cargo.toml): the seed generator writes files with its writers.
 dsd2pcm = { version = "=0.2.1", default-features = false, features = ["flac"] }
 dsdamp-engine = { path = "../crates/dsdamp-engine" }
+dsdamp-sink = { path = "../crates/dsdamp-sink" }
 dsdamp-netout = { path = "../crates/dsdamp-netout" }
 dsdamp-net = { path = "../crates/dsdamp-net" }
 dsdamp-skin = { path = "../crates/dsdamp-skin" }
 # Same version as the workspace (Cargo.toml): the seed generator writes the skins' bitmaps.
 image = { version = "0.25.9", default-features = false, features = ["bmp", "png"] }
+
+[[bin]]
+name = "dsd_pack"
+path = "fuzz_targets/dsd_pack.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "http_request"

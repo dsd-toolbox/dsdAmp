@@ -199,6 +199,7 @@ context = "window"
 keys = ["ctrl+left"]
 action = "seek-backward"
 help = "seek backward"
+seek_secs = 10
 
 [[binding]]
 front = "tui"
@@ -206,6 +207,7 @@ context = "window"
 keys = ["ctrl+right"]
 action = "seek-forward"
 help = "seek forward"
+seek_secs = 10
 
 [[binding]]
 front = "tui"
