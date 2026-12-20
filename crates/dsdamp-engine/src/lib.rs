@@ -14,6 +14,9 @@
 //! - [`renderer`]: where a track plays; [`renderer::LocalRenderer`] feeds a
 //!   `dsdamp_sink::pcm::PcmSink`.
 //! - [`player`]: the queue and transport on its own thread, its state and events.
+//! - [`upsample`]: opt-in live conversion to DSD128–DSD1024 through dsd-upsample.
+//!   Playback does not use it. The bytes are counted and dropped; that stands in
+//!   for a DAC.
 //!
 //! Converted audio is always labelled as converted ([`source::TrackInfo::converted`]); this
 //! path makes no bit-perfect claim.
@@ -28,5 +31,6 @@ pub mod renderer;
 pub mod resample;
 pub mod sacd;
 pub mod source;
+pub mod upsample;
 
 pub use error::{Error, Result};

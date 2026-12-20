@@ -6,6 +6,10 @@
 changes when a command or a state field changes meaning. Old commands keep their meaning.
 `Command`, `State`, `Event`, `Repeat` and `Delivery` are `#[non_exhaustive]`.
 
+`convert` is a function, not a command. It does not change this version. It turns one file into
+DSD and drops the bytes after counting them. The count stands in for a DAC. A real DAC adds bit
+order, channel mapping and the USB path. Playback is unchanged.
+
 ## Version 1
 
 Version 0 is play, pause, stop, next, previous, seek and `Open`. Version 1 adds the queue,

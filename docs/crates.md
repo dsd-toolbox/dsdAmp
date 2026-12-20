@@ -493,6 +493,20 @@ now depends on it directly so a pairing secret is drawn from the operating syste
 parser of audio or of network payloads. The rust-random project maintains it; 0.2.17 is the
 current 0.2 release and is the copy ring 0.17.14 already links.
 
+## dsd-upsample 0.2.0
+
+**Verdict: adopt the published crate**, pinned `=0.2.0`, for opt-in conversion only. MIT OR
+Apache-2.0. Released 16 December 2026. It is a toolbox crate. Its rust-version is 1.83, under
+this workspace's 1.85.
+
+**Open issues checked 20 December 2026.** Real-time streaming (no allocation, cancel at a block
+boundary, a per-channel constructor) is still open. An emit error drops that push's output and
+the stream carries on; our callback always returns success and appends, and a failed push drops
+the stream. No release after 0.2.0. The unpublished main uses dsd2pcm 0.2, which this pin does
+not. `cargo deny` skips the second `dsd2pcm` 0.1 until a release moves.
+
+Playback does not call it. The null consumer stands in for a DAC. A real DAC adds bit order,
+channel mapping and the USB path. This pin makes no real-time claim.
 ## GUI crates (dsdamp)
 
 Checked on 19 December 2026 for the skinned window (#15). Program-only dependencies of

@@ -6,6 +6,7 @@ mod keys;
 mod mpd_cmd;
 mod remote_cmd;
 mod tui;
+mod upsample;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use dsdamp_control::{Command, Event, Renderer, SacdArea, Session, State, Status, outputs, sacd};
@@ -74,6 +75,17 @@ enum Cmd {
         /// DSF, DFF, WAV, FLAC or SACD ISO files.
         #[arg(required = true)]
         files: Vec<PathBuf>,
+    },
+    /// Convert one file to DSD and drop the bytes. This stands in for a DAC.
+    Convert {
+        /// DSD rate: 128, 256, 512 or 1024.
+        #[arg(long, default_value_t = 128)]
+        rate: u32,
+        /// Volume in dB. 0 leaves the library headroom. Negative values attenuate.
+        #[arg(long, default_value_t = 0.0)]
+        volume: f64,
+        /// One DSF, DFF, WAV or FLAC file.
+        file: PathBuf,
     },
     /// Listen for a remote front end. Prints the address and the pairing code.
     /// The default bind is the loopback interface. `--advertise` publishes mDNS.
@@ -169,6 +181,7 @@ fn main() -> ExitCode {
         Cmd::Tui { output, device, area, files } => tui_session(output, device.as_deref(), area, files),
         Cmd::Speakers { slimproto } => speakers(slimproto),
         Cmd::Info { area, files } => info(area, &files),
+        Cmd::Convert { rate, volume, file } => upsample::convert(rate, volume, &file),
         Cmd::Serve { output, device, bind, code, advertise } => {
             serve(output, device.as_deref(), &bind, code.as_deref(), advertise.as_deref())
         }

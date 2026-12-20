@@ -38,6 +38,9 @@ dsdamp-control = { path = "crates/dsdamp-control" }
 dsdamp-netout = { path = "crates/dsdamp-netout" }
 dsdamp-net = { path = "crates/dsdamp-net" }
 dsd2pcm = { version = "=0.2.1", default-features = false, features = ["flac"] }
+# Published 0.2.0 still depends on dsd2pcm 0.1. The duplicate is a cargo-deny skip until a
+# dsd-upsample release uses dsd2pcm 0.2. Do not depend on an unpublished git revision.
+dsd-upsample = { version = "=0.2.0" }
 scarletbook = { version = "=1.3.4", default-features = false }
 rtrb = "0.4.1"
 cpal = { version = "0.18.2", default-features = false }

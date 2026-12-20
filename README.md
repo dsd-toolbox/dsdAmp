@@ -73,6 +73,12 @@ and above stay refused until a newer dsd2pcm can convert them (this build conver
 If the output cannot be reached, playback stops on the current track and reports that once;
 it does not fail the rest of the queue. A file that cannot be read is still skipped.
 
+`convert` turns one file into DSD128, DSD256, DSD512 or DSD1024 and drops the bytes after
+counting them (`cargo run -p dsdamp-cli -- convert --rate 128 track.flac`). Playback is
+unchanged. The null consumer stands in for a DAC. A real DAC adds bit order, channel mapping
+and the USB path. This build does not claim real-time DSD1024: the published converter still
+allocates on each push.
+
 A track can be any path the operating system can read, including an SMB or NFS mount and a
 sacdfs mount. The player does not contain those clients. A reader thread keeps about five
 seconds of audio buffered, and never more than 32 MiB. `State.feed` counts the waits that

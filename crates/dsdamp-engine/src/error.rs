@@ -10,6 +10,9 @@ pub enum Error {
     /// A file could not be opened.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// dsd-upsample refused the conversion, or a conversion thread stopped.
+    #[error("upsample: {0}")]
+    Upsample(String),
     /// The read-ahead reader failed or stopped.
     #[error("read-ahead: {0}")]
     Feed(String),
@@ -61,6 +64,7 @@ mod tests {
         assert!(!Error::Output(dsdamp_sink::Error::Cancelled).is_output_level());
         assert!(!Error::Renderer("the device refused the track".to_owned()).is_output_level());
         assert!(!Error::Cancelled.is_output_level());
+        assert!(!Error::Upsample("the stream takes PCM".to_owned()).is_output_level());
         let refused = std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "refused");
         assert!(!Error::Io(refused).is_output_level());
     }

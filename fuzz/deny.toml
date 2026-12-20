@@ -42,6 +42,7 @@ multiple-versions = "deny"
 wildcards = "deny"
 allow-wildcard-paths = true
 skip = [
+    { crate = "dsd2pcm@0.1", reason = "dsd-upsample 0.2.0 on crates.io still depends on dsd2pcm 0.1.2; dsdamp pins dsd2pcm 0.2.1. Remove this when a dsd-upsample release uses 0.2." },
     # cpal 0.18.2's tree. Each is a second version that cpal (or rubato's proc macro) pulls in
     # next to the one our other crates use; remove an entry when cpal or rubato moves on.
     { crate = "syn@2", reason = "cpal (jni-sys-macros, num-derive, num_enum_derive, windows-implement) and rubato's visibility use syn 2; thiserror 2 and clap_derive use syn 3" },

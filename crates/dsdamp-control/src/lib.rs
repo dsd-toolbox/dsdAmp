@@ -89,6 +89,16 @@ pub fn probe(path: &Path) -> Result<TrackInfo> {
     dsdamp_engine::source::open(path).map(|s| s.info().clone())
 }
 
+pub use dsdamp_engine::upsample::{ConvertStats, DsdRate};
+
+/// Converts `path` to DSD and drops the bytes after counting them.
+///
+/// This is not a versioned [`Command`]. Playback is unchanged. The count stands
+/// in for a DAC: a real DAC adds bit order, channel mapping and the USB path.
+pub fn convert(path: &Path, rate: DsdRate, volume_db: f64) -> Result<ConvertStats> {
+    dsdamp_engine::upsample::convert_file(path, rate, volume_db)
+}
+
 /// The renderers a front end can choose from.
 pub mod outputs {
     use super::Renderer;

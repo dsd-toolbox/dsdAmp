@@ -52,6 +52,7 @@ skip = [
     { crate = "windows-link@0.2", reason = "cpal's Windows backend and the windows crates use different windows-link releases" },
     # The network outputs (dsdamp-netout): rustls with the ring provider.
     { crate = "windows-sys@0.52", reason = "ring 0.17 (rustls's crypto provider, Cast control) uses windows-sys 0.52; the rest of the tree uses 0.61" },
+    { crate = "dsd2pcm@0.1", reason = "dsd-upsample 0.2.0 on crates.io still depends on dsd2pcm 0.1.2; dsdamp pins dsd2pcm 0.2.1. Remove this when a dsd-upsample release uses 0.2." },
     # The GUI (dsdamp): winit 0.30, the last release within the workspace MSRV. Each is an older
     # release winit's platform crates use next to the one cpal or the rest use; remove an entry
     # when winit 0.31 is out and within the MSRV.
