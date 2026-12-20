@@ -1,17 +1,18 @@
 //! Super Audio CD (SACD) ISO images read through `scarletbook`.
 //!
-//! Plain DSD and DST-compressed areas are decoded to DSD64 bytes by `scarletbook`, then
-//! converted to 24-bit PCM at 88.2 kHz by `dsd2pcm` (the same path as DSF and DFF while this
-//! engine delivers PCM). Contiguous tracks share their boundary frame as left/right FIR
-//! neighbour so playback across track boundaries has no seam.
+//! Plain DSD and DST-compressed areas are decoded on the fly to MSB-first planar DSD64 bytes
+//! via [`SacdDsdStream`] (which implements both `dsd2pcm::io::DsdRead` and
+//! [`crate::source::DsdStream`]). There is no ISO-specific DSD-to-PCM conversion: ISO tracks
+//! enter the exact same DSD path as DSF and DFF files in [`crate::source`]. Contiguous tracks
+//! expose their adjacent frames as optional FIR neighbours so PCM fallback conversion across
+//! track boundaries has no seam.
 
 use crate::error::{Error, Result};
-use crate::source::{Container, Encoding, Source, TrackInfo};
-use dsd2pcm::frames::{Converter, FRAME_BYTES_PER_CHANNEL, PcmConfig, PcmOut, Run};
-use dsd2pcm::{Cutoff, PcmRate};
+use crate::source::{Container, DsdStream, Encoding, TrackInfo};
+use dsd2pcm::frames::FRAME_BYTES_PER_CHANNEL;
+use dsd2pcm::io::{DsdInfo, DsdRead, MAX_CHUNK};
 use scarletbook::toc::{Area, Toc, Track};
 use scarletbook::{CursorOptions, Disc, FrameSpan, IndexOptions, Slot, TrackAudioCursor};
-use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
@@ -20,13 +21,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// DSD64 sample rate (SACD always stores DSD64).
-const DSD64: u32 = 2_822_400;
+pub(crate) const DSD64: u32 = 2_822_400;
 /// SACD frames per second.
 const FRAMES_PER_SEC: f64 = 75.0;
-/// Frames converted per call: about 0.1 s of audio.
-const RUN_FRAMES: usize = 8;
-/// Full scale of dsd2pcm's 24-bit output.
-const I24_SCALE: f32 = 8_388_608.0;
 /// Most tracks accepted from a TOC (hostile-image guard; SACD defines at most 255).
 const MAX_TRACKS: usize = 255;
 /// Marker separating an ISO path from its area and 1-based track number in queue entries.
@@ -185,34 +182,9 @@ pub fn list_tracks(path: &Path, area_choice: SacdArea) -> Result<Vec<SacdTrackMe
     Ok(tracks)
 }
 
-/// Opens a track's decoded DSD bytes directly from `iso`, with DST already decoded to DSD by
-/// `scarletbook`. Each returned frame holds `channels * 4704` interleaved DSD bytes.
-pub fn open_track_dsd(
-    iso: &Path,
-    area_choice: SacdArea,
-    track_number: u32,
-) -> Result<(SacdTrackMeta, Vec<Vec<u8>>)> {
-    let mut disc = open_disc(iso)?;
-    let slot = area_choice.slot();
-    let area = find_area(disc.toc(), area_choice)?;
-    let tr = area
-        .track(track_number)
-        .ok_or_else(|| Error::Unsupported(format!("SACD track {track_number} not found")))?;
-    let meta = track_meta(iso, disc.toc(), area, area_choice, tr);
-    let mut iter = disc
-        .track_audio(slot, track_number)
-        .map_err(|e| Error::Unsupported(format!("cannot read SACD track {track_number}: {e}")))?;
-    let mut frames = Vec::new();
-    for item in &mut iter {
-        let frame =
-            item.map_err(|e| Error::Unsupported(format!("SACD read error on track {track_number}: {e}")))?;
-        frames.push(frame.data);
-    }
-    Ok((meta, frames))
-}
-
-/// Opens one track of a SACD ISO for playback as interleaved `f32` PCM at 88.2 kHz.
-pub(crate) fn open_track(iso: &Path, area_choice: SacdArea, track_number: u32) -> Result<Box<dyn Source>> {
+/// Opens a track of `iso` as an on-the-fly, streaming MSB-first planar DSD64 reader with DST
+/// decoded to DSD by `scarletbook`. No PCM converter is constructed.
+pub fn open_dsd_stream(iso: &Path, area_choice: SacdArea, track_number: u32) -> Result<SacdDsdStream> {
     let mut disc = open_disc(iso)?;
     let slot = area_choice.slot();
     let (meta, start_frame, duration_frames, has_prev, has_next) = {
@@ -239,99 +211,83 @@ pub(crate) fn open_track(iso: &Path, area_choice: SacdArea, track_number: u32) -
         return Err(Error::Unsupported(format!("SACD track {track_number} is empty")));
     }
     let _ = disc.enable_seek_index(slot, IndexOptions::default());
-    let rate = PcmRate::Hz88200;
-    let conv = Converter::new(PcmConfig::new(rate, Cutoff::Standard, channels))?;
-    let per_frame = conv.samples_per_frame() as u64;
-    let total_pcm_frames = u64::from(duration_frames) * per_frame;
     let dsd_samples_per_frame = (FRAME_BYTES_PER_CHANNEL as u64) * 8;
-    debug_assert_eq!(
-        dsd2pcm::decimator::output_len(u64::from(duration_frames) * dsd_samples_per_frame, rate),
-        total_pcm_frames
-    );
-    let info = TrackInfo {
+    let total_samples = u64::from(duration_frames) * dsd_samples_per_frame;
+    let track_info = TrackInfo {
         path: meta.path,
         title: meta.title,
         artist: meta.artist,
         container: Container::SacdIso,
         encoding: Encoding::Dsd { rate: DSD64 },
         channels: meta.channels,
-        rate: rate.hz(),
-        frames: total_pcm_frames,
-        converted: true,
+        rate: DSD64,
+        frames: total_samples,
+        converted: false,
         bit_depth: Some(1),
         bit_rate_bps: u64::from(DSD64).checked_mul(u64::from(meta.channels)),
     };
-    let mut src = SacdSource {
+    let mut stream = SacdDsdStream {
         disc,
         slot,
         cursor: None,
-        conv,
-        info,
+        dsd_info: DsdInfo::new(meta.channels, DSD64, total_samples),
+        track_info,
         channels: usize::from(channels),
         track_start: start_frame,
         track_duration: duration_frames,
         has_prev,
         has_next,
-        queue: VecDeque::new(),
-        prev: None,
-        after: None,
-        pcm: Vec::new(),
         frames_left: u64::from(duration_frames),
-        left: total_pcm_frames,
-        eof: false,
-        stash: Vec::new(),
-        stash_off: 0,
+        pending: Vec::new(),
+        pending_off: 0,
+        after: None,
+        after_read: false,
     };
-    src.reset_cursor(0)?;
-    Ok(Box::new(src))
+    stream.open_cursor(0, false)?;
+    Ok(stream)
 }
 
-/// One track from a SACD ISO, decoded from DST (if needed) by `scarletbook` and converted to
-/// PCM at 88.2 kHz by `dsd2pcm`, borrowing adjacent frames on contiguous tracks for gapless
-/// conversion across track boundaries.
-struct SacdSource {
+/// On-the-fly streaming reader for one SACD ISO track delivering MSB-first planar DSD64 bytes
+/// (with DST decoded to DSD by `scarletbook`).
+pub struct SacdDsdStream {
     disc: Disc<BufReader<File>>,
     slot: Slot,
     cursor: Option<TrackAudioCursor>,
-    conv: Converter,
-    info: TrackInfo,
+    dsd_info: DsdInfo,
+    track_info: TrackInfo,
     channels: usize,
     track_start: u32,
     track_duration: u32,
     has_prev: bool,
     has_next: bool,
-    /// Decoded DSD frames belonging to this track, queued for conversion.
-    queue: VecDeque<Vec<u8>>,
-    /// Frame immediately before the next conversion run (left FIR neighbour).
-    prev: Option<Vec<u8>>,
-    /// Frame immediately after this track's last frame (right FIR neighbour only).
-    after: Option<Vec<u8>>,
-    /// Reusable converter output buffer.
-    pcm: Vec<i32>,
-    /// This track's remaining DSD frames not yet read from `cursor`.
+    /// Remaining track DSD frames not yet pulled from `cursor`.
     frames_left: u64,
-    /// Remaining PCM frames to deliver.
-    left: u64,
-    /// No more DSD frames remain to read (for this track and any trailing neighbour).
-    eof: bool,
-    /// Leftover interleaved PCM frames after a sub-frame seek.
-    stash: Vec<f32>,
-    stash_off: usize,
+    /// Current decoded interleaved DSD frame (`channels * 4704` bytes).
+    pending: Vec<u8>,
+    /// Next byte-per-channel offset within `pending`.
+    pending_off: usize,
+    /// Cached first frame of the next contiguous track (FIR neighbour only).
+    after: Option<Vec<u8>>,
+    after_read: bool,
 }
 
-impl fmt::Debug for SacdSource {
+impl fmt::Debug for SacdDsdStream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SacdSource").field("info", &self.info).finish_non_exhaustive()
+        f.debug_struct("SacdDsdStream").field("info", &self.track_info).finish_non_exhaustive()
     }
 }
 
-impl SacdSource {
+impl SacdDsdStream {
+    /// Raw DSD stream metadata (`converted: false`).
+    pub fn track_info(&self) -> &TrackInfo {
+        &self.track_info
+    }
+
     fn next_dsd_frame(&mut self) -> Result<Option<Vec<u8>>> {
         let Some(cursor) = self.cursor.as_mut() else {
             return Ok(None);
         };
-        let frame = cursor.next_frame(self.disc.image_mut());
-        match frame {
+        match cursor.next_frame(self.disc.image_mut()) {
             Some(Ok(f)) => {
                 let expected = FRAME_BYTES_PER_CHANNEL * self.channels;
                 if f.data.len() != expected {
@@ -347,24 +303,19 @@ impl SacdSource {
         }
     }
 
-    fn reset_cursor(&mut self, dsd_frame: u32) -> Result<()> {
+    fn open_cursor(&mut self, dsd_frame: u32, include_prev: bool) -> Result<Option<Vec<u8>>> {
         if let Some(mut old) = self.cursor.take() {
             self.disc.absorb_seek_checkpoints(&mut old);
         }
-        self.queue.clear();
-        self.prev = None;
+        self.pending.clear();
+        self.pending_off = 0;
         self.after = None;
-        self.stash.clear();
-        self.stash_off = 0;
-        let per_frame = self.conv.samples_per_frame() as u64;
+        self.after_read = false;
         if dsd_frame >= self.track_duration {
             self.frames_left = 0;
-            self.left = 0;
-            self.eof = true;
-            return Ok(());
+            return Ok(None);
         }
-        let need_prev = dsd_frame > 0 || self.has_prev;
-        let range_start = if need_prev {
+        let range_start = if include_prev {
             self.track_start.saturating_add(dsd_frame).saturating_sub(1)
         } else {
             self.track_start.saturating_add(dsd_frame)
@@ -377,92 +328,100 @@ impl SacdSource {
             .map_err(|e| Error::Unsupported(format!("cannot seek SACD track: {e}")))?;
         self.cursor = Some(cursor);
         self.frames_left = u64::from(self.track_duration - dsd_frame);
-        self.left = self.info.frames.saturating_sub(u64::from(dsd_frame) * per_frame);
-        self.eof = false;
-        if need_prev {
-            self.prev = self.next_dsd_frame()?;
-        }
-        Ok(())
+        if include_prev { self.next_dsd_frame() } else { Ok(None) }
     }
 
-    fn fill_queue(&mut self) -> Result<()> {
-        while !self.eof && self.queue.len() <= RUN_FRAMES {
-            if self.frames_left > 0 {
+    fn read_planar(&mut self, max_bytes: usize, out: &mut [Vec<u8>]) -> Result<usize> {
+        let ch = self.channels;
+        if out.len() < ch {
+            return Err(Error::Unsupported(format!(
+                "DSD output slice has {} channels, expected at least {ch}",
+                out.len()
+            )));
+        }
+        let limit = max_bytes.min(MAX_CHUNK);
+        let mut appended = 0usize;
+        while appended < limit {
+            if self.pending_off * ch >= self.pending.len() {
+                if self.frames_left == 0 {
+                    break;
+                }
                 match self.next_dsd_frame()? {
                     Some(data) => {
-                        self.queue.push_back(data);
+                        self.pending = data;
+                        self.pending_off = 0;
                         self.frames_left -= 1;
                     }
                     None => {
-                        self.eof = true;
+                        self.frames_left = 0;
                         break;
                     }
                 }
-            } else {
-                if self.has_next {
-                    self.after = self.next_dsd_frame()?;
-                }
-                self.eof = true;
-                break;
             }
+            let avail = (self.pending.len() / ch).saturating_sub(self.pending_off);
+            let take = avail.min(limit - appended);
+            for buf in out.iter_mut().take(ch) {
+                buf.reserve(take);
+            }
+            let start = self.pending_off;
+            for k in start..start + take {
+                let base = k * ch;
+                for (c, buf) in out.iter_mut().take(ch).enumerate() {
+                    buf.push(self.pending[base + c]);
+                }
+            }
+            self.pending_off += take;
+            appended += take;
         }
-        Ok(())
+        Ok(appended)
     }
 }
 
-impl Source for SacdSource {
+impl DsdRead for SacdDsdStream {
+    fn info(&self) -> DsdInfo {
+        self.dsd_info
+    }
+
+    fn read_bytes(&mut self, max_bytes: usize, out: &mut [Vec<u8>]) -> dsd2pcm::Result<usize> {
+        self.read_planar(max_bytes, out).map_err(|e| dsd2pcm::Error::Io(std::io::Error::other(e)))
+    }
+}
+
+impl DsdStream for SacdDsdStream {
     fn info(&self) -> &TrackInfo {
-        &self.info
+        &self.track_info
     }
 
-    fn read(&mut self, out: &mut Vec<f32>) -> Result<usize> {
-        if self.stash_off < self.stash.len() {
-            let slice = &self.stash[self.stash_off..];
-            let frames = slice.len() / self.channels;
-            out.extend_from_slice(slice);
-            self.stash.clear();
-            self.stash_off = 0;
-            return Ok(frames);
-        }
-        self.fill_queue()?;
-        if self.queue.is_empty() || self.left == 0 {
-            return Ok(0);
-        }
-        let n = self.queue.len().min(RUN_FRAMES);
-        let per_frame = self.conv.samples_per_frame();
-        self.pcm.resize(n * per_frame * self.channels, 0);
-        {
-            let run: Vec<&[u8]> = self.queue.iter().take(n).map(Vec::as_slice).collect();
-            let right = self.queue.get(n).or(self.after.as_ref()).map(Vec::as_slice);
-            let run = Run::new(&run[..]).with_before(self.prev.as_deref()).with_after(right);
-            self.conv.convert(run, PcmOut::I32(&mut self.pcm), None)?;
-        }
-        for _ in 0..n {
-            self.prev = self.queue.pop_front();
-        }
-        let frames = ((n * per_frame) as u64).min(self.left);
-        self.left -= frames;
-        let samples = usize::try_from(frames).unwrap_or(usize::MAX) * self.channels;
-        out.extend(self.pcm[..samples].iter().map(|&v| v as f32 / I24_SCALE));
-        Ok(samples / self.channels)
+    fn read_bytes(&mut self, max_bytes: usize, out: &mut [Vec<u8>]) -> Result<usize> {
+        self.read_planar(max_bytes, out)
     }
 
-    fn seek(&mut self, frame: u64) -> Result<u64> {
-        let target = frame.min(self.info.frames);
-        let per_frame = self.conv.samples_per_frame() as u64;
-        let dsd_frame = u32::try_from(target / per_frame).unwrap_or(self.track_duration);
-        let sub_frame = (target % per_frame) as usize;
-        self.reset_cursor(dsd_frame)?;
-        if sub_frame > 0 && dsd_frame < self.track_duration {
-            let mut tmp = Vec::new();
-            let got = self.read(&mut tmp)?;
-            let skip_samples = sub_frame.min(got) * self.channels;
-            if skip_samples < tmp.len() {
-                self.stash = tmp;
-                self.stash_off = skip_samples;
-            }
+    fn seek_frame(&mut self, dsd_frame: u64) -> Result<Option<Vec<u8>>> {
+        let clamped = u32::try_from(dsd_frame).unwrap_or(self.track_duration).min(self.track_duration);
+        let include_prev = clamped < self.track_duration && (clamped > 0 || self.has_prev);
+        self.open_cursor(clamped, include_prev)
+    }
+
+    fn leading_neighbour(&mut self) -> Result<Option<Vec<u8>>> {
+        if !self.has_prev {
+            return Ok(None);
         }
-        Ok(target)
+        self.open_cursor(0, true)
+    }
+
+    fn has_trailing_neighbour(&self) -> bool {
+        self.has_next
+    }
+
+    fn trailing_neighbour(&mut self) -> Result<Option<Vec<u8>>> {
+        if !self.has_next || self.frames_left > 0 {
+            return Ok(None);
+        }
+        if !self.after_read {
+            self.after = self.next_dsd_frame()?;
+            self.after_read = true;
+        }
+        Ok(self.after.clone())
     }
 }
 

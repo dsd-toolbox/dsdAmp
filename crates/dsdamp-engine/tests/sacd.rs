@@ -7,13 +7,19 @@
 #![expect(clippy::unwrap_used, clippy::panic, reason = "test helpers fail the test by panicking")]
 
 use dsd2pcm::frames::{Converter, FRAME_BYTES_PER_CHANNEL, PcmConfig, PcmOut, Run};
+use dsd2pcm::io::DsdWrite as _;
 use dsd2pcm::{Cutoff, PcmRate};
 use dsdamp_engine::player::{Command, Event, Player};
 use dsdamp_engine::renderer::LocalRenderer;
 use dsdamp_engine::sacd::{self, SacdArea};
 use dsdamp_engine::source::{self, Container, Encoding};
+use dsdamp_sink::Capture;
+use dsdamp_sink::dsd::{self, BitOrder, DopPhase, DsdFormat};
 use dsdamp_sink::pcm::{NullSink, Pace};
-use std::path::PathBuf;
+use scarletbook::{Disc, Slot};
+use std::fs::File;
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -264,6 +270,38 @@ fn wait_for(events: &Receiver<Event>, mut want: impl FnMut(&Event) -> bool) -> V
     panic!("timed out; saw {seen:?}");
 }
 
+/// Extracts a track's raw interleaved DSD frames directly via `scarletbook` as the reference.
+fn reference_scarletbook_dsd(iso: &Path, slot: Slot, track: u32) -> Vec<Vec<u8>> {
+    let mut disc = Disc::open(BufReader::new(File::open(iso).unwrap())).unwrap();
+    let mut iter = disc.track_audio(slot, track).unwrap();
+    let mut frames = Vec::new();
+    for item in &mut iter {
+        frames.push(item.unwrap().data);
+    }
+    frames
+}
+
+/// Deinterleaves `frames` (`channels * 4704` bytes each) into MSB-first planar buffers.
+fn deinterleave(frames: &[Vec<u8>], channels: usize) -> Vec<Vec<u8>> {
+    let mut planar = vec![Vec::with_capacity(frames.len() * FRAME_BYTES_PER_CHANNEL); channels];
+    for frame in frames {
+        for chunk in frame.chunks_exact(channels) {
+            for (c, &b) in chunk.iter().enumerate() {
+                planar[c].push(b);
+            }
+        }
+    }
+    planar
+}
+
+fn write_dsf(path: &Path, planar: &[Vec<u8>]) {
+    let file = File::create(path).unwrap();
+    let mut w = dsd2pcm::dsf::DsfWriter::new(file, planar.len() as u16, 2_822_400, None).unwrap();
+    w.write_bytes(planar).unwrap();
+    let samples = (planar[0].len() as u64) * 8;
+    w.finish(samples).unwrap();
+}
+
 #[test]
 fn sacd_toc_metadata_and_raw_dsd_match_source() {
     let dir = scratch("meta");
@@ -292,11 +330,129 @@ fn sacd_toc_metadata_and_raw_dsd_match_source() {
     let mc_err = sacd::list_tracks(&iso, SacdArea::Multichannel).unwrap_err().to_string();
     assert!(mc_err.contains("multichannel"), "{mc_err}");
 
-    // Extracted DSD bytes match the image bit for bit.
-    let (_, dsd1) = sacd::open_track_dsd(&iso, SacdArea::Stereo, 1).unwrap();
-    let (_, dsd2) = sacd::open_track_dsd(&iso, SacdArea::Stereo, 2).unwrap();
-    assert_eq!(dsd1, stereo_frames[..4]);
-    assert_eq!(dsd2, stereo_frames[4..]);
+    // On-the-fly DSD stream matches direct scarletbook extraction bit for bit.
+    for (idx, range) in [(1u32, 0..4), (2u32, 4..10)] {
+        let ref_frames = reference_scarletbook_dsd(&iso, Slot::TwoChannel, idx);
+        assert_eq!(ref_frames, stereo_frames[range.clone()]);
+        let (info, mut stream) = source::open_dsd(&listed[(idx - 1) as usize].path).unwrap();
+        assert!(!info.converted);
+        assert_eq!(info.rate, 2_822_400);
+        assert_eq!(info.frames, (range.len() as u64) * (FRAME_BYTES_PER_CHANNEL as u64) * 8);
+        let mut got = vec![Vec::new(); 2];
+        while stream.read_bytes(1500, &mut got).unwrap() > 0 {}
+        assert_eq!(got, deinterleave(&ref_frames, 2));
+    }
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn sacd_native_dsd_and_dop_capture_match_scarletbook_and_dsf_bit_for_bit() {
+    let dir = scratch("capture");
+    let iso = dir.join("disc.iso");
+    let dsf = dir.join("track1.dsf");
+    let stereo_frames: Vec<Vec<u8>> = (0..10).map(|i| make_frame(i, 2)).collect();
+    let mc_frames: Vec<Vec<u8>> = (0..4).map(|i| make_frame(i, 6)).collect();
+    let stereo_tracks = [
+        TrackDef { start: 0, duration: 4, title: "One", performer: "Artist" },
+        TrackDef { start: 4, duration: 6, title: "Two", performer: "Artist" },
+    ];
+    let mc_tracks = [TrackDef { start: 0, duration: 4, title: "MC1", performer: "Artist" }];
+    std::fs::write(
+        &iso,
+        build_synthetic_iso("Artist", &stereo_tracks, &stereo_frames, Some(&mc_tracks), Some(&mc_frames)),
+    )
+    .unwrap();
+
+    // Write Track 1's exact DSD64 bytes to a DSF file to verify path parity.
+    let ref_t1 = reference_scarletbook_dsd(&iso, Slot::TwoChannel, 1);
+    let ref_t2 = reference_scarletbook_dsd(&iso, Slot::TwoChannel, 2);
+    let ref_mc = reference_scarletbook_dsd(&iso, Slot::Multichannel, 1);
+    let planar_t1 = deinterleave(&ref_t1, 2);
+    write_dsf(&dsf, &planar_t1);
+
+    let stereo = sacd::list_tracks(&iso, SacdArea::Stereo).unwrap();
+    let mc = sacd::list_tracks(&iso, SacdArea::Multichannel).unwrap();
+
+    let formats = [
+        DsdFormat::U8,
+        DsdFormat::U16Le,
+        DsdFormat::U16Be,
+        DsdFormat::U32Le,
+        DsdFormat::U32Be,
+        DsdFormat::AsioLsb1,
+        DsdFormat::AsioMsb1,
+        DsdFormat::Dop,
+    ];
+
+    for fmt in formats {
+        // Stereo Track 1: ISO capture matches scarletbook extraction and DSF capture bit for bit.
+        let (iso_info, mut iso_stream) = source::open_dsd(&stereo[0].path).unwrap();
+        let (dsf_info, mut dsf_stream) = source::open_dsd(&dsf).unwrap();
+        assert!(!iso_info.converted);
+        assert!(!dsf_info.converted);
+        assert_eq!(iso_info.encoding, dsf_info.encoding);
+        assert_eq!(iso_info.rate, dsf_info.rate);
+        assert_eq!(iso_info.frames, dsf_info.frames);
+
+        let mut iso_cap = Capture::default();
+        let mut dsf_cap = Capture::default();
+        let mut iso_phase = DopPhase::start();
+        let mut dsf_phase = DopPhase::start();
+        let iso_bytes = source::pack_dsd(iso_stream.as_mut(), fmt, &mut iso_phase, &mut iso_cap).unwrap();
+        let dsf_bytes = source::pack_dsd(dsf_stream.as_mut(), fmt, &mut dsf_phase, &mut dsf_cap).unwrap();
+        assert_eq!(iso_bytes, dsf_bytes, "{fmt:?}");
+        assert_eq!(iso_cap.as_bytes(), dsf_cap.as_bytes(), "{fmt:?} ISO vs DSF capture mismatch");
+
+        let unpacked =
+            dsd::unpack(fmt, BitOrder::MsbFirst, 2, iso_cap.as_bytes(), &mut DopPhase::start()).unwrap();
+        assert_eq!(unpacked, planar_t1, "{fmt:?} ISO capture vs scarletbook mismatch");
+
+        // Multichannel (6 ch): capture matches scarletbook extraction bit for bit.
+        let (mc_info, mut mc_stream) = source::open_dsd(&mc[0].path).unwrap();
+        assert!(!mc_info.converted);
+        assert_eq!(mc_info.channels, 6);
+        let mut mc_cap = Capture::default();
+        source::pack_dsd(mc_stream.as_mut(), fmt, &mut DopPhase::start(), &mut mc_cap).unwrap();
+        let mc_unpacked =
+            dsd::unpack(fmt, BitOrder::MsbFirst, 6, mc_cap.as_bytes(), &mut DopPhase::start()).unwrap();
+        assert_eq!(mc_unpacked, deinterleave(&ref_mc, 6), "{fmt:?} multichannel capture mismatch");
+    }
+
+    // Gapless raw DSD/DoP across contiguous tracks leaks zero neighbour bytes.
+    let mut joined_cap = Capture::default();
+    let mut phase = DopPhase::start();
+    for tr in &stereo {
+        let (_, mut s) = source::open_dsd(&tr.path).unwrap();
+        source::pack_dsd(s.as_mut(), DsdFormat::Dop, &mut phase, &mut joined_cap).unwrap();
+    }
+    let mut all_frames = ref_t1;
+    all_frames.extend(ref_t2);
+    let all_planar = deinterleave(&all_frames, 2);
+    let all_refs: Vec<&[u8]> = all_planar.iter().map(Vec::as_slice).collect();
+    let mut continuous_wire = Vec::new();
+    dsd::pack(DsdFormat::Dop, BitOrder::MsbFirst, &all_refs, &mut DopPhase::start(), &mut continuous_wire)
+        .unwrap();
+    assert_eq!(joined_cap.as_bytes(), continuous_wire.as_slice(), "DoP across track boundary mismatch");
+
+    // PCM fallback path is also byte-identical between ISO and DSF for the same standalone track
+    // (on a multi-track disc, contiguous Track 1 additionally borrows Track 2's first frame as
+    // its right FIR neighbour for gapless continuity; a single-track disc has neither neighbour).
+    let single_iso = dir.join("single.iso");
+    let single_track = [TrackDef { start: 0, duration: 4, title: "Solo", performer: "Artist" }];
+    std::fs::write(
+        &single_iso,
+        build_synthetic_iso("Artist", &single_track, &stereo_frames[..4], None, None),
+    )
+    .unwrap();
+    let single_listed = sacd::list_tracks(&single_iso, SacdArea::Stereo).unwrap();
+    let mut iso_src = source::open(&single_listed[0].path).unwrap();
+    let mut dsf_src = source::open(&dsf).unwrap();
+    let mut iso_pcm = Vec::new();
+    let mut dsf_pcm = Vec::new();
+    while iso_src.read(&mut iso_pcm).unwrap() > 0 {}
+    while dsf_src.read(&mut dsf_pcm).unwrap() > 0 {}
+    assert_eq!(iso_pcm, dsf_pcm, "PCM fallback ISO vs DSF mismatch");
 
     let _ = std::fs::remove_dir_all(dir);
 }

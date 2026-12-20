@@ -9,14 +9,14 @@ dsdamp is a bit-perfect audio player for native DSD up to DSD1024, with real-tim
 and DSD-to-DSD conversion, built on the DSD Toolbox libraries. It has two equal front ends over
 one shared core: a Winamp 2.x-style skinned GUI and a command line with a full-screen terminal UI.
 
-**Status: listenable prototype (milestone L1), in progress.** The command line plays DSF and DFF
-(DSD64, converted to PCM), SACD ISO images (plain DSD and DST-compressed, via `scarletbook`,
-converted to PCM; stereo by default, `--area multichannel` when the disc carries one), WAV and
-FLAC files through the shared core, on the system output (Bluetooth included), a Sonos speaker
-or a Chromecast. Converted audio is labelled as converted; nothing here is bit-perfect yet. DSF
-and DFF above DSD64 are refused. AAC, ALAC, MP1, MP2, MP3, Vorbis, ADPCM, Opus, WavPack,
-Monkey's Audio, TTA, AIFF, CAF, MP4, Ogg, Matroska, Wave64, A-law and mu-law were surveyed
-on 20 December 2026 and are not played. Each verdict is in
+**Status: listenable prototype (milestone L1), in progress.** The command line plays DSF, DFF and
+SACD ISO images (plain DSD and DST-compressed, via `scarletbook`, streamed on the fly through
+the same DSD path as DSF and DFF; stereo by default, `--area multichannel` when the disc carries
+one; converted to PCM only on PCM outputs), WAV and FLAC files through the shared core, on the
+system output (Bluetooth included), a Sonos speaker or a Chromecast. Converted audio is labelled
+as converted; nothing here is bit-perfect yet. DSF and DFF above DSD64 are refused. AAC, ALAC,
+MP1, MP2, MP3, Vorbis, ADPCM, Opus, WavPack, Monkey's Audio, TTA, AIFF, CAF, MP4, Ogg, Matroska,
+Wave64, A-law and mu-law were surveyed on 20 December 2026 and are not played. Each verdict is in
 [the crate notes](docs/crates.md#formats-surveyed-on-20-december-2026) and
 [issue 134](https://github.com/dsd-toolbox/dsdAmp/issues/134).
 
