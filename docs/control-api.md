@@ -61,10 +61,10 @@ audible. A round that wraps, and `Repeat::One`, start the next pass with a fresh
 the front end draws.
 
 The engine applies them only on a local PCM stream, including PCM converted from DSD.
-`gain_applied` is false when `OutputInfo.delivery` is `Delivery::Dsd` (native DSD
-pass-through; no such output exists yet) and when the renderer owns volume itself (a
-network speaker). The stored decibels and mute flag stay, and they apply again on a later
-PCM stream.
+`gain_applied` is false when `OutputInfo.delivery` is `Delivery::Dsd` (for example, a UPnP
+renderer served a DSF or DFF file directly; no local native DSD output exists yet), in
+bit-perfect mode, and when the renderer owns volume itself (a network speaker). The stored
+decibels and mute flag stay, and they apply again on a later PCM stream.
 
 `0` dB, centre balance and mute off leave the samples untouched: the output callback copies
 them and does not multiply. Any other setting multiplies in the callback. A linear ramp of
@@ -184,8 +184,8 @@ of the silence. Gapless tracks of one format, and a stream reopened at the same 
 none. When the next entry has another rate or channel count, so it can't follow gaplessly,
 the engine opens it and decodes its first 500 ms (`PREFETCH`) as soon as the current entry
 starts, so the switch does not wait for opening, the DSD-to-PCM filters or the first read.
-A queue edit that changes the next entry drops it. A native DSD output, once one exists, uses its idle pattern (`0x69`) for the same
-pause; none exists yet (#175).
+A queue edit that changes the next entry drops it. A local native DSD output, once one exists,
+uses its idle pattern (`0x69`) for the same pause; none exists yet (#175).
 
 ## Read-ahead report
 

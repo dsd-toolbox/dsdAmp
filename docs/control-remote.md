@@ -90,6 +90,8 @@ version) and `name`. It does not have the pairing code or the secret.
 
 ## Not in this version
 
-The full-screen terminal UI does not drive this transport yet. `remote` is the command-line
-keys only. A security review of the parser is still open. A listen on a real DAC is still
-issue #7.
+Control API version 3 commands and state fields (`SetBitPerfect`, `SetHeadroom`,
+`SetFixedVolume`, `bit_perfect`, `headroom_db`, `fixed_volume` and `feed`) are not carried on
+this TCP transport yet. The full-screen terminal UI does not drive this transport yet. `remote`
+is the command-line keys only. A security review of the parser is still open. A listen on a real
+DAC is still issue #7.
