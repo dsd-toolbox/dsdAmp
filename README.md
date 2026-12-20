@@ -19,6 +19,7 @@ as converted; nothing here is bit-perfect yet.
 | System | How | Guide |
 |---|---|---|
 | Linux, macOS, Windows | Built and tested in CI from source; no release yet (0.1 is planned after milestone M3) | [design](docs/design.md) |
+| Windows packages | Unsigned MSI and a portable `dsdamp-cli` zip, built nightly, on tags and when started by hand. Not a release, and not signed | [Windows packaging](docs/packaging-windows.md) |
 
 Native DSD output will be claimed only for DAC and OS pairs tested on real hardware.
 
@@ -87,6 +88,7 @@ is Linux only.
 
 - [Design and decisions](docs/design.md): the crates, the architecture and each decision with its reason
 - [Network endpoint protocol](docs/net-protocol.md)
+- [Windows packaging](docs/packaging-windows.md): unsigned installer and portable zip
 - [Crate notes](docs/crates.md): licence, maintenance, advisories and the issues that matter for
   cpal, symphonia, ratatui and rtrb
 - [Rules for contributors and agents](AGENTS.md)

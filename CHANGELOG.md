@@ -11,6 +11,11 @@ every change to output is listed here with its measured effect.
 ### Added
 
 - Network endpoint (#68): `dsdamp-net` (MIT OR Apache-2.0) and `dsdamp-endpoint` (GPL-3.0-or-later). The player sends packed DSD over TCP; the endpoint writes an ALSA device or a capture file and reports buffer underruns and clock underruns separately. Loopback tests compare the capture file with the source. The two-hour stereo DSD256 gigabit run on aarch64 hardware is `scripts/endpoint-soak.sh` and is not part of this change. Protocol version 1 (`docs/net-protocol.md`) is the software contract the tests check; the hardware run can still change it.
+- Windows packaging (#63): an unsigned per-user MSI and a portable zip of
+  `dsdamp-cli`, built on Windows nightly, on `vMAJOR.MINOR.PATCH` tags and
+  when the workflow is started by hand. Artifact names end in `-unsigned`.
+  A winget manifest template is in `packaging/winget` and is not submitted.
+  No audio output changes.
 
 ### Fixed
 
