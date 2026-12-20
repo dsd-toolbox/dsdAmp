@@ -6,7 +6,8 @@ use crate::error::{Error, Result};
 use crate::queue::{Playlist, Transport};
 use crate::renderer::{Delivery, OutputInfo, Renderer};
 use crate::source::{self, TrackInfo};
-use dsdamp_sink::pcm::Gain;
+pub use dsdamp_sink::pcm::{EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB};
+use dsdamp_sink::pcm::{EqSettings, Gain, Visualiser};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -26,6 +27,55 @@ pub const VOLUME_MAX_DB: f32 = 0.0;
 
 /// What happens after the current entry ends, or when the listener asks.
 pub use crate::queue::Repeat;
+
+/// A built-in equalizer curve. Applying one turns the equalizer on and sets the ten bands.
+/// The preamp is left as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Preset {
+    /// Every band at 0 dB.
+    #[default]
+    Flat,
+    /// Lifted lows and highs, a little less in the low mids.
+    Rock,
+    /// A smaller lift in the lows and the presence band.
+    Pop,
+    /// A little warmth and a little air.
+    Jazz,
+    /// A gentle rise toward the top bands.
+    Classical,
+}
+
+impl Preset {
+    /// The ten band gains, in decibels, low frequency first.
+    pub fn bands(self) -> [f32; EQ_BANDS] {
+        match self {
+            Preset::Flat => [0.0; EQ_BANDS],
+            Preset::Rock => [4.0, 3.0, 1.0, -1.0, -1.0, 1.0, 3.0, 4.0, 4.0, 3.0],
+            Preset::Pop => [3.0, 2.0, 0.0, 0.0, 1.0, 2.0, 3.0, 2.0, 1.0, 0.0],
+            Preset::Jazz => [2.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 1.0],
+            Preset::Classical => [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0],
+        }
+    }
+}
+
+/// Equalizer the front end draws. Off, or every gain at 0 dB, does not filter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Equalizer {
+    /// Whether the equalizer is on. The gains are kept while it is off.
+    pub on: bool,
+    /// Decibels, clamped to [`EQ_MIN_DB`]..=[`EQ_MAX_DB`]. `0` is unity.
+    pub preamp_db: f32,
+    /// Decibels per band, low frequency first. Same clamp as the preamp.
+    pub bands_db: [f32; EQ_BANDS],
+}
+
+impl Default for Equalizer {
+    fn default() -> Equalizer {
+        Equalizer { on: false, preamp_db: 0.0, bands_db: [0.0; EQ_BANDS] }
+    }
+}
 
 /// A request to the player.
 #[derive(Clone, Debug, PartialEq)]
@@ -74,6 +124,19 @@ pub enum Command {
     SetRepeat(Repeat),
     /// `Off` → `All` → `One` → `Off`.
     CycleRepeat,
+    /// Equalizer on or off. The gains are kept.
+    SetEqEnabled(bool),
+    /// Equalizer preamp in decibels, clamped to [`EQ_MIN_DB`]..=[`EQ_MAX_DB`].
+    SetPreamp(f32),
+    /// One equalizer band, `0` the lowest. An unknown band is ignored.
+    SetEqBand {
+        /// Band index, `0..`[`EQ_BANDS`].
+        band: u8,
+        /// Decibels, clamped to [`EQ_MIN_DB`]..=[`EQ_MAX_DB`].
+        db: f32,
+    },
+    /// Apply a built-in curve and turn the equalizer on. The preamp is unchanged.
+    SetEqPreset(Preset),
 }
 
 /// The transport state.
@@ -121,6 +184,8 @@ pub struct State {
     pub shuffle: bool,
     /// What happens at the end of an entry.
     pub repeat: Repeat,
+    /// Equalizer settings. Applied on PCM only, under the same rule as [`Self::gain_applied`].
+    pub equalizer: Equalizer,
 }
 
 impl Default for State {
@@ -139,6 +204,7 @@ impl Default for State {
             gain_applied: true,
             shuffle: false,
             repeat: Repeat::Off,
+            equalizer: Equalizer::default(),
         }
     }
 }
@@ -193,6 +259,8 @@ pub struct Player {
     tx: Sender<Msg>,
     state: Arc<Mutex<State>>,
     subscribers: Subscribers,
+    /// PCM stream the callback is filling. The audio thread never locks this.
+    live: Arc<Mutex<Option<Arc<dsdamp_sink::pcm::Shared>>>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -215,21 +283,33 @@ impl Player {
         let (tx, rx) = mpsc::channel();
         let state = Arc::new(Mutex::new(State { renderer: renderer.name(), ..State::default() }));
         let subscribers: Subscribers = Arc::default();
+        let live = Arc::new(Mutex::new(None));
         let mut core = Core {
             renderer,
             state: lock(&state).clone(),
             shared: Arc::clone(&state),
             subscribers: Arc::clone(&subscribers),
+            live: Arc::clone(&live),
             last_position: Instant::now(),
             queued_tracks: VecDeque::new(),
             playlist: Playlist::new(),
             volume_db: 0.0,
             balance: 0.0,
             muted: false,
+            equalizer: Equalizer::default(),
         };
         let thread =
             std::thread::Builder::new().name("dsdamp-player".to_owned()).spawn(move || core.run(&rx))?;
-        Ok(Player { tx, state, subscribers, thread: Some(thread) })
+        Ok(Player { tx, state, subscribers, live, thread: Some(thread) })
+    }
+
+    /// The latest visualiser window. Empty when nothing is playing on a PCM stream.
+    /// Levels are computed on this thread.
+    pub fn visualiser(&self) -> Visualiser {
+        let Some(shared) = lock(&self.live).clone() else {
+            return Visualiser::default();
+        };
+        shared.copy_visualiser()
     }
 
     /// Sends a command; it runs on the player's thread.
@@ -266,6 +346,7 @@ struct Core {
     state: State,
     shared: Arc<Mutex<State>>,
     subscribers: Subscribers,
+    live: Arc<Mutex<Option<Arc<dsdamp_sink::pcm::Shared>>>>,
     last_position: Instant,
     /// Track metadata for tracks already handed to the renderer for gapless playback.
     queued_tracks: VecDeque<(usize, TrackInfo)>,
@@ -273,6 +354,7 @@ struct Core {
     volume_db: f32,
     balance: f32,
     muted: bool,
+    equalizer: Equalizer,
 }
 
 impl Core {
@@ -286,6 +368,7 @@ impl Core {
             self.tick();
         }
         self.renderer.stop();
+        *lock(&self.live) = None;
     }
 
     fn emit(&self, event: &Event) {
@@ -298,6 +381,7 @@ impl Core {
         self.state.index = self.playlist.current();
         self.state.shuffle = self.playlist.shuffling();
         self.state.repeat = self.playlist.repeating();
+        self.state.equalizer = self.equalizer;
         self.state.volume_db = self.volume_db;
         self.state.balance = self.balance;
         self.state.muted = self.muted;
@@ -368,11 +452,16 @@ impl Core {
                 let effect = self.playlist.cycle_repeat();
                 self.apply(effect, PlayPolicy::IfRunning);
             }
+            Command::SetEqEnabled(on) => self.set_eq_enabled(on),
+            Command::SetPreamp(db) => self.set_preamp(db),
+            Command::SetEqBand { band, db } => self.set_eq_band(band, db),
+            Command::SetEqPreset(preset) => self.set_eq_preset(preset),
         }
     }
 
     fn open(&mut self, paths: Vec<PathBuf>) {
         self.renderer.stop();
+        *lock(&self.live) = None;
         self.queued_tracks.clear();
         let effect = self.playlist.open(paths);
         self.apply(effect, PlayPolicy::Always);
@@ -443,6 +532,7 @@ impl Core {
 
     fn stop(&mut self) {
         self.renderer.stop();
+        *lock(&self.live) = None;
         self.queued_tracks.clear();
         self.state.status = Status::Stopped;
         self.state.track = None;
@@ -481,13 +571,76 @@ impl Core {
         self.publish();
     }
 
+    fn set_eq_enabled(&mut self, on: bool) {
+        self.equalizer.on = on;
+        self.push_eq(false);
+        self.publish();
+    }
+
+    fn set_preamp(&mut self, db: f32) {
+        if !db.is_finite() {
+            return;
+        }
+        self.equalizer.preamp_db = db.clamp(EQ_MIN_DB, EQ_MAX_DB);
+        self.push_eq(false);
+        self.publish();
+    }
+
+    fn set_eq_band(&mut self, band: u8, db: f32) {
+        if !db.is_finite() {
+            return;
+        }
+        let Some(slot) = self.equalizer.bands_db.get_mut(usize::from(band)) else {
+            return;
+        };
+        *slot = db.clamp(EQ_MIN_DB, EQ_MAX_DB);
+        self.push_eq(false);
+        self.publish();
+    }
+
+    fn set_eq_preset(&mut self, preset: Preset) {
+        self.equalizer.on = true;
+        self.equalizer.bands_db = preset.bands();
+        self.push_eq(false);
+        self.publish();
+    }
+
     fn push_gain(&mut self, snap: bool) {
-        let dsd = self.state.output.as_ref().is_some_and(|out| out.delivery == Delivery::Dsd);
-        let enabled = self.renderer.engine_gain() && !dsd;
+        let enabled = self.gain_enabled();
         self.renderer.set_gain(
             Gain { volume_db: self.volume_db, balance: self.balance, muted: self.muted, enabled },
             snap,
         );
+    }
+
+    fn push_eq(&mut self, snap: bool) {
+        let enabled = self.gain_enabled();
+        let eq = if enabled && self.equalizer.on {
+            EqSettings { preamp_db: self.equalizer.preamp_db, bands_db: self.equalizer.bands_db }
+        } else {
+            EqSettings::default()
+        };
+        self.renderer.set_eq(eq, snap);
+    }
+
+    fn gain_enabled(&self) -> bool {
+        let dsd = self.state.output.as_ref().is_some_and(|out| out.delivery == Delivery::Dsd);
+        self.renderer.engine_gain() && !dsd
+    }
+
+    fn attach_meter(&mut self) {
+        let show = self.gain_enabled() && self.state.status != Status::Stopped;
+        if show {
+            if let Some(shared) = self.renderer.pcm_shared() {
+                shared.set_meter(true);
+                *lock(&self.live) = Some(shared);
+                return;
+            }
+        }
+        if let Some(shared) = self.renderer.pcm_shared() {
+            shared.set_meter(false);
+        }
+        *lock(&self.live) = None;
     }
 
     /// Plays the first track from `index` on that opens; stops at the end of the queue.
@@ -529,6 +682,8 @@ impl Core {
             }
         }
         self.push_gain(true);
+        self.push_eq(true);
+        self.attach_meter();
         self.publish();
         Ok(())
     }
@@ -611,6 +766,7 @@ impl Core {
         if let Some(out) = progress.output {
             self.state.output = Some(out);
             state_changed = true;
+            self.attach_meter();
         }
         self.state.position = progress.position;
         if state_changed {

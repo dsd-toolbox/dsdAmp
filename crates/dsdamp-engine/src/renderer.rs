@@ -5,7 +5,7 @@ use crate::decode::{self, DecoderCmd, SpawnParams, TrackBoundary};
 use crate::error::{Error, Result};
 use crate::source::{Source, khz};
 pub use dsdamp_sink::pcm::MixerResampling;
-use dsdamp_sink::pcm::{PcmSink, Shared, StreamInfo, StreamSpec};
+use dsdamp_sink::pcm::{EqSettings, PcmSink, Shared, StreamInfo, StreamSpec};
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -149,6 +149,15 @@ pub trait Renderer: Send + fmt::Debug {
     }
     /// Drops a gapless track that has been opened and not yet started.
     fn drop_pending(&mut self) {}
+    /// Sets the equalizer. `snap` jumps there; otherwise the stream ramps. A no-op when this
+    /// renderer does not apply engine volume. Zero gains are a bypass.
+    fn set_eq(&mut self, eq: EqSettings, snap: bool) {
+        let _ = (eq, snap);
+    }
+    /// The PCM stream the callback is filling, when this renderer has one.
+    fn pcm_shared(&self) -> Option<Arc<Shared>> {
+        None
+    }
 }
 
 /// Plays through a local [`PcmSink`]: a decoder thread reads the source(s), runs the resampler
@@ -158,6 +167,7 @@ pub struct LocalRenderer<S: PcmSink> {
     sink: S,
     current: Option<Playing>,
     gain: dsdamp_sink::pcm::Gain,
+    eq: EqSettings,
 }
 
 struct Playing {
@@ -207,7 +217,12 @@ impl fmt::Debug for PcmStreamGuard {
 impl<S: PcmSink> LocalRenderer<S> {
     /// A renderer playing through `sink`.
     pub fn new(sink: S) -> LocalRenderer<S> {
-        LocalRenderer { sink, current: None, gain: dsdamp_sink::pcm::Gain::default() }
+        LocalRenderer {
+            sink,
+            current: None,
+            gain: dsdamp_sink::pcm::Gain::default(),
+            eq: EqSettings::default(),
+        }
     }
 
     fn apply_gain(shared: &Shared, gain: dsdamp_sink::pcm::Gain, snap: bool) {
@@ -216,6 +231,20 @@ impl<S: PcmSink> LocalRenderer<S> {
         } else {
             shared.retarget_gain(gain);
         }
+    }
+
+    fn apply_eq(shared: &Shared, eq: EqSettings, snap: bool) {
+        if snap {
+            shared.install_eq(eq);
+        } else {
+            shared.retarget_eq(eq);
+        }
+    }
+
+    fn prepare_stream(shared: &Shared, rate: u32, gain: dsdamp_sink::pcm::Gain, eq: EqSettings) {
+        shared.configure_ramp(rate);
+        Self::apply_gain(shared, gain, true);
+        Self::apply_eq(shared, eq, true);
     }
 
     fn open_with_retry(&mut self, spec: StreamSpec) -> Result<dsdamp_sink::pcm::PcmStream> {
@@ -255,7 +284,7 @@ impl<S: PcmSink> LocalRenderer<S> {
         let queued = next_pair.is_some();
 
         let shared = Arc::clone(stream.shared());
-        Self::apply_gain(&shared, self.gain, true);
+        Self::prepare_stream(&shared, stream_info.rate, self.gain, self.eq);
         let cancel = Arc::new(AtomicBool::new(false));
         let pushed = Arc::new(AtomicU64::new(u64::MAX));
         let boundaries = Arc::new(Mutex::new(VecDeque::new()));
@@ -326,7 +355,7 @@ impl<S: PcmSink> LocalRenderer<S> {
         let new_info = new_stream.info.clone();
         let new_shared = Arc::clone(new_stream.shared());
         new_shared.set_paused(was_paused);
-        Self::apply_gain(&new_shared, self.gain, true);
+        Self::prepare_stream(&new_shared, new_info.rate, self.gain, self.eq);
         let (producer, guard) = new_stream.into_parts();
         let (ack_tx, ack_rx) = mpsc::channel();
         p.cmds
@@ -481,6 +510,17 @@ impl<S: PcmSink> Renderer for LocalRenderer<S> {
         if let Some(playing) = &self.current {
             Self::apply_gain(&playing.stream, gain, snap);
         }
+    }
+
+    fn set_eq(&mut self, eq: EqSettings, snap: bool) {
+        self.eq = eq;
+        if let Some(playing) = &self.current {
+            Self::apply_eq(&playing.stream, eq, snap);
+        }
+    }
+
+    fn pcm_shared(&self) -> Option<Arc<Shared>> {
+        self.current.as_ref().map(|playing| Arc::clone(&playing.stream))
     }
 
     fn drop_pending(&mut self) {
