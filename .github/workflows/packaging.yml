@@ -1,11 +1,13 @@
 # Build the Fedora RPM, the Flatpak and the .deb from this commit. Build only:
-# no COPR, Flathub or apt publishing, and no secrets.
+# no COPR, Flathub or apt publishing, and no secrets. The packages are kept as
+# artifacts; release.yml calls this workflow for a tag and attaches them to a draft release.
 name: packaging
 
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
@@ -53,7 +55,7 @@ jobs:
         shell: bash
     steps:
       - name: Packages
-        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc gcc-c++ make cmake pkgconf-pkg-config alsa-lib-devel cargo rust rpm-build xz gzip libappstream-glib findutils && dnf clean all
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc gcc-c++ make cmake pkgconf-pkg-config alsa-lib-devel cargo rust rpm-build xz gzip desktop-file-utils libappstream-glib findutils && dnf clean all
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
@@ -67,8 +69,23 @@ jobs:
           rpmbuild --define "_topdir $top" --rebuild "$srpm"
           rpm=$(find "$top/RPMS" -type f -name 'dsdamp-*.rpm')
           test -n "$rpm"
-          rpm -qpl "$rpm" | grep -q '/usr/bin/dsdamp-cli'
+          listing=$(rpm -qpl "$rpm")
+          printf '%s\n' "$listing"
+          printf '%s\n' "$listing" | grep -q '^/usr/bin/dsdamp$'
+          printf '%s\n' "$listing" | grep -q '^/usr/bin/dsdamp-cli$'
+          printf '%s\n' "$listing" | grep -q '^/usr/share/applications/org\.dsdtoolbox\.DsdAmp\.desktop$'
+          printf '%s\n' "$listing" | grep -q '^/usr/share/icons/hicolor/scalable/apps/org\.dsdtoolbox\.DsdAmp\.svg$'
+          printf '%s\n' "$listing" | grep -q '^/usr/share/metainfo/org\.dsdtoolbox\.DsdAmp\.metainfo\.xml$'
+          printf '%s\n' "$listing" | grep -q '^/usr/share/metainfo/org\.dsdtoolbox\.DsdAmp\.Tui\.metainfo\.xml$'
           ls -l "$rpm"
+          mkdir -p dist/rpm
+          cp "$srpm" $rpm dist/rpm/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsdamp-linux-rpm
+          path: dist/rpm/
+          if-no-files-found: error
+          retention-days: 30
 
   flatpak:
     name: flatpak
@@ -87,6 +104,12 @@ jobs:
         # Rootful podman, so the privileged container can make the mounts
         # flatpak-builder needs. `make flatpak` is the same target a desktop uses.
         run: sudo make flatpak
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsdamp-linux-flatpak
+          path: out/flatpak/*.flatpak
+          if-no-files-found: error
+          retention-days: 30
 
   deb:
     name: deb
@@ -100,7 +123,7 @@ jobs:
       - name: Packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libasound2-dev dpkg-dev appstream-util
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config libasound2-dev dpkg-dev desktop-file-utils appstream-util
       - name: Rust
         run: |
           rustup toolchain install "$RUST_STABLE" --profile minimal
@@ -108,3 +131,9 @@ jobs:
           rustc -vV
       - name: Build the .deb
         run: packaging/deb/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsdamp-linux-deb
+          path: packaging/dist/*.deb
+          if-no-files-found: error
+          retention-days: 30

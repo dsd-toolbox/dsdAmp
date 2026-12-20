@@ -1,13 +1,16 @@
 //! The playback and conversion engine of [dsdamp](https://github.com/dsd-toolbox/dsdamp).
 //!
 //! Every feature lives here, behind the control API (`dsdamp-control`): reading sources
-//! (DSF, DFF, WAV, FLAC through dsd2pcm; SACD images through scarletbook), the conversion
+//! (DSF, DFF, WAV and FLAC through dsd2pcm; SACD images are not opened), the conversion
 //! chain through dsd-upsample, the reader, conversion and sink threads, rate switching,
 //! gapless playback and telemetry. The command-line, terminal and graphical front ends only
 //! drive it. No platform code.
 //!
-//! What exists now is the first slice for the listenable prototype (milestone L1):
+//! What exists now is the first slice for the listenable prototype (milestone L1), plus
+//! read-ahead for any path the operating system can read:
 //! - [`source`]: DSF and DFF (DSD64, converted to PCM at 88.2 kHz by dsd2pcm), WAV and FLAC.
+//! - [`readahead`]: a reader thread, 5 seconds of audio capped at 32 MiB, for local files
+//!   and for SMB, NFS and sacdfs mounts. HTTP input is not in this version.
 //! - [`renderer`]: where a track plays; [`renderer::LocalRenderer`] feeds a
 //!   `dsdamp_sink::pcm::PcmSink`.
 //! - [`player`]: the queue and transport on its own thread, its state and events.
@@ -18,9 +21,12 @@
 mod decode;
 pub mod error;
 pub mod player;
+pub mod playlist_file;
 mod queue;
+pub mod readahead;
 pub mod renderer;
 pub mod resample;
+pub mod sacd;
 pub mod source;
 
 pub use error::{Error, Result};

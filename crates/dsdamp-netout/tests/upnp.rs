@@ -352,11 +352,11 @@ fn serves_wav_and_dsf_bit_perfect_with_transport_and_volume() {
     wait_for_status(&events, Status::Stopped);
 
     let s = state.lock().unwrap();
-    // The DSF was also handed over as the next track while the WAV played.
-    assert_eq!(s.fetched_bytes.len(), 3);
+    // Different formats (WAV then DSF) are not handed over via SetNextAVTransportURI; the engine
+    // decodes the next entry ahead instead.
+    assert_eq!(s.fetched_bytes.len(), 2);
     assert_eq!(s.fetched_bytes[0], wav_bytes, "WAV must be served bit-perfect");
-    assert_eq!(s.fetched_bytes[1], dsf_bytes, "queued DSF must be served bit-perfect");
-    assert_eq!(s.fetched_bytes[2], dsf_bytes, "DSF must be served bit-perfect");
+    assert_eq!(s.fetched_bytes[1], dsf_bytes, "DSF must be served bit-perfect");
     assert_eq!(s.protocol_infos[0], "http-get:*:audio/x-wav:*");
     assert_eq!(s.protocol_infos[1], "http-get:*:audio/x-dsf:*");
     assert_eq!(s.mute_sets, [true]);

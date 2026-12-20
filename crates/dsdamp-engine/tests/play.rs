@@ -8,7 +8,10 @@ use dsdamp_engine::Error;
 use dsdamp_engine::player::{
     Command, EQ_MAX_DB, EQ_MIN_DB, Event, Player, Preset, Repeat, Status, VOLUME_MAX_DB, VOLUME_MIN_DB,
 };
-use dsdamp_engine::renderer::{Delivery, LocalRenderer, MixerResampling, OutputInfo, Progress, Renderer};
+use dsdamp_engine::readahead::{BYTE_CAP, MountKind};
+use dsdamp_engine::renderer::{
+    Delivery, FORMAT_SWITCH_SILENCE, LocalRenderer, MixerResampling, OutputInfo, Progress, Renderer,
+};
 use dsdamp_engine::source::{self, Container, Encoding, Source};
 use dsdamp_sink::pcm::{NullSink, Pace, PcmSink, PcmStream, Shared, StreamInfo, StreamSpec, fill, ring_for};
 use std::f64::consts::TAU;
@@ -139,7 +142,8 @@ impl PcmSink for CaptureSink {
     fn open(&mut self, spec: StreamSpec) -> dsdamp_sink::Result<PcmStream> {
         let info = StreamInfo {
             channels: spec.channels.max(1),
-            rate: self.rate,
+            // Rate 0: take whatever rate the engine asks for.
+            rate: if self.rate == 0 { spec.rate } else { self.rate },
             device: self.name(),
             mixer: MixerResampling::None,
         };
@@ -330,6 +334,59 @@ fn dsd64_converts_to_the_right_pcm() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The null sink stands in for system output, Bluetooth included. It is not a DAC and not a
+/// Bluetooth route: a real listen on that route is still open.
+#[test]
+fn system_output_stand_in_labels_converted_pcm() {
+    let dir = scratch("system-stand-in");
+    let dsf = dir.join("tone.dsf");
+    write_dsf(&dsf, 0.4, 1000.0, 0.25);
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::Unpaced)))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![dsf])).unwrap();
+    let seen = wait_for(&events, |e| {
+        matches!(
+            e,
+            Event::State(s) if s.status == Status::Playing && s.track.is_some() && s.output.is_some()
+        )
+    });
+    let state = seen
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::State(s) if s.status == Status::Playing => Some(s),
+            _ => None,
+        })
+        .unwrap();
+    let track = state.track.as_ref().unwrap();
+    assert!(track.converted);
+    let line = track.describe();
+    assert!(line.contains("converted to PCM"), "{line}");
+    assert!(!line.to_ascii_lowercase().contains("bit-perfect"), "{line}");
+    assert_eq!(line, "DSF, DSD64, 2 ch, converted to PCM 88.2 kHz");
+    let output = state.output.as_ref().unwrap();
+    assert_eq!(output.device, "null output");
+    assert_eq!(output.format, "PCM 88.2 kHz, 2 ch");
+    assert!(output.format.starts_with("PCM"), "{}", output.format);
+    assert_eq!(output.delivery, Delivery::Pcm);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// dsd2pcm 0.2.1 converts DSD64 only. Higher rates stay refused until that crate publishes them.
+#[test]
+fn dsd128_is_refused_until_a_newer_dsd2pcm() {
+    let dir = scratch("dsd128");
+    let path = dir.join("hi.dsf");
+    let rate = 5_644_800u32;
+    let mut w = DsfWriter::new(BufWriter::new(File::create(&path).unwrap()), 2, rate, None).unwrap();
+    w.write_bytes(&[vec![0x69u8], vec![0x69u8]]).unwrap();
+    w.finish(8).unwrap();
+    let msg = source::open(&path).unwrap_err().to_string();
+    assert!(msg.contains("DSD128"), "{msg}");
+    assert!(msg.contains("converts DSD64 only"), "{msg}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 fn wait_for(events: &Receiver<Event>, mut want: impl FnMut(&Event) -> bool) -> Vec<Event> {
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut seen = Vec::new();
@@ -368,8 +425,36 @@ fn player_plays_a_queue_to_its_end_and_skips_bad_files() {
         })
         .collect();
     assert_eq!(played, [("a".to_owned(), true), ("c".to_owned(), false)]);
+    assert!(seen.iter().any(|e| {
+        matches!(
+            e,
+            Event::State(s)
+                if s.status == Status::Playing
+                    && s.feed.mount == MountKind::Local
+                    && s.feed.byte_cap == BYTE_CAP as u64
+                    && s.feed.target == dsdamp_engine::readahead::TARGET
+        )
+    }));
     assert!(seen.iter().any(|e| matches!(e, Event::TrackFailed { path, .. } if *path == bad)));
     assert_eq!(player.state().status, Status::Stopped);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_playlist_file_opens_the_files_it_lists() {
+    let dir = scratch("playlist");
+    write_wav(&dir.join("a.wav"), 100);
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    write_wav(&dir.join("sub").join("b.wav"), 100);
+    std::fs::write(dir.join("list.m3u"), "#EXTM3U\na.wav\nsub/b.wav\nhttp://radio/x\n").unwrap();
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::Unpaced)))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![dir.join("list.m3u")])).unwrap();
+    wait_for(&events, |e| *e == Event::QueueEnded);
+    assert_eq!(player.state().queue, vec![dir.join("a.wav"), dir.join("sub").join("b.wav")]);
+    // An unreadable playlist is reported and left out.
+    player.send(Command::Enqueue(vec![dir.join("missing.pls")])).unwrap();
+    wait_for(&events, |e| matches!(e, Event::TrackFailed { .. }));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -934,6 +1019,129 @@ fn volume_scales_pcm_and_is_unavailable_for_dsd_delivery() {
     assert!(!state.gain_applied);
     assert_eq!(state.volume_db, -6.0);
     assert_eq!(state.output.as_ref().map(|o| o.delivery), Some(Delivery::Dsd));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn bit_perfect_bypasses_volume_and_eq_and_refuses_resampling() {
+    let dir = scratch("bit-perfect");
+    let wav = dir.join("sine.wav");
+    write_wav_sine(&wav, 44_100, 440.0, 0, 4_000);
+    let unity = capture(&wav, |_| {});
+    let exact = capture(&wav, |player| {
+        player.send(Command::SetVolume(-20.0)).unwrap();
+        player.send(Command::SetBalance(0.5)).unwrap();
+        player.send(Command::SetEqPreset(Preset::Rock)).unwrap();
+        player.send(Command::SetBitPerfect(true)).unwrap();
+    });
+    assert_eq!(unity.len(), exact.len());
+    assert!(unity.iter().zip(&exact).all(|(a, b)| a.to_bits() == b.to_bits()), "samples changed");
+
+    // The device takes 48 kHz only: the 44.1 kHz track fails instead of being resampled.
+    let player =
+        Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::Unpaced).with_rate(48_000)))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::SetVolume(-6.0)).unwrap();
+    player.send(Command::SetBitPerfect(true)).unwrap();
+    player.send(Command::Open(vec![wav])).unwrap();
+    let seen = wait_for(&events, |e| *e == Event::QueueEnded);
+    let failed = seen.iter().find_map(|e| match e {
+        Event::TrackFailed { error, .. } => Some(error.clone()),
+        _ => None,
+    });
+    assert!(failed.as_deref().is_some_and(|e| e.contains("bit-perfect")), "{seen:?}");
+    let state = player.state();
+    assert!(state.bit_perfect && !state.gain_applied);
+    assert_eq!(state.volume_db, -6.0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn headroom_applies_on_dsp_paths_and_fixed_volume_holds_unity() {
+    let dir = scratch("headroom");
+    let wav = dir.join("sine.wav");
+    write_wav_sine(&wav, 44_100, 440.0, 0, 4_000);
+    // A plain path: headroom changes nothing, and fixed volume ignores the volume setting.
+    let unity = capture(&wav, |_| {});
+    let plain = capture(&wav, |player| {
+        player.send(Command::SetHeadroom(-6.0)).unwrap();
+        player.send(Command::SetVolume(-20.0)).unwrap();
+        player.send(Command::SetFixedVolume(true)).unwrap();
+    });
+    assert!(unity.iter().zip(&plain).all(|(a, b)| a.to_bits() == b.to_bits()), "plain path changed");
+
+    // A resampled path (44.1 kHz into a 48 kHz device) gets the headroom.
+    let resampled = |headroom: f32| {
+        let (sink, captured, _) = CaptureSink::new(48_000, Pace::Unpaced);
+        let player = Player::spawn(Box::new(LocalRenderer::new(sink))).unwrap();
+        let events = player.subscribe();
+        player.send(Command::SetHeadroom(headroom)).unwrap();
+        player.send(Command::Open(vec![wav.clone()])).unwrap();
+        wait_for(&events, |e| *e == Event::QueueEnded);
+        assert_eq!(player.state().headroom_db, headroom);
+        captured.lock().unwrap().iter().fold(0.0f32, |m, s| m.max(s.abs()))
+    };
+    let (full, down) = (resampled(0.0), resampled(-6.0));
+    let ratio = down / full;
+    assert!((ratio - 10f32.powf(-6.0 / 20.0)).abs() < 0.01, "{ratio}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_prefetched_entry_of_another_rate_plays_whole() {
+    let dir = scratch("prefetch");
+    let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+    write_wav_frame_index(&a, 44_100, 3_000);
+    write_wav_frame_index(&b, 48_000, 6_000);
+    let (sink, captured, _) = CaptureSink::new(0, Pace::Unpaced);
+    let player = Player::spawn(Box::new(LocalRenderer::new(sink))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![a, b])).unwrap();
+    let seen = wait_for(&events, |e| *e == Event::QueueEnded);
+    assert!(!seen.iter().any(|e| matches!(e, Event::TrackFailed { .. })), "{seen:?}");
+    // Left channel: 0..3000, then the switch silence, then 0..6000 with nothing lost.
+    let left: Vec<i64> = captured.lock().unwrap().iter().step_by(2).map(|s| frame_index(*s)).collect();
+    let second = left.iter().rposition(|i| *i == 0).unwrap();
+    let want: Vec<i64> = (0..6_000).collect();
+    assert_eq!(&left[second..], &want[..], "second track lost or reordered frames");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The longest run of exact zeros in `samples`.
+fn longest_zero_run(samples: &[f32]) -> usize {
+    let (mut best, mut run) = (0, 0);
+    for s in samples {
+        run = if *s == 0.0 { run + 1 } else { 0 };
+        best = best.max(run);
+    }
+    best
+}
+
+#[test]
+fn a_rate_change_between_tracks_starts_with_silence() {
+    let dir = scratch("switch-silence");
+    let (a, b, c) = (dir.join("a.wav"), dir.join("b.wav"), dir.join("c.wav"));
+    write_wav_sine(&a, 44_100, 441.0, 1, 4_410);
+    write_wav_sine(&b, 44_100, 441.0, 1, 4_410);
+    write_wav_sine(&c, 48_000, 480.0, 1, 4_800);
+    let play = |files: Vec<PathBuf>| {
+        let (sink, captured, _) = CaptureSink::new(0, Pace::Unpaced);
+        let player = Player::spawn(Box::new(LocalRenderer::new(sink))).unwrap();
+        let events = player.subscribe();
+        player.send(Command::Open(files)).unwrap();
+        let seen = wait_for(&events, |e| *e == Event::QueueEnded);
+        assert!(!seen.iter().any(|e| matches!(e, Event::TrackFailed { .. })), "{seen:?}");
+        captured.lock().unwrap().clone()
+    };
+    // Same format: no added silence (a sine at a whole number of cycles per 100 frames
+    // only touches zero on single samples).
+    let same = play(vec![a.clone(), b]);
+    assert!(longest_zero_run(&same) < 16, "{}", longest_zero_run(&same));
+    // 44.1 kHz then 48 kHz: about 200 ms of silence (stereo) before the second track.
+    let switched = play(vec![a, c]);
+    let want = (FORMAT_SWITCH_SILENCE.as_secs_f64() * 48_000.0) as usize * 2;
+    let run = longest_zero_run(&switched);
+    assert!(run >= want && run < want + 64, "{run} vs {want}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

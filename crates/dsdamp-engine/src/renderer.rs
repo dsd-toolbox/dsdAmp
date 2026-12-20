@@ -17,6 +17,11 @@ use std::time::Duration;
 /// Delay before retrying once when reopening the sink after a device or format change.
 const REBUILD_RETRY_DELAY: Duration = Duration::from_millis(50);
 
+/// Silence played at the start of a stream whose rate or channel count differs from the
+/// stream before it, so a DAC that relocks or switches relays does not click or lose the
+/// first notes.
+pub const FORMAT_SWITCH_SILENCE: Duration = Duration::from_millis(200);
+
 /// How samples reach the device.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -158,6 +163,12 @@ pub trait Renderer: Send + fmt::Debug {
     fn pcm_shared(&self) -> Option<Arc<Shared>> {
         None
     }
+    /// Bit-perfect mode: from the next stream opened, refuse a track the output cannot take
+    /// at its own rate instead of resampling it. The player bypasses volume and the
+    /// equalizer itself. A no-op on renderers that do not resample.
+    fn set_bit_perfect(&mut self, on: bool) {
+        let _ = on;
+    }
 }
 
 /// Plays through a local [`PcmSink`]: a decoder thread reads the source(s), runs the resampler
@@ -168,6 +179,9 @@ pub struct LocalRenderer<S: PcmSink> {
     current: Option<Playing>,
     gain: dsdamp_sink::pcm::Gain,
     eq: EqSettings,
+    bit_perfect: bool,
+    /// Rate and channels of the last stream opened, for the format-switch silence.
+    last_format: Option<(u32, u16)>,
 }
 
 struct Playing {
@@ -222,7 +236,28 @@ impl<S: PcmSink> LocalRenderer<S> {
             current: None,
             gain: dsdamp_sink::pcm::Gain::default(),
             eq: EqSettings::default(),
+            bit_perfect: false,
+            last_format: None,
         }
+    }
+
+    /// In bit-perfect mode, an error when the output runs at another rate than the track.
+    fn check_bit_perfect(&self, stream_rate: u32, source_rate: u32) -> Result<()> {
+        if self.bit_perfect && stream_rate != source_rate {
+            return Err(Error::Unsupported(format!(
+                "bit-perfect playback is on and the output runs at {}, not the track's {}",
+                khz(stream_rate),
+                khz(source_rate)
+            )));
+        }
+        Ok(())
+    }
+
+    /// Frames of silence to play first on a stream of `rate` and `channels`.
+    fn switch_silence(&mut self, rate: u32, channels: u16) -> u64 {
+        let changed = self.last_format.is_some_and(|f| f != (rate, channels));
+        self.last_format = Some((rate, channels));
+        if changed { (FORMAT_SWITCH_SILENCE.as_secs_f64() * f64::from(rate)).round() as u64 } else { 0 }
     }
 
     fn apply_gain(shared: &Shared, gain: dsdamp_sink::pcm::Gain, snap: bool) {
@@ -267,6 +302,8 @@ impl<S: PcmSink> LocalRenderer<S> {
         let dev_ch = device_channels(info.channels);
         let stream = self.sink.open(StreamSpec { channels: dev_ch, rate: info.rate })?;
         let stream_info = stream.info.clone();
+        self.check_bit_perfect(stream_info.rate, info.rate)?;
+        let silence = self.switch_silence(stream_info.rate, stream_info.channels);
         let out = decode::output_info_for(&stream_info, info.rate);
 
         let mut next_pair = None;
@@ -302,6 +339,7 @@ impl<S: PcmSink> LocalRenderer<S> {
             pushed: Arc::clone(&pushed),
             boundaries: Arc::clone(&boundaries),
             cmds: cmd_rx,
+            silence,
         })?;
         self.current = Some(Playing {
             stream: shared,
@@ -310,7 +348,8 @@ impl<S: PcmSink> LocalRenderer<S> {
             source_channels: info.channels,
             tail_rate,
             tail_dev_channels,
-            base_played: 0,
+            // The silence is not part of the track: the position starts after it.
+            base_played: silence,
             base_offset: 0,
             cancel,
             pushed,
@@ -349,10 +388,12 @@ impl<S: PcmSink> LocalRenderer<S> {
         p.guard = None;
         let source_rate = p.source_rate;
         let new_stream = self.open_with_retry(spec)?;
+        let new_info = new_stream.info.clone();
+        self.check_bit_perfect(new_info.rate, source_rate)?;
+        self.last_format = Some((new_info.rate, new_info.channels));
         let Some(p) = &mut self.current else {
             return Ok(Progress::default());
         };
-        let new_info = new_stream.info.clone();
         let new_shared = Arc::clone(new_stream.shared());
         new_shared.set_paused(was_paused);
         Self::prepare_stream(&new_shared, new_info.rate, self.gain, self.eq);
@@ -517,6 +558,10 @@ impl<S: PcmSink> Renderer for LocalRenderer<S> {
         if let Some(playing) = &self.current {
             Self::apply_eq(&playing.stream, eq, snap);
         }
+    }
+
+    fn set_bit_perfect(&mut self, on: bool) {
+        self.bit_perfect = on;
     }
 
     fn pcm_shared(&self) -> Option<Arc<Shared>> {

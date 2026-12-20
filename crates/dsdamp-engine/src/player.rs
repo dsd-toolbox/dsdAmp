@@ -3,12 +3,15 @@
 //! [`Renderer`].
 
 use crate::error::{Error, Result};
+use crate::playlist_file;
 use crate::queue::{Playlist, Transport};
-use crate::renderer::{Delivery, OutputInfo, Renderer};
-use crate::source::{self, TrackInfo};
+use crate::readahead::{self, FeedReport, FeedStats};
+use crate::renderer::{Delivery, OutputInfo, Renderer, device_channels};
+use crate::sacd::{self, SacdArea};
+use crate::source::{self, Prerolled, Source, TrackInfo};
 pub use dsdamp_sink::pcm::{EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB};
 use dsdamp_sink::pcm::{EqSettings, Gain, Visualiser};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -19,6 +22,13 @@ use std::time::{Duration, Instant};
 const TICK: Duration = Duration::from_millis(20);
 /// How often a position event is sent while playing.
 const POSITION_EVERY: Duration = Duration::from_millis(500);
+
+/// How much of the next entry is decoded ahead when it can't follow gaplessly (another rate
+/// or channel count), so the switch doesn't wait for opening and the first decode.
+pub const PREFETCH: Duration = Duration::from_millis(500);
+
+/// Lowest headroom, in decibels. See [`Command::SetHeadroom`].
+pub const HEADROOM_MIN_DB: f32 = -12.0;
 
 /// Lowest engine volume, in decibels. Silence is [`Command::SetMute`], not this floor.
 pub const VOLUME_MIN_DB: f32 = -80.0;
@@ -77,11 +87,32 @@ impl Default for Equalizer {
     }
 }
 
+/// Display metadata for a queue entry supplied by its container (for example a SACD ISO TOC),
+/// so front ends can show title, artist and duration before playback reaches the entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct QueueMeta {
+    /// Track title.
+    pub title: String,
+    /// Track artist or performer, when present.
+    pub artist: Option<String>,
+    /// Track duration.
+    pub duration: Duration,
+}
+
+impl QueueMeta {
+    /// Creates display metadata for one queue entry.
+    pub fn new(title: impl Into<String>, artist: Option<String>, duration: Duration) -> QueueMeta {
+        QueueMeta { title: title.into(), artist, duration }
+    }
+}
+
 /// A request to the player.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Command {
-    /// Replace the queue with these files and play the first.
+    /// Replace the queue with these files and play the first. An M3U, M3U8 or PLS file is
+    /// replaced by the files it lists.
     Open(Vec<PathBuf>),
     /// Play: resume when paused, start the current track when stopped.
     Play,
@@ -99,7 +130,8 @@ pub enum Command {
     Seek(Duration),
     /// Play this queue entry from the start, including when playback is stopped.
     PlayIndex(usize),
-    /// Append files. Does not start playback and does not interrupt the current entry.
+    /// Append files. Does not start playback and does not interrupt the current entry. An M3U,
+    /// M3U8 or PLS file is replaced by the files it lists.
     Enqueue(Vec<PathBuf>),
     /// Remove these entries. Unknown indexes are ignored.
     Remove(Vec<usize>),
@@ -137,6 +169,19 @@ pub enum Command {
     },
     /// Apply a built-in curve and turn the equalizer on. The preamp is unchanged.
     SetEqPreset(Preset),
+    /// Bit-perfect mode. On: volume, balance, mute and the equalizer are bypassed (their
+    /// settings are kept), and a track the output cannot take at its own rate fails instead
+    /// of being resampled. The rate rule applies from the next track opened.
+    SetBitPerfect(bool),
+    /// Headroom in decibels, clamped to [`HEADROOM_MIN_DB`]..=`0`: a ceiling applied on DSP
+    /// paths only (resampled, converted from DSD, or equalized), so inter-sample peaks and
+    /// equalizer boosts have room. A plain PCM path stays untouched. Not a number is ignored.
+    SetHeadroom(f32),
+    /// Fixed volume, for an external preamp: engine volume and balance stay at unity while
+    /// their settings are kept. Mute, headroom and the equalizer still apply.
+    SetFixedVolume(bool),
+    /// Which area to read when opening or enqueuing a SACD ISO. Stereo is the default.
+    SetSacdArea(SacdArea),
 }
 
 /// The transport state.
@@ -160,6 +205,11 @@ pub struct State {
     pub status: Status,
     /// The queue, in file order. Shuffle does not reorder this list.
     pub queue: Vec<PathBuf>,
+    /// Container metadata (title, artist, duration) for queue entries that provide it, keyed
+    /// by queue path (for example tracks expanded from a SACD ISO).
+    pub queue_meta: BTreeMap<PathBuf, QueueMeta>,
+    /// Which area is selected when opening or enqueuing a SACD ISO.
+    pub sacd_area: SacdArea,
     /// The current position in the queue.
     pub index: Option<usize>,
     /// The track playing or paused.
@@ -176,8 +226,8 @@ pub struct State {
     pub balance: f32,
     /// Silence. [`Self::volume_db`] is kept.
     pub muted: bool,
-    /// Whether the engine is applying volume on the current output. False for native DSD
-    /// and for a renderer that owns volume itself. True when nothing is playing on a local
+    /// Whether the engine is applying volume on the current output. False for native DSD,
+    /// in bit-perfect mode, and for a renderer that owns volume itself. True when nothing is playing on a local
     /// renderer, so a front end can draw the control as active.
     pub gain_applied: bool,
     /// Shuffle is on.
@@ -186,6 +236,14 @@ pub struct State {
     pub repeat: Repeat,
     /// Equalizer settings. Applied on PCM only, under the same rule as [`Self::gain_applied`].
     pub equalizer: Equalizer,
+    /// Read-ahead of the current track. Idle limits when nothing is open.
+    pub feed: FeedReport,
+    /// Bit-perfect mode is on. See [`Command::SetBitPerfect`].
+    pub bit_perfect: bool,
+    /// Headroom on DSP paths, in decibels. See [`Command::SetHeadroom`].
+    pub headroom_db: f32,
+    /// Fixed volume is on. See [`Command::SetFixedVolume`].
+    pub fixed_volume: bool,
 }
 
 impl Default for State {
@@ -193,6 +251,8 @@ impl Default for State {
         State {
             status: Status::Stopped,
             queue: Vec::new(),
+            queue_meta: BTreeMap::new(),
+            sacd_area: SacdArea::Stereo,
             index: None,
             track: None,
             output: None,
@@ -205,6 +265,10 @@ impl Default for State {
             shuffle: false,
             repeat: Repeat::Off,
             equalizer: Equalizer::default(),
+            feed: FeedReport::idle(),
+            bit_perfect: false,
+            headroom_db: 0.0,
+            fixed_volume: false,
         }
     }
 }
@@ -292,11 +356,18 @@ impl Player {
             live: Arc::clone(&live),
             last_position: Instant::now(),
             queued_tracks: VecDeque::new(),
+            feed: None,
+            prefetched: None,
             playlist: Playlist::new(),
+            track_meta: BTreeMap::new(),
+            sacd_area: SacdArea::Stereo,
             volume_db: 0.0,
             balance: 0.0,
             muted: false,
             equalizer: Equalizer::default(),
+            bit_perfect: false,
+            headroom_db: 0.0,
+            fixed_volume: false,
         };
         let thread =
             std::thread::Builder::new().name("dsdamp-player".to_owned()).spawn(move || core.run(&rx))?;
@@ -305,6 +376,13 @@ impl Player {
 
     /// The latest visualiser window. Empty when nothing is playing on a PCM stream.
     /// Levels are computed on this thread.
+    /// Samples the engine clipped to full scale on the current stream (volume, headroom or
+    /// equalizer path), or `0` when nothing local plays. A front end shows this as an overload
+    /// counter.
+    pub fn clipped_samples(&self) -> u64 {
+        lock(&self.live).as_ref().map_or(0, |s| s.clipped_samples())
+    }
+
     pub fn visualiser(&self) -> Visualiser {
         let Some(shared) = lock(&self.live).clone() else {
             return Visualiser::default();
@@ -340,6 +418,13 @@ impl Drop for Player {
     }
 }
 
+/// A track already handed to the renderer for gapless playback.
+struct Queued {
+    index: usize,
+    info: TrackInfo,
+    feed: Option<Arc<FeedStats>>,
+}
+
 /// The player thread's own state.
 struct Core {
     renderer: Box<dyn Renderer>,
@@ -349,12 +434,22 @@ struct Core {
     live: Arc<Mutex<Option<Arc<dsdamp_sink::pcm::Shared>>>>,
     last_position: Instant,
     /// Track metadata for tracks already handed to the renderer for gapless playback.
-    queued_tracks: VecDeque<(usize, TrackInfo)>,
+    queued_tracks: VecDeque<Queued>,
+    /// Read-ahead counters for the audible track.
+    feed: Option<Arc<FeedStats>>,
+    /// The next entry, opened and decoded ahead, when it can't be queued gaplessly.
+    prefetched: Option<(usize, PathBuf, Box<dyn Source>)>,
     playlist: Playlist,
+    /// Display metadata for queue entries that supply it (SACD ISO tracks).
+    track_meta: BTreeMap<PathBuf, QueueMeta>,
+    sacd_area: SacdArea,
     volume_db: f32,
     balance: f32,
     muted: bool,
     equalizer: Equalizer,
+    bit_perfect: bool,
+    headroom_db: f32,
+    fixed_volume: bool,
 }
 
 impl Core {
@@ -378,6 +473,8 @@ impl Core {
     fn sync_controls(&mut self) {
         self.state.queue.clear();
         self.state.queue.extend_from_slice(self.playlist.entries());
+        self.state.queue_meta = self.track_meta.clone();
+        self.state.sacd_area = self.sacd_area;
         self.state.index = self.playlist.current();
         self.state.shuffle = self.playlist.shuffling();
         self.state.repeat = self.playlist.repeating();
@@ -385,8 +482,11 @@ impl Core {
         self.state.volume_db = self.volume_db;
         self.state.balance = self.balance;
         self.state.muted = self.muted;
-        let dsd = self.state.output.as_ref().is_some_and(|out| out.delivery == Delivery::Dsd);
-        self.state.gain_applied = self.renderer.engine_gain() && !dsd;
+        self.state.feed = self.feed.as_ref().map(|stats| stats.report()).unwrap_or_else(FeedReport::idle);
+        self.state.bit_perfect = self.bit_perfect;
+        self.state.headroom_db = self.headroom_db;
+        self.state.fixed_volume = self.fixed_volume;
+        self.state.gain_applied = self.gain_enabled();
     }
 
     fn publish(&mut self) {
@@ -424,6 +524,8 @@ impl Core {
                 self.apply(effect, PlayPolicy::Always);
             }
             Command::Enqueue(paths) => {
+                let (paths, meta) = self.expand_inputs(paths);
+                self.track_meta.extend(meta);
                 let effect = self.playlist.enqueue(paths);
                 self.apply(effect, PlayPolicy::IfRunning);
             }
@@ -456,13 +558,55 @@ impl Core {
             Command::SetPreamp(db) => self.set_preamp(db),
             Command::SetEqBand { band, db } => self.set_eq_band(band, db),
             Command::SetEqPreset(preset) => self.set_eq_preset(preset),
+            Command::SetBitPerfect(on) => self.set_bit_perfect(on),
+            Command::SetHeadroom(db) => self.set_headroom(db),
+            Command::SetFixedVolume(on) => self.set_fixed_volume(on),
+            Command::SetSacdArea(area) => {
+                self.sacd_area = area;
+                self.publish();
+            }
         }
     }
 
+    /// Replaces each M3U, M3U8 or PLS file with the files it lists, and each SACD ISO with
+    /// its tracks (and metadata) for the selected [`SacdArea`]. Entries that can't be read
+    /// are reported with [`Event::TrackFailed`] and left out.
+    fn expand_inputs(&self, paths: Vec<PathBuf>) -> (Vec<PathBuf>, BTreeMap<PathBuf, QueueMeta>) {
+        let mut out = Vec::with_capacity(paths.len());
+        let mut meta = BTreeMap::new();
+        for path in paths {
+            if playlist_file::is_playlist(&path) {
+                match playlist_file::read(&path, playlist_file::Limits::default()) {
+                    Ok(list) => out.extend(list.entries),
+                    Err(e) => self.emit(&Event::TrackFailed { path, error: e.to_string() }),
+                }
+            } else if sacd::is_iso(&path) {
+                match sacd::list_tracks(&path, self.sacd_area) {
+                    Ok(tracks) => {
+                        for tr in tracks {
+                            meta.insert(
+                                tr.path.clone(),
+                                QueueMeta { title: tr.title, artist: tr.artist, duration: tr.duration },
+                            );
+                            out.push(tr.path);
+                        }
+                    }
+                    Err(e) => self.emit(&Event::TrackFailed { path, error: e.to_string() }),
+                }
+            } else {
+                out.push(path);
+            }
+        }
+        (out, meta)
+    }
+
     fn open(&mut self, paths: Vec<PathBuf>) {
+        let (paths, meta) = self.expand_inputs(paths);
+        self.track_meta = meta;
         self.renderer.stop();
         *lock(&self.live) = None;
         self.queued_tracks.clear();
+        self.feed = None;
         let effect = self.playlist.open(paths);
         self.apply(effect, PlayPolicy::Always);
     }
@@ -485,6 +629,8 @@ impl Core {
 
     fn remove(&mut self, indexes: &[usize]) {
         let effect = self.playlist.remove(indexes);
+        let entries = self.playlist.entries();
+        self.track_meta.retain(|p, _| entries.contains(p));
         let policy =
             if matches!(effect, Transport::Goto(_)) { PlayPolicy::Always } else { PlayPolicy::IfRunning };
         self.apply(effect, policy);
@@ -534,6 +680,8 @@ impl Core {
         self.renderer.stop();
         *lock(&self.live) = None;
         self.queued_tracks.clear();
+        self.feed = None;
+        self.prefetched = None;
         self.state.status = Status::Stopped;
         self.state.track = None;
         self.state.output = None;
@@ -574,6 +722,7 @@ impl Core {
     fn set_eq_enabled(&mut self, on: bool) {
         self.equalizer.on = on;
         self.push_eq(false);
+        self.push_gain(false);
         self.publish();
     }
 
@@ -583,6 +732,7 @@ impl Core {
         }
         self.equalizer.preamp_db = db.clamp(EQ_MIN_DB, EQ_MAX_DB);
         self.push_eq(false);
+        self.push_gain(false);
         self.publish();
     }
 
@@ -595,6 +745,7 @@ impl Core {
         };
         *slot = db.clamp(EQ_MIN_DB, EQ_MAX_DB);
         self.push_eq(false);
+        self.push_gain(false);
         self.publish();
     }
 
@@ -602,13 +753,54 @@ impl Core {
         self.equalizer.on = true;
         self.equalizer.bands_db = preset.bands();
         self.push_eq(false);
+        self.push_gain(false);
         self.publish();
+    }
+
+    fn set_bit_perfect(&mut self, on: bool) {
+        self.bit_perfect = on;
+        self.renderer.set_bit_perfect(on);
+        self.push_gain(false);
+        self.push_eq(false);
+        self.publish();
+    }
+
+    fn set_headroom(&mut self, db: f32) {
+        if !db.is_finite() {
+            return;
+        }
+        self.headroom_db = db.clamp(HEADROOM_MIN_DB, 0.0);
+        self.push_gain(false);
+        self.publish();
+    }
+
+    fn set_fixed_volume(&mut self, on: bool) {
+        self.fixed_volume = on;
+        self.push_gain(false);
+        self.publish();
+    }
+
+    /// Whether the current output is a DSP path: resampled, converted from DSD, or equalized.
+    fn dsp_path(&self) -> bool {
+        let resampled = self.state.output.as_ref().is_some_and(|o| o.resampled_from.is_some());
+        let converted = self.state.track.as_ref().is_some_and(|t| t.converted);
+        let eq = self.equalizer.on
+            && (self.equalizer.preamp_db != 0.0 || self.equalizer.bands_db.iter().any(|b| *b != 0.0));
+        resampled || converted || eq
     }
 
     fn push_gain(&mut self, snap: bool) {
         let enabled = self.gain_enabled();
+        let (volume_db, balance) =
+            if self.fixed_volume { (0.0, 0.0) } else { (self.volume_db, self.balance) };
+        let headroom = if self.dsp_path() { self.headroom_db } else { 0.0 };
         self.renderer.set_gain(
-            Gain { volume_db: self.volume_db, balance: self.balance, muted: self.muted, enabled },
+            Gain {
+                volume_db: (volume_db + headroom).max(VOLUME_MIN_DB + HEADROOM_MIN_DB),
+                balance,
+                muted: self.muted,
+                enabled,
+            },
             snap,
         );
     }
@@ -625,7 +817,7 @@ impl Core {
 
     fn gain_enabled(&self) -> bool {
         let dsd = self.state.output.as_ref().is_some_and(|out| out.delivery == Delivery::Dsd);
-        self.renderer.engine_gain() && !dsd
+        self.renderer.engine_gain() && !dsd && !self.bit_perfect
     }
 
     fn attach_meter(&mut self) {
@@ -649,7 +841,8 @@ impl Core {
         while let Some(path) = self.playlist.entry(index).cloned() {
             self.playlist.confirm(index);
             let next_index = self.playlist.successor();
-            match self.start_at(&path, next_index) {
+            let ready = self.take_prefetched(index, &path);
+            match self.start_at(&path, ready, next_index) {
                 Ok(()) => return,
                 Err(e) if e.is_output_level() => {
                     self.output_lost(Some(index), &e);
@@ -665,21 +858,41 @@ impl Core {
         self.end_queue();
     }
 
-    fn start_at(&mut self, path: &std::path::Path, next_index: Option<usize>) -> Result<()> {
-        let source = source::open(path)?;
+    fn start_at(
+        &mut self,
+        path: &std::path::Path,
+        ready: Option<Box<dyn Source>>,
+        next_index: Option<usize>,
+    ) -> Result<()> {
+        let source = match ready {
+            Some(s) => s,
+            None => readahead::open_buffered(path)?,
+        };
+        let feed = source.feed();
         let info = source.info().clone();
-        let next = next_index.and_then(|i| self.open_index(i));
+        let mut next = next_index.and_then(|i| self.open_index(i));
+        let next_feed = next.as_ref().and_then(|n| n.feed());
         let next_info = next.as_ref().map(|n| n.info().clone());
+        // Another format can't follow gaplessly: decode it ahead instead, after this starts.
+        let deferred = match (&next_info, next_index) {
+            (Some(n), Some(ni)) if !same_format(&info, n) => next.take().map(|src| (ni, src)),
+            _ => None,
+        };
         let (out, queued) = self.renderer.start_gapless(source, next)?;
         self.state.status = Status::Playing;
         self.state.track = Some(info);
         self.state.output = Some(out);
         self.state.position = Duration::ZERO;
+        self.feed = feed;
         self.queued_tracks.clear();
         if queued {
             if let (Some(ni), Some(ninfo)) = (next_index, next_info) {
-                self.queued_tracks.push_back((ni, ninfo));
+                self.queued_tracks.push_back(Queued { index: ni, info: ninfo, feed: next_feed });
             }
+        }
+        self.prefetched = None;
+        if let Some((ni, src)) = deferred {
+            self.prefetch(ni, src);
         }
         self.push_gain(true);
         self.push_eq(true);
@@ -692,7 +905,24 @@ impl Core {
     /// reaches that entry.
     fn open_index(&self, index: usize) -> Option<Box<dyn source::Source>> {
         let path = self.playlist.entry(index)?;
-        source::open(path).ok()
+        readahead::open_buffered(path).ok()
+    }
+
+    /// Decodes the first [`PREFETCH`] of entry `index` ahead. A source that fails to read is
+    /// dropped; the error is reported when playback reaches it.
+    fn prefetch(&mut self, index: usize, src: Box<dyn Source>) {
+        let Some(path) = self.playlist.entry(index).cloned() else { return };
+        let frames = (PREFETCH.as_secs_f64() * f64::from(src.info().rate)).round() as usize;
+        self.prefetched =
+            Prerolled::new(src, frames).ok().map(|p| (index, path, Box::new(p) as Box<dyn Source>));
+    }
+
+    /// The prefetched source for entry `index` at `path`, if that is what was prefetched.
+    fn take_prefetched(&mut self, index: usize, path: &std::path::Path) -> Option<Box<dyn Source>> {
+        match self.prefetched.take() {
+            Some((i, p, src)) if i == index && p == path => Some(src),
+            _ => None,
+        }
     }
 
     fn refresh_gapless(&mut self) {
@@ -701,6 +931,7 @@ impl Core {
         }
         self.renderer.drop_pending();
         self.queued_tracks.clear();
+        self.prefetched = None;
         self.try_queue_next();
     }
 
@@ -709,14 +940,23 @@ impl Core {
         let next_index = self
             .queued_tracks
             .back()
-            .map(|(index, _)| *index)
+            .map(|queued| queued.index)
             .and_then(|index| self.playlist.after(index))
             .or_else(|| self.playlist.successor());
         let Some(next_index) = next_index else { return };
+        if self.prefetched.as_ref().is_some_and(|(i, _, _)| *i == next_index) {
+            return;
+        }
         let Some(next_src) = self.open_index(next_index) else { return };
         let next_info = next_src.info().clone();
+        let next_feed = next_src.feed();
+        let tail = self.queued_tracks.back().map(|q| &q.info).or(self.state.track.as_ref());
+        if tail.is_some_and(|t| !same_format(t, &next_info)) {
+            self.prefetch(next_index, next_src);
+            return;
+        }
         if self.renderer.queue_next(next_src).unwrap_or(false) {
-            self.queued_tracks.push_back((next_index, next_info));
+            self.queued_tracks.push_back(Queued { index: next_index, info: next_info, feed: next_feed });
         }
     }
 
@@ -757,9 +997,10 @@ impl Core {
     fn on_progress(&mut self, progress: crate::renderer::Progress) {
         let mut state_changed = false;
         if progress.advanced {
-            if let Some((next_idx, next_info)) = self.queued_tracks.pop_front() {
-                self.playlist.observe(next_idx);
-                self.state.track = Some(next_info);
+            if let Some(queued) = self.queued_tracks.pop_front() {
+                self.playlist.observe(queued.index);
+                self.state.track = Some(queued.info);
+                self.feed = queued.feed;
                 state_changed = true;
             }
         }
@@ -768,11 +1009,18 @@ impl Core {
             state_changed = true;
             self.attach_meter();
         }
+        if state_changed {
+            // A gapless or rebuilt stream can enter or leave a DSP path.
+            self.push_gain(false);
+        }
         self.state.position = progress.position;
+        self.state.feed = self.feed.as_ref().map(|stats| stats.report()).unwrap_or_else(FeedReport::idle);
         if state_changed {
             self.publish();
         } else {
-            lock(&self.shared).position = progress.position;
+            let mut shared = lock(&self.shared);
+            shared.position = progress.position;
+            shared.feed = self.state.feed;
         }
         if progress.advanced && !progress.finished {
             self.try_queue_next();
@@ -792,4 +1040,9 @@ impl Core {
             Transport::None | Transport::Keep { .. } => {}
         }
     }
+}
+
+/// Whether `b` can follow `a` on the same local stream: the same rate and device channels.
+fn same_format(a: &TrackInfo, b: &TrackInfo) -> bool {
+    a.rate == b.rate && device_channels(a.channels) == device_channels(b.channels)
 }

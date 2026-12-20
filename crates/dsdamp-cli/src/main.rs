@@ -3,10 +3,12 @@
 //! equal to the GUI: it holds no playback logic, it sends commands and draws state.
 
 mod keys;
+mod mpd_cmd;
+mod remote_cmd;
 mod tui;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use dsdamp_control::{Command, Event, Renderer, Session, State, Status, outputs};
+use dsdamp_control::{Command, Event, Renderer, SacdArea, Session, State, Status, outputs, sacd};
 use std::io::{BufRead as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -28,20 +30,29 @@ enum Cmd {
         /// Where to play.
         #[arg(long, short, value_enum, default_value_t = Output::System)]
         output: Output,
-        /// The device name for `--output sonos`, `--output cast` or `--output upnp`
-        /// (needed when there are several; `dsdamp-cli speakers` lists them).
+        /// The device name for `--output sonos`, `--output cast`, `--output upnp`,
+        /// `--output airplay` or `--output slimproto` (a SlimProto player name or MAC). Needed when
+        /// there are several; `dsdamp-cli speakers` lists them.
         #[arg(long, short)]
         device: Option<String>,
         /// With `--output upnp`: send DSD64 as DoP in 24-bit FLAC when the renderer takes no DSD
         /// file. Only for renderers that detect DoP; others play noise.
         #[arg(long)]
         dop: bool,
-        /// DSF, DFF, WAV or FLAC files.
+        /// Which area to read from SACD ISO images.
+        #[arg(long, value_enum, default_value_t = Area::Stereo)]
+        area: Area,
+        /// DSF, DFF, WAV, FLAC or SACD ISO files.
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
-    /// List the Sonos speakers, Cast devices and UPnP renderers on the local network.
-    Speakers,
+    /// List the Sonos speakers, Cast devices, UPnP renderers and AirPlay receivers on the
+    /// local network.
+    Speakers {
+        /// Also listen on SlimProto port 3483 for 3 seconds to list connecting players.
+        #[arg(long)]
+        slimproto: bool,
+    },
     /// Full-screen controls: transport, playlist, format and levels.
     /// Keys are the terminal rows of the keymap. The mouse clicks the transport,
     /// drags the progress bar and scrolls the playlist.
@@ -49,21 +60,77 @@ enum Cmd {
         /// Where to play.
         #[arg(long, short, value_enum, default_value_t = Output::System)]
         output: Output,
-        /// The device name for `--output sonos`, `--output cast` or `--output upnp`.
+        /// The device name for `--output sonos`, `--output cast`, `--output upnp`,
+        /// `--output airplay` or `--output slimproto`.
         #[arg(long, short)]
         device: Option<String>,
         /// With `--output upnp`: send DSD64 as DoP in 24-bit FLAC when the renderer takes no DSD
         /// file. Only for renderers that detect DoP; others play noise.
         #[arg(long)]
         dop: bool,
-        /// DSF, DFF, WAV or FLAC files. Omit them to open an empty queue.
+        /// Which area to read from SACD ISO images.
+        #[arg(long, value_enum, default_value_t = Area::Stereo)]
+        area: Area,
+        /// DSF, DFF, WAV, FLAC or SACD ISO files. Omit them to open an empty queue.
         files: Vec<PathBuf>,
     },
     /// Show what files are and how they would play.
     Info {
-        /// DSF, DFF, WAV or FLAC files.
+        /// Which area to inspect in SACD ISO images.
+        #[arg(long, value_enum, default_value_t = Area::Stereo)]
+        area: Area,
+        /// DSF, DFF, WAV, FLAC or SACD ISO files.
         #[arg(required = true)]
         files: Vec<PathBuf>,
+    },
+    /// Listen for a remote front end. Prints the address and the pairing code.
+    /// The default bind is the loopback interface. `--advertise` publishes mDNS.
+    Serve {
+        /// Where this machine plays. The remote does not open a device of its own.
+        #[arg(long, short, value_enum, default_value_t = Output::Null)]
+        output: Output,
+        /// The room or device name, for `--output sonos` or `--output cast`.
+        #[arg(long, short)]
+        device: Option<String>,
+        /// `host:port`. Port 0 picks a free port. Default `127.0.0.1:57056`.
+        #[arg(long, default_value = "127.0.0.1:57056")]
+        bind: String,
+        /// Six-digit pairing code. Generated and printed when omitted.
+        #[arg(long)]
+        code: Option<String>,
+        /// mDNS instance name. Omit to stay undiscoverable.
+        #[arg(long)]
+        advertise: Option<String>,
+    },
+    /// Drive a listener with the same keys as `play`.
+    Remote {
+        /// `host:port` of `serve`.
+        #[arg(long)]
+        addr: String,
+        /// The pairing code printed by `serve`.
+        #[arg(long)]
+        code: Option<String>,
+        /// A secret from an earlier pairing, instead of `--code`.
+        #[arg(long)]
+        token: Option<String>,
+    },
+    /// List listeners that advertise on the local network.
+    Remotes,
+    /// Listen for another app that speaks the MPD text protocol.
+    /// The default bind is the loopback interface. `--root` is the only directory it can add.
+    Mpd {
+        /// Where this machine plays. The other app does not open a device of its own.
+        #[arg(long, short, value_enum, default_value_t = Output::Null)]
+        output: Output,
+        /// The room or device name, for `--output sonos` or `--output cast`.
+        #[arg(long, short)]
+        device: Option<String>,
+        /// `host:port`. Default `127.0.0.1:6600`.
+        #[arg(long, default_value = "127.0.0.1:6600")]
+        bind: String,
+        /// The library directory. `add` and `lsinfo` cannot leave it.
+        #[arg(long)]
+        root: Option<PathBuf>,
     },
 }
 
@@ -75,19 +142,49 @@ enum Output {
     Sonos,
     /// A Chromecast or other Cast device on the local network (`--device` names it).
     Cast,
+    /// A SlimProto (squeezelite-compatible) player connecting on port 3483 (`--device` names it).
+    Slimproto,
     /// A UPnP AV MediaRenderer on the local network (`--device` names it).
     Upnp,
+    /// An AirPlay 1 (RAOP) receiver on the local network (`--device` names it).
+    Airplay,
     /// Play into nothing (for testing).
     Null,
+}
+
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum Area {
+    /// Two-channel stereo area.
+    #[default]
+    Stereo,
+    /// Multichannel area, when the disc has one.
+    Multichannel,
+}
+
+impl Area {
+    fn sacd_area(self) -> SacdArea {
+        match self {
+            Area::Stereo => SacdArea::Stereo,
+            Area::Multichannel => SacdArea::Multichannel,
+        }
+    }
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let r = match cli.command {
-        Cmd::Play { output, device, dop, files } => play(output, device.as_deref(), dop, files),
-        Cmd::Tui { output, device, dop, files } => tui_session(output, device.as_deref(), dop, files),
-        Cmd::Speakers => speakers(),
-        Cmd::Info { files } => info(&files),
+        Cmd::Play { output, device, dop, area, files } => play(output, device.as_deref(), dop, area, files),
+        Cmd::Tui { output, device, dop, area, files } => {
+            tui_session(output, device.as_deref(), dop, area, files)
+        }
+        Cmd::Speakers { slimproto } => speakers(slimproto),
+        Cmd::Info { area, files } => info(area, &files),
+        Cmd::Serve { output, device, bind, code, advertise } => {
+            serve(output, device.as_deref(), &bind, code.as_deref(), advertise.as_deref())
+        }
+        Cmd::Remote { addr, code, token } => remote_cmd::drive(&addr, code.as_deref(), token.as_deref()),
+        Cmd::Remotes => remote_cmd::list_remotes(),
+        Cmd::Mpd { output, device, bind, root } => mpd(output, device.as_deref(), &bind, root.as_deref()),
     };
     match r {
         Ok(code) => code,
@@ -98,10 +195,37 @@ fn main() -> ExitCode {
     }
 }
 
-fn info(files: &[PathBuf]) -> Result<ExitCode, Box<dyn std::error::Error>> {
+fn info(area: Area, files: &[PathBuf]) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut code = ExitCode::SUCCESS;
     let mut out = std::io::stdout().lock();
     for f in files {
+        if sacd::is_iso(f) {
+            match sacd::list_tracks(f, area.sacd_area()) {
+                Ok(tracks) => {
+                    for tr in tracks {
+                        let coding = if tr.dst { "DST" } else { "DSD64" };
+                        let label = match &tr.artist {
+                            Some(a) if !a.is_empty() => format!("{a} - {}", tr.title),
+                            _ => tr.title,
+                        };
+                        writeln!(
+                            out,
+                            "{} [{:02}]: {label} (SACD ISO, {}, {coding}, {} ch, converted to PCM 88.2 kHz, {})",
+                            f.display(),
+                            tr.number,
+                            tr.area.as_str(),
+                            tr.channels,
+                            clock(tr.duration)
+                        )?;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{}: {e}", f.display());
+                    code = ExitCode::FAILURE;
+                }
+            }
+            continue;
+        }
         match dsdamp_control::probe(f) {
             Ok(t) => writeln!(out, "{}: {}, {}", f.display(), t.describe(), clock(t.duration()))?,
             Err(e) => {
@@ -119,15 +243,31 @@ enum Input {
     Closed,
 }
 
-fn speakers() -> Result<ExitCode, Box<dyn std::error::Error>> {
+fn speakers(listen_slimproto: bool) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let cast = std::thread::spawn(outputs::cast_devices);
     let upnp = std::thread::spawn(outputs::upnp_renderers);
+    let airplay = std::thread::spawn(outputs::airplay_devices);
+    let slim = if listen_slimproto {
+        let addr = std::net::SocketAddr::from(([0, 0, 0, 0], 3483));
+        Some(outputs::SlimprotoServer::bind_with_discovery(addr, addr, "dsdamp")?)
+    } else {
+        None
+    };
     let sonos = outputs::sonos_speakers()?;
     let cast = cast.join().map_err(|_| "Cast discovery failed")??;
     let upnp = upnp.join().map_err(|_| "UPnP discovery failed")??;
-    if sonos.is_empty() && cast.is_empty() && upnp.is_empty() {
+    let airplay = airplay.join().map_err(|_| "AirPlay discovery failed")??;
+    let slim_players = match slim {
+        Some(server) => {
+            std::thread::sleep(Duration::from_secs(3));
+            server.players()
+        }
+        None => Vec::new(),
+    };
+    if sonos.is_empty() && cast.is_empty() && upnp.is_empty() && airplay.is_empty() && slim_players.is_empty()
+    {
         eprintln!(
-            "no Sonos speaker, Cast device or UPnP renderer answered (same network? multicast allowed?)"
+            "no Sonos speaker, Cast device, UPnP renderer, AirPlay receiver or SlimProto player answered (same network? multicast allowed?)"
         );
         return Ok(ExitCode::FAILURE);
     }
@@ -141,13 +281,41 @@ fn speakers() -> Result<ExitCode, Box<dyn std::error::Error>> {
     for d in upnp {
         writeln!(out, "upnp\t{}\t{}\t{}", d.name, d.model, d.authority)?;
     }
+    for d in airplay {
+        writeln!(out, "airplay\t{}\t{}\t{}", d.name, d.model, d.addr)?;
+    }
+    for d in slim_players {
+        writeln!(out, "slimproto\t{}\t{}\t{}", d.name, d.model, d.mac)?;
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+fn serve(
+    output: Output,
+    device: Option<&str>,
+    bind: &str,
+    code: Option<&str>,
+    advertise: Option<&str>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let session = Session::start(renderer(output, device, false)?)?;
+    remote_cmd::serve(session, bind, code, advertise)
+}
+
+fn mpd(
+    output: Output,
+    device: Option<&str>,
+    bind: &str,
+    root: Option<&std::path::Path>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let session = Session::start(renderer(output, device, false)?)?;
+    mpd_cmd::serve(session, bind, root)
 }
 
 fn play(
     output: Output,
     device: Option<&str>,
     dop: bool,
+    area: Area,
     files: Vec<PathBuf>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let session = Session::start(renderer(output, device, dop)?)?;
@@ -163,6 +331,7 @@ fn play(
         // Standard input closed (not a terminal): keep playing to the end.
         let _ = tx.send(Input::Closed);
     });
+    session.send(Command::SetSacdArea(area.sacd_area()))?;
     session.send(Command::Open(files))?;
     let mut failed = false;
     let mut stdin_closed = false;
@@ -206,9 +375,11 @@ fn tui_session(
     output: Output,
     device: Option<&str>,
     dop: bool,
+    area: Area,
     files: Vec<PathBuf>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let session = Session::start(renderer(output, device, dop)?)?;
+    session.send(Command::SetSacdArea(area.sacd_area()))?;
     if !files.is_empty() {
         session.send(Command::Open(files))?;
     }
@@ -230,9 +401,17 @@ fn renderer(
             eprintln!("looking for Cast devices...");
             outputs::cast(device)?
         }
+        Output::Slimproto => {
+            eprintln!("waiting for SlimProto player on port 3483...");
+            outputs::slimproto(device)?
+        }
         Output::Upnp => {
             eprintln!("looking for UPnP renderers...");
             outputs::upnp(device, dop)?
+        }
+        Output::Airplay => {
+            eprintln!("looking for AirPlay receivers...");
+            outputs::airplay(device)?
         }
         Output::Null => outputs::null(),
     })
@@ -292,18 +471,23 @@ fn status(s: Status) -> &'static str {
 
 fn show(s: &State) {
     match (&s.track, &s.output) {
-        (Some(t), Some(o)) => println!(
-            "{} [{}/{}] {} ({}, {})\n  {} -> {}: {}",
-            status(s.status),
-            s.index.map_or(0, |i| i + 1),
-            s.queue.len(),
-            t.title,
-            t.describe(),
-            clock(t.duration()),
-            s.renderer,
-            o.device,
-            o.describe()
-        ),
+        (Some(t), Some(o)) => {
+            let label = match &t.artist {
+                Some(a) if !a.is_empty() => format!("{a} - {}", t.title),
+                _ => t.title.clone(),
+            };
+            println!(
+                "{} [{}/{}] {label} ({}, {})\n  {} -> {}: {}",
+                status(s.status),
+                s.index.map_or(0, |i| i + 1),
+                s.queue.len(),
+                t.describe(),
+                clock(t.duration()),
+                s.renderer,
+                o.device,
+                o.describe()
+            );
+        }
         _ => println!("{}", status(s.status)),
     }
 }

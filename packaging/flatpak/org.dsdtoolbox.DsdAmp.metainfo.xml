@@ -6,8 +6,8 @@
   <name>dsdamp</name>
   <summary>Play DSD and PCM files</summary>
   <description>
-    <p>The graphical dsdamp program.</p>
-    <p>This development build prints its name and version, then exits. The window is not in this build yet.</p>
+    <p>dsdamp plays DSF, DFF, WAV and FLAC files in a classic skinned window with main, equalizer and playlist views.</p>
+    <p>DSD is converted to PCM for the system output and network speakers, and the program says so. It also accepts custom skins and files dropped onto the window.</p>
   </description>
   <developer id="org.dsdtoolbox">
     <name>DSD Toolbox</name>
@@ -19,7 +19,7 @@
     <binary>dsdamp</binary>
   </provides>
   <releases>
-    <release version="0.0.0" date="2026-12-20" type="development"/>
+    <release version="0.1.0-beta.1" date="2026-12-20" type="development"/>
   </releases>
   <content_rating type="oars-1.1"/>
 </component>

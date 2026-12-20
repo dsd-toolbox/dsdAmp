@@ -86,6 +86,8 @@ pub(crate) struct SpawnParams {
     pub(crate) pushed: Arc<AtomicU64>,
     pub(crate) boundaries: Arc<Mutex<VecDeque<TrackBoundary>>>,
     pub(crate) cmds: Receiver<DecoderCmd>,
+    /// Frames of silence to push before the first track.
+    pub(crate) silence: u64,
 }
 
 struct InFlightTrack {
@@ -133,9 +135,13 @@ pub(crate) fn spawn(params: SpawnParams) -> Result<JoinHandle<Result<()>>> {
         mapped: Vec::new(),
         converted: Vec::new(),
     };
+    let silence = params.silence;
     std::thread::Builder::new()
         .name("dsdamp-decoder".to_owned())
-        .spawn(move || decoder.run())
+        .spawn(move || {
+            decoder.lead_in(silence)?;
+            decoder.run()
+        })
         .map_err(Error::Io)
 }
 
@@ -163,6 +169,21 @@ struct Decoder {
 }
 
 impl Decoder {
+    /// Pushes `frames` of silence ahead of the first track. Track boundaries and the frame
+    /// counts start after it, so the player's position excludes it.
+    fn lead_in(&mut self, frames: u64) -> Result<()> {
+        if frames == 0 {
+            return Ok(());
+        }
+        let samples = usize::try_from(frames).unwrap_or(0) * self.out_channels;
+        let zeros = vec![0.0f32; samples];
+        if self.push_or_interrupt(&zeros)? {
+            self.stream_base_out = frames;
+            self.total_pushed = frames;
+        }
+        Ok(())
+    }
+
     fn run(&mut self) -> Result<()> {
         loop {
             if self.cancel.load(Ordering::Relaxed) {
