@@ -174,7 +174,10 @@ A new local stream whose rate or channel count differs from the stream before it
 with 200 ms of digital silence (`FORMAT_SWITCH_SILENCE`), so a DAC that relocks or
 switches relays does not click or swallow the first notes. The position counts from the end
 of the silence. Gapless tracks of one format, and a stream reopened at the same format, get
-none. A native DSD output, once one exists, uses its idle pattern (`0x69`) for the same
+none. When the next entry has another rate or channel count, so it can't follow gaplessly,
+the engine opens it and decodes its first 500 ms (`PREFETCH`) as soon as the current entry
+starts, so the switch does not wait for opening, the DSD-to-PCM filters or the first read.
+A queue edit that changes the next entry drops it. A native DSD output, once one exists, uses its idle pattern (`0x69`) for the same
 pause; none exists yet (#175).
 
 ## Terminal UI

@@ -4,8 +4,8 @@
 
 use crate::error::{Error, Result};
 use crate::queue::{Playlist, Transport};
-use crate::renderer::{Delivery, OutputInfo, Renderer};
-use crate::source::{self, TrackInfo};
+use crate::renderer::{Delivery, OutputInfo, Renderer, device_channels};
+use crate::source::{self, Prerolled, Source, TrackInfo};
 pub use dsdamp_sink::pcm::{EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB};
 use dsdamp_sink::pcm::{EqSettings, Gain, Visualiser};
 use std::collections::VecDeque;
@@ -19,6 +19,10 @@ use std::time::{Duration, Instant};
 const TICK: Duration = Duration::from_millis(20);
 /// How often a position event is sent while playing.
 const POSITION_EVERY: Duration = Duration::from_millis(500);
+
+/// How much of the next entry is decoded ahead when it can't follow gaplessly (another rate
+/// or channel count), so the switch doesn't wait for opening and the first decode.
+pub const PREFETCH: Duration = Duration::from_millis(500);
 
 /// Lowest headroom, in decibels. See [`Command::SetHeadroom`].
 pub const HEADROOM_MIN_DB: f32 = -12.0;
@@ -315,6 +319,7 @@ impl Player {
             live: Arc::clone(&live),
             last_position: Instant::now(),
             queued_tracks: VecDeque::new(),
+            prefetched: None,
             playlist: Playlist::new(),
             volume_db: 0.0,
             balance: 0.0,
@@ -383,6 +388,8 @@ struct Core {
     last_position: Instant,
     /// Track metadata for tracks already handed to the renderer for gapless playback.
     queued_tracks: VecDeque<(usize, TrackInfo)>,
+    /// The next entry, opened and decoded ahead, when it can't be queued gaplessly.
+    prefetched: Option<(usize, PathBuf, Box<dyn Source>)>,
     playlist: Playlist,
     volume_db: f32,
     balance: f32,
@@ -575,6 +582,7 @@ impl Core {
         self.renderer.stop();
         *lock(&self.live) = None;
         self.queued_tracks.clear();
+        self.prefetched = None;
         self.state.status = Status::Stopped;
         self.state.track = None;
         self.state.output = None;
@@ -734,7 +742,8 @@ impl Core {
         while let Some(path) = self.playlist.entry(index).cloned() {
             self.playlist.confirm(index);
             let next_index = self.playlist.successor();
-            match self.start_at(&path, next_index) {
+            let ready = self.take_prefetched(index, &path);
+            match self.start_at(&path, ready, next_index) {
                 Ok(()) => return,
                 Err(e) if e.is_output_level() => {
                     self.output_lost(Some(index), &e);
@@ -750,11 +759,24 @@ impl Core {
         self.end_queue();
     }
 
-    fn start_at(&mut self, path: &std::path::Path, next_index: Option<usize>) -> Result<()> {
-        let source = source::open(path)?;
+    fn start_at(
+        &mut self,
+        path: &std::path::Path,
+        ready: Option<Box<dyn Source>>,
+        next_index: Option<usize>,
+    ) -> Result<()> {
+        let source = match ready {
+            Some(s) => s,
+            None => source::open(path)?,
+        };
         let info = source.info().clone();
-        let next = next_index.and_then(|i| self.open_index(i));
+        let mut next = next_index.and_then(|i| self.open_index(i));
         let next_info = next.as_ref().map(|n| n.info().clone());
+        // Another format can't follow gaplessly: decode it ahead instead, after this starts.
+        let deferred = match (&next_info, next_index) {
+            (Some(n), Some(ni)) if !same_format(&info, n) => next.take().map(|src| (ni, src)),
+            _ => None,
+        };
         let (out, queued) = self.renderer.start_gapless(source, next)?;
         self.state.status = Status::Playing;
         self.state.track = Some(info);
@@ -765,6 +787,10 @@ impl Core {
             if let (Some(ni), Some(ninfo)) = (next_index, next_info) {
                 self.queued_tracks.push_back((ni, ninfo));
             }
+        }
+        self.prefetched = None;
+        if let Some((ni, src)) = deferred {
+            self.prefetch(ni, src);
         }
         self.push_gain(true);
         self.push_eq(true);
@@ -780,12 +806,30 @@ impl Core {
         source::open(path).ok()
     }
 
+    /// Decodes the first [`PREFETCH`] of entry `index` ahead. A source that fails to read is
+    /// dropped; the error is reported when playback reaches it.
+    fn prefetch(&mut self, index: usize, src: Box<dyn Source>) {
+        let Some(path) = self.playlist.entry(index).cloned() else { return };
+        let frames = (PREFETCH.as_secs_f64() * f64::from(src.info().rate)).round() as usize;
+        self.prefetched =
+            Prerolled::new(src, frames).ok().map(|p| (index, path, Box::new(p) as Box<dyn Source>));
+    }
+
+    /// The prefetched source for entry `index` at `path`, if that is what was prefetched.
+    fn take_prefetched(&mut self, index: usize, path: &std::path::Path) -> Option<Box<dyn Source>> {
+        match self.prefetched.take() {
+            Some((i, p, src)) if i == index && p == path => Some(src),
+            _ => None,
+        }
+    }
+
     fn refresh_gapless(&mut self) {
         if self.state.status == Status::Stopped {
             return;
         }
         self.renderer.drop_pending();
         self.queued_tracks.clear();
+        self.prefetched = None;
         self.try_queue_next();
     }
 
@@ -798,8 +842,16 @@ impl Core {
             .and_then(|index| self.playlist.after(index))
             .or_else(|| self.playlist.successor());
         let Some(next_index) = next_index else { return };
+        if self.prefetched.as_ref().is_some_and(|(i, _, _)| *i == next_index) {
+            return;
+        }
         let Some(next_src) = self.open_index(next_index) else { return };
         let next_info = next_src.info().clone();
+        let tail = self.queued_tracks.back().map(|(_, t)| t).or(self.state.track.as_ref());
+        if tail.is_some_and(|t| !same_format(t, &next_info)) {
+            self.prefetch(next_index, next_src);
+            return;
+        }
         if self.renderer.queue_next(next_src).unwrap_or(false) {
             self.queued_tracks.push_back((next_index, next_info));
         }
@@ -881,4 +933,9 @@ impl Core {
             Transport::None | Transport::Keep { .. } => {}
         }
     }
+}
+
+/// Whether `b` can follow `a` on the same local stream: the same rate and device channels.
+fn same_format(a: &TrackInfo, b: &TrackInfo) -> bool {
+    a.rate == b.rate && device_channels(a.channels) == device_channels(b.channels)
 }

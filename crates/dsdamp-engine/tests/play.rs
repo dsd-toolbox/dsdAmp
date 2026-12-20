@@ -1005,6 +1005,26 @@ fn headroom_applies_on_dsp_paths_and_fixed_volume_holds_unity() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn a_prefetched_entry_of_another_rate_plays_whole() {
+    let dir = scratch("prefetch");
+    let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+    write_wav_frame_index(&a, 44_100, 3_000);
+    write_wav_frame_index(&b, 48_000, 6_000);
+    let (sink, captured, _) = CaptureSink::new(0, Pace::Unpaced);
+    let player = Player::spawn(Box::new(LocalRenderer::new(sink))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![a, b])).unwrap();
+    let seen = wait_for(&events, |e| *e == Event::QueueEnded);
+    assert!(!seen.iter().any(|e| matches!(e, Event::TrackFailed { .. })), "{seen:?}");
+    // Left channel: 0..3000, then the switch silence, then 0..6000 with nothing lost.
+    let left: Vec<i64> = captured.lock().unwrap().iter().step_by(2).map(|s| frame_index(*s)).collect();
+    let second = left.iter().rposition(|i| *i == 0).unwrap();
+    let want: Vec<i64> = (0..6_000).collect();
+    assert_eq!(&left[second..], &want[..], "second track lost or reordered frames");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The longest run of exact zeros in `samples`.
 fn longest_zero_run(samples: &[f32]) -> usize {
     let (mut best, mut run) = (0, 0);
