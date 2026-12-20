@@ -184,6 +184,7 @@ name = "dsdamp-netout"
 version = "0.0.0"
 dependencies = [
  "dsdamp-engine",
+ "dsdamp-sink",
  "libflac-sys",
  "mdns-sd",
  "rustls",

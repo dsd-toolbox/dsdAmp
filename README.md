@@ -23,6 +23,7 @@ as converted; nothing here is bit-perfect yet.
 | Windows packages | Unsigned MSI and a portable `dsdamp-cli` zip, built nightly, on tags and when started by hand. Not a release, and not signed | [Windows packaging](docs/packaging-windows.md) |
 
 Native DSD output will be claimed only for DAC and OS pairs tested on real hardware.
+The pairs, and the software stand-ins that run until then, are the [DAC matrix](docs/dac-matrix.md).
 
 ## Quick start
 
@@ -87,8 +88,10 @@ unsupported PCM rates and DSD tracks currently fall back to 24-bit FLAC encoding
 balance and mute are sent with `audg`.
 
 Each track is converted to 24-bit FLAC (44.1 or 48 kHz for Sonos, up to 96 kHz for Cast), which
-the speaker fetches from dsdamp over HTTP, so it starts a few seconds after it is chosen; volume
-is the speaker's own. The player connects to the speaker before converting. If the connection,
+the speaker fetches from dsdamp over HTTP. The speaker is told to play once the first two
+seconds are converted, and the rest streams to it while it is converted; volume is the
+speaker's own. Neither kind of speaker has been tried on real hardware yet: if one refuses a
+track or stops early, please open an issue with its model and firmware version. The player connects to the speaker before converting. If the connection,
 the TLS session or the timeout fails, playback stops on the current track. The firewall must let
 the speaker connect back to this computer. Building the network outputs needs cmake and a C and
 C++ compiler (libFLAC is built from source).
@@ -115,6 +118,7 @@ is Linux only.
 ## Documentation
 
 - [Design and decisions](docs/design.md): the crates, the architecture and each decision with its reason
+- [DAC matrix](docs/dac-matrix.md): which DAC and OS pairs are checked, and what a real DAC still has to show
 - [Network endpoint protocol](docs/net-protocol.md)
 - [Linux packaging](docs/packaging.md): Fedora RPM, Flatpak bundles and a .deb
 - [Windows packaging](docs/packaging-windows.md): unsigned installer and portable zip
