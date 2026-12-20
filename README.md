@@ -123,7 +123,7 @@ DAC and OS pairs tested on real hardware ([DAC matrix](docs/dac-matrix.md)).
 | `cast` | `dsdamp`, `dsdamp-cli` | 24-bit FLAC up to 96 kHz over HTTP (starts after 2 s encoded); Cast v2 over TLS (self-signed, unauthenticated) | Device | Tested on simulated endpoints only |
 | `airplay` | `dsdamp-cli` | AirPlay 1 (RAOP) over RTSP and RTP/UDP; 16-bit/44.1 kHz stereo verbatim ALAC (`et=0` or `et=1`); rejects passwords and AirPlay 2/FairPlay | Receiver (`SET_PARAMETER`) | Tested on simulated endpoints only |
 | `upnp` | `dsdamp-cli` | UPnP AV MediaRenderer part 1 (`MediaRenderer:1`). Serves original FLAC, WAV, DSF or DFF over HTTP when `GetProtocolInfo` lists it, else 24-bit FLAC up to 192 kHz | Renderer (`RenderingControl`) | Tested on simulated endpoints only; gapless, OpenHome and DoP fallback not yet included |
-| `slimproto` | `dsdamp-cli` | TCP listener and UDP discovery on port 3483. Serves FLAC and standard-rate integer WAV directly over HTTP; float WAV, unsupported PCM rates and DSD fall back to 24-bit FLAC (default max 192 kHz) | Player (`audg`) | Tested on simulated endpoints only |
+| `slimproto` | `dsdamp-cli` | TCP listener and UDP discovery on port 3483. Serves FLAC and standard-rate integer WAV directly over HTTP; float WAV, unsupported PCM rates and DSD fall back to 24-bit FLAC (default max 192 kHz) | Player (`audg`) | Added on `main` after `v0.1.0-beta.1`; tested on simulated endpoints only |
 | `null` | `dsdamp`, `dsdamp-cli` | Real-time null sink for testing | Engine | Tested in CI |
 | `dsdamp-endpoint` | Standalone binary | Packed DSD over TCP (`dsdamp-net` protocol v1) to ALSA (Linux) or capture file | None | Tested on loopback and capture file; two-hour DSD256 hardware run open |
 
@@ -155,9 +155,9 @@ All playback features live in `dsdamp-engine` and are exposed through `dsdamp-co
 - **Overload counter** (`Session::clipped_samples`): counts samples clipped to full scale on
   shaped DSP paths.
 - **Gapless and prefetch**: consecutive same-rate tracks share one resampler (FFT for standard
-  ratios, `f64`-accumulated windowed-sinc for odd ratios). When the next entry changes rate or
-  channel count, the engine opens it and decodes its first 500 ms ahead. Local streams add
-  200 ms of silence when the format changes.
+  ratios, `f64`-accumulated windowed-sinc for odd ratios). On `main` (after `v0.1.0-beta.1`),
+  when the next entry changes rate or channel count, the engine opens it and decodes its first
+  500 ms ahead. Local streams add 200 ms of silence when the format changes.
 - **Playlist files**: `Open` and `Enqueue` expand M3U, M3U8 and PLS files (up to 1 MiB and
   10,000 entries). Relative paths resolve against the playlist folder, `file://` URLs are
   decoded, and non-UTF-8 `.m3u` files fall back to Windows-1252. Network URLs are skipped.
@@ -169,9 +169,9 @@ All playback features live in `dsdamp-engine` and are exposed through `dsdamp-co
 
 ### Control transport (`serve` / `remote`)
 
-`dsdamp-cli serve` listens on TCP (default `127.0.0.1:57056`, default output `null`) with a
-six-digit pairing code and optional `--advertise NAME` mDNS announcement. See
-[the control transport note](docs/control-remote.md).
+`dsdamp-cli serve` (added on `main` after `v0.1.0-beta.1`) listens on TCP (default
+`127.0.0.1:57056`, default output `null`) with a six-digit pairing code and optional
+`--advertise NAME` mDNS announcement. See [the control transport note](docs/control-remote.md).
 
 ```sh
 dsdamp-cli serve --code 135790
