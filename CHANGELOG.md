@@ -18,6 +18,8 @@ every change to output is listed here with its measured effect.
 - Cast (#95): when the receiver app quits (idle timeout, another sender), its transport id and
   media session are dropped, so the next track launches the app again instead of loading to
   the dead session and timing out.
+- Sonos (#99): a speaker's zone group reply is followed only to a coordinator that discovery
+  found (same UUID and address); otherwise commands go to the speaker itself.
 
 ### Changed
 
