@@ -67,8 +67,11 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   before it passes the hardware gate (docs/design.md).
 - **Errors.** One `#[non_exhaustive]` error enum per library with `thiserror`, a distinct
   `Cancelled` variant; cancellation is a caller-owned `Arc<AtomicBool>`.
-- Every change goes through a pull request: the `main` ruleset requires the CI checks and a
-  branch up to date with `main`. `unsafe`, parsers, untrusted input, workflows and release
+- Every change goes through a pull request: the `main` ruleset requires the CI checks. Once
+  the merge queue is on (#151), a green pull request is merged by adding it to the queue
+  (`gh pr merge <n> --merge`, or auto-merge), which tests it on top of `main` and the entries
+  ahead of it; the REST merge endpoint is refused then. A branch no longer has to be kept up
+  to date with `main`, only free of conflicts. `unsafe`, parsers, untrusted input, workflows and release
   paths get a security review first. Every change updates README and docs where needed and
   adds a changelog fragment, `changelog.d/<issue>.<section>.md` (changelog.d/README.md),
   instead of editing `CHANGELOG.md`; only the release pull request folds the fragments in
