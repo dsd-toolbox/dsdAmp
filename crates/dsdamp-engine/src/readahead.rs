@@ -498,6 +498,7 @@ mod tests {
         TrackInfo {
             path: PathBuf::from("memory.wav"),
             title: "memory".to_owned(),
+            artist: None,
             container: Container::Wav,
             encoding: Encoding::Pcm { rate: 44_100 },
             channels: 2,

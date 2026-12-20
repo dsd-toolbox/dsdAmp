@@ -7,7 +7,7 @@ mod ui;
 mod window;
 
 use clap::{Parser, ValueEnum};
-use dsdamp_control::{Command, Session, outputs};
+use dsdamp_control::{Command, SacdArea, Session, outputs};
 use dsdamp_skin::Skin;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -27,8 +27,29 @@ struct Cli {
     /// Size of the windows: 1 is Winamp's original size, 2 its double size.
     #[arg(long, default_value_t = 2.0)]
     zoom: f64,
-    /// DSF, DFF, WAV or FLAC files to play. Files dropped on the window play too.
+    /// Which area to read from SACD ISO images.
+    #[arg(long, value_enum, default_value_t = Area::Stereo)]
+    area: Area,
+    /// DSF, DFF, WAV, FLAC or SACD ISO files to play. Files dropped on the window play too.
     files: Vec<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum Area {
+    /// Two-channel stereo area.
+    #[default]
+    Stereo,
+    /// Multichannel area, when the disc has one.
+    Multichannel,
+}
+
+impl Area {
+    fn sacd_area(self) -> SacdArea {
+        match self {
+            Area::Stereo => SacdArea::Stereo,
+            Area::Multichannel => SacdArea::Multichannel,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -86,6 +107,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let session = Session::start(renderer)?;
     // Subscribed before the first command, so no state change is missed.
     let events = session.subscribe();
+    session.send(Command::SetSacdArea(cli.area.sacd_area()))?;
     if !cli.files.is_empty() {
         session.send(Command::Open(cli.files))?;
     }

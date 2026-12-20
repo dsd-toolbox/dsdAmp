@@ -108,6 +108,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "sacd_iso"
+path = "fuzz_targets/sacd_iso.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "mpd_line"
 path = "fuzz_targets/mpd_line.rs"
 test = false

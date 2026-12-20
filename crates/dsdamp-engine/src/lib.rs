@@ -26,6 +26,7 @@ mod queue;
 pub mod readahead;
 pub mod renderer;
 pub mod resample;
+pub mod sacd;
 pub mod source;
 
 pub use error::{Error, Result};
