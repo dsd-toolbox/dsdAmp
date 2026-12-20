@@ -65,9 +65,29 @@ the speaker fetches from dsdamp over HTTP, so it starts a few seconds after it i
 firewall must let the speaker connect back to this computer. Building the network outputs
 needs cmake and a C and C++ compiler (libFLAC is built from source).
 
+## Network endpoint
+
+`dsdamp-endpoint` receives packed DSD over TCP and writes an ALSA playback device, or a capture
+file. The player sends audio only when the endpoint grants credit, so the output clock paces the
+stream. Buffer underruns and clock underruns are counted separately. The capture file matches
+the bytes the player sent when both counts are zero. The message layout is
+[the protocol note](docs/net-protocol.md).
+
+```sh
+cargo run --release -p dsdamp-endpoint -- listen --capture capture.raw
+cargo run --release -p dsdamp-endpoint -- send --connect 127.0.0.1:57055 --rate 11289600 --channels 2 --packing DSD_U8 --seconds 1
+cargo run --release -p dsdamp-endpoint -- check --capture capture.raw --rate 11289600 --channels 2 --packing DSD_U8 --seconds 1
+```
+
+The two-hour stereo DSD256 run over gigabit, on aarch64 hardware, is
+[scripts/endpoint-soak.sh](scripts/endpoint-soak.sh). CI does not run it. Loopback tests cover
+the capture path. `--alsa` needs the same ALSA development files as the system output, and it
+is Linux only.
+
 ## Documentation
 
 - [Design and decisions](docs/design.md): the crates, the architecture and each decision with its reason
+- [Network endpoint protocol](docs/net-protocol.md)
 - [Windows packaging](docs/packaging-windows.md): unsigned installer and portable zip
 - [Crate notes](docs/crates.md): licence, maintenance, advisories and the issues that matter for
   cpal, symphonia, ratatui and rtrb
@@ -76,10 +96,10 @@ needs cmake and a C and C++ compiler (libFLAC is built from source).
 
 ## Licence and credits
 
-The library crates (`dsdamp-sink`, `dsdamp-engine`, `dsdamp-control`) are licensed under either
+The library crates (`dsdamp-sink`, `dsdamp-engine`, `dsdamp-control`, `dsdamp-net`) are licensed under either
 of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option; `dsdamp-skin`, forked from
 g-amp, will be MIT only. The programs (`dsdamp`,
-`dsdamp-cli`, `dsdamp-quality`) and, later, the ASIO backend `dsdamp-asio` are licensed under
+`dsdamp-cli`, `dsdamp-quality`, `dsdamp-endpoint`) and, later, the ASIO backend `dsdamp-asio` are licensed under
 [GPL-3.0-or-later](COPYING). The documentation is licensed under
 [CC BY 4.0](LICENSES/CC-BY-4.0.txt). [NOTICE](NOTICE) and [PROVENANCE.md](PROVENANCE.md) list
 what comes from elsewhere.

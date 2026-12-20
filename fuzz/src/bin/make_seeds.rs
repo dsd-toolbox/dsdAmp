@@ -71,4 +71,29 @@ fn main() {
     for (name, bytes) in seeds {
         fs::write(dir.join(name), bytes).unwrap();
     }
+    net_message_seeds();
+}
+
+fn net_message_seeds() {
+    use dsdamp_net::{encode, Data, Decoder, Finished, Hello, Message, VERSION};
+    let dir = Path::new("corpus/net_message");
+    fs::create_dir_all(dir).unwrap();
+    let samples = [
+        Message::ClientHello(Hello { version: VERSION, bit_rate: DSD64, channels: 2, packing: 1 }),
+        Message::Data(Data { sequence: 0, audio: vec![0x69, 0x96, 0xA5, 0x5A] }),
+        Message::Finish,
+        Message::Abort,
+        Message::Caps,
+        Message::Finished(Finished { bytes: 20_321_280_000, buffer_underruns: 0, clock_underruns: 0 }),
+    ];
+    for (index, msg) in samples.into_iter().enumerate() {
+        let mut buf = Vec::new();
+        encode(&msg, &mut buf).unwrap();
+        let round = Decoder::new().push(&buf).unwrap();
+        assert_eq!(round, vec![msg]);
+        fs::write(dir.join(format!("msg-{index}.bin")), buf).unwrap();
+    }
+    let mut oversize = 70_000u32.to_le_bytes().to_vec();
+    oversize.extend_from_slice(&4u16.to_le_bytes());
+    fs::write(dir.join("oversize.bin"), oversize).unwrap();
 }

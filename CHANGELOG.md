@@ -8,6 +8,15 @@ every change to output is listed here with its measured effect.
 
 ## Unreleased
 
+### Added
+
+- Network endpoint (#68): `dsdamp-net` (MIT OR Apache-2.0) and `dsdamp-endpoint` (GPL-3.0-or-later). The player sends packed DSD over TCP; the endpoint writes an ALSA device or a capture file and reports buffer underruns and clock underruns separately. Loopback tests compare the capture file with the source. The two-hour stereo DSD256 gigabit run on aarch64 hardware is `scripts/endpoint-soak.sh` and is not part of this change. Protocol version 1 (`docs/net-protocol.md`) is the software contract the tests check; the hardware run can still change it.
+- Windows packaging (#63): an unsigned per-user MSI and a portable zip of
+  `dsdamp-cli`, built on Windows nightly, on `vMAJOR.MINOR.PATCH` tags and
+  when the workflow is started by hand. Artifact names end in `-unsigned`.
+  A winget manifest template is in `packaging/winget` and is not submitted.
+  No audio output changes.
+
 ### Fixed
 
 - Sinc resampler THD (#111): the windowed-sinc backend builds its coefficients and accumulates the 256-tap kernel in `f64`, then stores `f32`. The window (squared Blackman-Harris), the length and the cubic phase-table interpolation are unchanged. dsd-measure 0.1.3, gate profile, 44,100 Hz to 48,000 Hz. Before: THD -151.298 dB (FFT -156.715 dB, +5.418 dB, repeatability 1.5 dB). After: THD -158.913 dB (-2.197 dB against the FFT). SINAD 133.840 dB to 137.251 dB, A-weighted THD+N -136.005 dB to -138.952 dB, peak SINAD 128.350 dB to 129.072 dB. Dynamic range, both noise figures, gain error and the lowest level stay on the FFT figures. The worst alias image stays at -165.7 dB. Gapless and seek are unchanged.
@@ -48,12 +57,6 @@ every change to output is listed here with its measured effect.
   live in a private per-run directory. No audio output changes.
 
 ### Added
-
-- Windows packaging (#63): an unsigned per-user MSI and a portable zip of
-  `dsdamp-cli`, built on Windows nightly, on `vMAJOR.MINOR.PATCH` tags and
-  when the workflow is started by hand. Artifact names end in `-unsigned`.
-  A winget manifest template is in `packaging/winget` and is not submitted.
-  No audio output changes.
 
 - Resampler quality gate (#96): `dsdamp-quality` and `.github/workflows/quality.yml` measure four paths with dsd-measure 0.1.3 on generated signals. Every path decodes to 88,200 Hz and FFT-downsamples to 44,100 Hz. The FFT, gapless and seek paths then resample 44,100 Hz to 48,000 Hz with the FFT backend. The sinc path forces the windowed-sinc backend on that same pair (playback would select the FFT; a 44,101 Hz source was not used, because reaching that rate moves the figures on its own). FFT reference: SINAD 133.940 dB, THD -156.715 dB, A-weighted THD+N -135.624 dB, peak SINAD 128.416 dB, dynamic range (A) 144.318 dB, noise (A) -151.149 dB, noise -149.117 dB, gain error 0.001, lowest level -126.021 dB, worst alias -165.735 dB. The sinc backend matches those figures within dsd-measure's repeatability except THD, which is -151.298 dB (+5.418 dB, repeatability 1.5 dB). The repeatability was not raised. The THD gap is #111. Gapless matches the FFT path in every figure and in the samples (maximum absolute difference 0). Seek at 1 s stays within repeatability (SINAD 134.163 dB, THD -156.130 dB) and matched the FFT samples on the generated noise signal.
 

@@ -1,0 +1,17 @@
+[package]
+name = "dsdamp-net"
+description = "TCP protocol for a DSD endpoint: the player sends packed frames, the endpoint owns the clock"
+license = "MIT OR Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+rtrb.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
