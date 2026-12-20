@@ -496,6 +496,7 @@ mod tests {
     fn x11_xdnd_drop_reaches_session_queue() -> Result<(), Box<dyn std::error::Error>> {
         use dsdamp_control::outputs;
         use dsdamp_skin::Skin;
+        use winit::platform::x11::EventLoopBuilderExtX11;
 
         let nanos =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
@@ -516,7 +517,7 @@ mod tests {
         let session = Session::start(outputs::null())?;
         let events = session.subscribe();
         let ui = Ui::new(Skin::default_skin(), session.state());
-        let event_loop = EventLoop::<Event>::with_user_event().build()?;
+        let event_loop = EventLoop::<Event>::with_user_event().with_any_thread(true).build()?;
         forward(events, event_loop.create_proxy());
 
         let (drop_tx, drop_rx) = std::sync::mpsc::channel();
