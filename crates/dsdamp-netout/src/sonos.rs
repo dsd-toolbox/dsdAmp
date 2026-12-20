@@ -9,16 +9,17 @@
 use crate::encode::encode;
 use crate::error::{Error, Result};
 use crate::http::{self, MediaServer};
-use crate::upnp::{self, attribute, element_text, escape, tags};
+use crate::upnp::{self, attribute, element_text, tags};
 use crate::workdir::WorkDir;
 use dsdamp_engine::renderer::{OutputInfo, Progress, Renderer};
 use dsdamp_engine::source::{Source, khz};
 use std::io::BufWriter;
-use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
+
+pub use crate::upnp::parse_clock;
+use crate::upnp::{didl_metadata, tcp_reachable};
 
 /// What Sonos plays: FLAC up to 48 kHz.
 pub const MAX_RATE: u32 = 48_000;
@@ -83,32 +84,10 @@ pub fn discover(wait: Duration) -> Result<Vec<SonosDevice>> {
 /// Fetches and reads the descriptions at `urls`, `workers` at a time, starting no fetch after
 /// `deadline` and ending every fetch by it. Devices come back in the order of `urls`.
 fn fetch_descriptions(urls: &[http::HttpUrl], deadline: Instant, workers: usize) -> Vec<SonosDevice> {
-    let next = AtomicUsize::new(0);
-    let done: Mutex<Vec<(usize, SonosDevice)>> = Mutex::new(Vec::new());
-    std::thread::scope(|scope| {
-        for _ in 0..workers.min(urls.len()) {
-            scope.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(url) = urls.get(i) else { return };
-                    let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
-                    else {
-                        return;
-                    };
-                    let Ok(r) = http::request(&url.authority, "GET", &url.path, &[], b"", TIMEOUT.min(left))
-                    else {
-                        continue;
-                    };
-                    if let Some(d) = parse_description(&String::from_utf8_lossy(&r.body), &url.authority) {
-                        done.lock().unwrap_or_else(PoisonError::into_inner).push((i, d));
-                    }
-                }
-            });
-        }
-    });
-    let mut done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
-    done.sort_by_key(|(i, _)| *i);
-    done.into_iter().map(|(_, d)| d).collect()
+    upnp::fetch_bodies(urls, deadline, TIMEOUT, workers)
+        .into_iter()
+        .filter_map(|(url, body)| parse_description(&body, &url.authority))
+        .collect()
 }
 
 /// The speaker named `name` (case-insensitive), or the only one if `name` is `None`.
@@ -167,65 +146,13 @@ fn transport_authority(d: &SonosDevice, speakers: &[SonosDevice]) -> String {
         .unwrap_or_else(|| d.authority.clone())
 }
 
-/// Opens a TCP connection to the control port and drops it. A refusal or a timeout means
-/// the speaker cannot be reached.
-fn tcp_reachable(authority: &str, timeout: Duration) -> Result<()> {
-    let addr = std::net::ToSocketAddrs::to_socket_addrs(authority)
-        .map_err(crate::error::unreachable_io)?
-        .next()
-        .ok_or_else(|| Error::OutputUnavailable(format!("no address for {authority}")))?;
-    TcpStream::connect_timeout(&addr, timeout).map_err(crate::error::unreachable_io)?;
-    Ok(())
-}
-
 /// How [`SonosRenderer`] checks the control port. Tests replace it so they do not wait on
 /// the operating system's connect timer.
 type Probe = fn(&str, Duration) -> Result<()>;
 
-/// The local address that reaches `authority`.
-pub(crate) fn local_ip_for(authority: &str) -> Result<IpAddr> {
-    let addr: SocketAddr = std::net::ToSocketAddrs::to_socket_addrs(authority)?
-        .next()
-        .ok_or_else(|| Error::NotFound(authority.to_owned()))?;
-    let sock = UdpSocket::bind(SocketAddr::new(
-        if addr.is_ipv4() { IpAddr::from([0, 0, 0, 0]) } else { IpAddr::from([0u16; 8]) },
-        0,
-    ))?;
-    sock.connect(addr)?;
-    Ok(sock.local_addr()?.ip())
-}
-
-/// `H:MM:SS` (or `H:MM:SS.fff`) to a duration.
-pub fn parse_clock(s: &str) -> Option<Duration> {
-    let mut parts = s.trim().split(':');
-    let (h, m, sec) = (parts.next()?, parts.next()?, parts.next()?);
-    if parts.next().is_some() {
-        return None;
-    }
-    let secs: f64 = sec.parse().ok()?;
-    let (h, m) = (h.parse::<u64>().ok()?, m.parse::<u64>().ok()?);
-    if h > 1_000_000 || m >= 60 || !(secs.is_finite() && (0.0..60.0).contains(&secs)) {
-        return None;
-    }
-    Some(Duration::from_secs(h * 3600 + m * 60) + Duration::from_secs_f64(secs))
-}
-
-fn clock(d: Duration) -> String {
-    let s = d.as_secs();
-    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-}
-
 /// The DIDL-Lite metadata Sonos shows for a track.
 fn didl(title: &str, url: &str, duration: Duration) -> String {
-    format!(
-        "<DIDL-Lite xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\" \
-         xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\"><item id=\"dsdamp\" parentID=\"0\" restricted=\"1\">\
-         <dc:title>{}</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class>\
-         <res protocolInfo=\"http-get:*:audio/flac:*\" duration=\"{}\">{}</res></item></DIDL-Lite>",
-        escape(title),
-        clock(duration),
-        escape(url)
-    )
+    didl_metadata(title, url, "http-get:*:audio/flac:*", duration)
 }
 
 #[derive(Debug)]
@@ -284,7 +211,7 @@ impl SonosRenderer {
 
     fn server(&mut self) -> Result<&MediaServer> {
         if self.server.is_none() {
-            self.server = Some(MediaServer::bind(local_ip_for(&self.transport)?)?);
+            self.server = Some(MediaServer::bind(upnp::local_ip_for(&self.transport)?)?);
         }
         self.server.as_ref().ok_or_else(|| Error::Protocol("media server".to_owned()))
     }
@@ -556,7 +483,7 @@ mod tests {
         assert_eq!(parse_clock("0:00:61"), None);
         assert_eq!(parse_clock("0:99999999999999999999:00"), None);
         assert_eq!(parse_clock("0:18446744073709551615:00"), None);
-        assert_eq!(clock(Duration::from_secs(3725)), "1:02:05");
+        assert_eq!(upnp::format_clock(Duration::from_secs(3725)), "1:02:05");
     }
 
     #[test]

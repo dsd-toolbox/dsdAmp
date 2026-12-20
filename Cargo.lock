@@ -379,6 +379,7 @@ version = "0.0.0"
 dependencies = [
  "dsd2pcm",
  "dsdamp-engine",
+ "dsdamp-sink",
  "libflac-sys",
  "mdns-sd",
  "rustls",

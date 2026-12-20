@@ -69,15 +69,20 @@ cargo run --release -p dsdamp-cli -- speakers
 cargo run --release -p dsdamp-cli -- play --output sonos --device "Living Room" "01 - Track.dsf"
 ```
 
-For a Chromecast or other Cast device, use `--output cast --device "Kitchen speaker"`
-(`speakers` lists both kinds).
+For a Chromecast or other Cast device, use `--output cast --device "Kitchen speaker"`.
+For a UPnP AV MediaRenderer, use `--output upnp --device "Living Room DAC"`
+(`speakers` lists all three kinds).
 
-Each track is converted to 24-bit FLAC (44.1 or 48 kHz for Sonos, up to 96 kHz for Cast), which
-the speaker fetches from dsdamp over HTTP, so it starts a few seconds after it is chosen; volume
-is the speaker's own. The player connects to the speaker before converting. If the connection,
-the TLS session or the timeout fails, playback stops on the current track. The firewall must let
-the speaker connect back to this computer. Building the network outputs needs cmake and a C and
-C++ compiler (libFLAC is built from source).
+On Sonos and Cast, each track is converted to 24-bit FLAC (44.1 or 48 kHz for Sonos, up to
+96 kHz for Cast), which the speaker fetches from dsdamp over HTTP, so it starts a few seconds
+after it is chosen; volume is the speaker's own. On UPnP renderers, the original FLAC, WAV, DSF
+or DFF file is served directly over HTTP when the renderer's `GetProtocolInfo` lists its format
+(bit-perfect, immediate start); otherwise it is converted to 24-bit FLAC at up to 192 kHz, and
+volume goes through `RenderingControl` (engine DSP volume and EQ are bypassed). The player
+connects to the speaker before converting. If the connection, the TLS session or the timeout
+fails, playback stops on the current track. The firewall must let the speaker connect back to
+this computer. Building the network outputs needs cmake and a C and C++ compiler (libFLAC is
+built from source).
 
 ## Network endpoint
 

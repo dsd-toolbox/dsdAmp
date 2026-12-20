@@ -672,7 +672,7 @@ impl CastRenderer {
             }
         };
         if self.server.is_none() {
-            let ip = crate::sonos::local_ip_for(&self.device.addr.to_string())?;
+            let ip = crate::upnp::local_ip_for(&self.device.addr.to_string())?;
             self.server = Some(MediaServer::bind(ip)?);
         }
         let url =
