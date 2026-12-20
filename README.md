@@ -92,6 +92,7 @@ is Linux only.
 ## Documentation
 
 - [Design and decisions](docs/design.md): the crates, the architecture and each decision with its reason
+- [Release 1.0 test plan](docs/release-1.0.md): automated stand-ins, and the real-DAC steps that remain
 - [Network endpoint protocol](docs/net-protocol.md)
 - [Linux packaging](docs/packaging.md): Fedora RPM, Flatpak bundles and a .deb
 - [Windows packaging](docs/packaging-windows.md): unsigned installer and portable zip

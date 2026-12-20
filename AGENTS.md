@@ -10,6 +10,8 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   Windows x86_64, MSRV, cargo-deny (`make deny`), CodeQL and zizmor.
   The unsigned Windows installer and portable zip are `.github/workflows/windows-packaging.yml`
   (nightly, version tags and manual dispatch), not part of `make check`.
+  The release 1.0 stand-ins are `.github/workflows/release-plan.yml` (nightly and manual
+  dispatch). They are not a DAC, and not part of `make check`. The plan is `docs/release-1.0.md`.
   A pull request that changes only documentation (Markdown, `docs/`, licence texts) skips the
   build, test, MSRV, cargo-deny and CodeQL work (`.github/scripts/changes.sh`); the required
   checks still report as passed. Workflow changes always run everything.
