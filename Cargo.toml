@@ -61,6 +61,8 @@ image = { version = "0.25.9", default-features = false, features = ["bmp", "png"
 # Same release as png (image) uses, so the tree keeps one.
 miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
 serde = { version = "1.0.230", features = ["derive"] }
+# Tokens for the control transport. 0.2.17 is already in the tree (transitive).
+getrandom = "0.2.17"
 skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
 ab_glyph_rasterizer = "0.1.10"
 

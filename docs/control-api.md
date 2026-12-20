@@ -215,6 +215,10 @@ A subset of the MPD text protocol sends these same commands. The command list, t
 directory and what the loopback tests stand in for are
 [the protocol note](mpd-protocol.md). The listener does not carry audio.
 
+## Over the network
+
+The same commands travel over TCP. Pairing, the frame layout and what the loopback tests stand
+in for are [the control transport](control-remote.md). The visualiser stays in-process.
 ## Terminal UI
 
 `dsdamp-cli tui` is a client of this API. It sends the commands above and draws `State`, plus the

@@ -2,8 +2,9 @@
 //! queue, settings and telemetry.
 //!
 //! Every front end (command line, terminal UI, Winamp-style GUI, the Android remote) is a
-//! client of this API, so none of them gets a feature another can't reach. Used in-process.
-//! Another app can also send a subset of the MPD text protocol ([`mpd`]).
+//! client of this API, so none of them gets a feature another can't reach. Used in-process,
+//! and over TCP with pairing ([`remote`]). Another app can also send a subset of the MPD text
+//! protocol ([`mpd`]).
 //!
 //! The first slice (milestone L1) is in-process: start a [`Session`] on a renderer, send it
 //! [`Command`]s, read its [`State`] and subscribe to its [`Event`]s.
@@ -33,6 +34,7 @@ pub use dsdamp_engine::{Error, Result};
 pub use dsdamp_sink::pcm::Visualiser;
 
 pub mod mpd;
+pub mod remote;
 
 use dsdamp_engine::player::Player;
 use std::path::Path;

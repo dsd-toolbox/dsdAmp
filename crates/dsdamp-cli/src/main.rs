@@ -4,6 +4,7 @@
 
 mod keys;
 mod mpd_cmd;
+mod remote_cmd;
 mod tui;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -65,6 +66,39 @@ enum Cmd {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
+    /// Listen for a remote front end. Prints the address and the pairing code.
+    /// The default bind is the loopback interface. `--advertise` publishes mDNS.
+    Serve {
+        /// Where this machine plays. The remote does not open a device of its own.
+        #[arg(long, short, value_enum, default_value_t = Output::Null)]
+        output: Output,
+        /// The room or device name, for `--output sonos` or `--output cast`.
+        #[arg(long, short)]
+        device: Option<String>,
+        /// `host:port`. Port 0 picks a free port. Default `127.0.0.1:57056`.
+        #[arg(long, default_value = "127.0.0.1:57056")]
+        bind: String,
+        /// Six-digit pairing code. Generated and printed when omitted.
+        #[arg(long)]
+        code: Option<String>,
+        /// mDNS instance name. Omit to stay undiscoverable.
+        #[arg(long)]
+        advertise: Option<String>,
+    },
+    /// Drive a listener with the same keys as `play`.
+    Remote {
+        /// `host:port` of `serve`.
+        #[arg(long)]
+        addr: String,
+        /// The pairing code printed by `serve`.
+        #[arg(long)]
+        code: Option<String>,
+        /// A secret from an earlier pairing, instead of `--code`.
+        #[arg(long)]
+        token: Option<String>,
+    },
+    /// List listeners that advertise on the local network.
+    Remotes,
     /// Listen for another app that speaks the MPD text protocol.
     /// The default bind is the loopback interface. `--root` is the only directory it can add.
     Mpd {
@@ -108,6 +142,11 @@ fn main() -> ExitCode {
         Cmd::Tui { output, device, files } => tui_session(output, device.as_deref(), files),
         Cmd::Speakers { slimproto } => speakers(slimproto),
         Cmd::Info { files } => info(&files),
+        Cmd::Serve { output, device, bind, code, advertise } => {
+            serve(output, device.as_deref(), &bind, code.as_deref(), advertise.as_deref())
+        }
+        Cmd::Remote { addr, code, token } => remote_cmd::drive(&addr, code.as_deref(), token.as_deref()),
+        Cmd::Remotes => remote_cmd::list_remotes(),
         Cmd::Mpd { output, device, bind, root } => mpd(output, device.as_deref(), &bind, root.as_deref()),
     };
     match r {
@@ -185,6 +224,17 @@ fn speakers(listen_slimproto: bool) -> Result<ExitCode, Box<dyn std::error::Erro
         writeln!(out, "slimproto\t{}\t{}\t{}", d.name, d.model, d.mac)?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn serve(
+    output: Output,
+    device: Option<&str>,
+    bind: &str,
+    code: Option<&str>,
+    advertise: Option<&str>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let session = Session::start(renderer(output, device)?)?;
+    remote_cmd::serve(session, bind, code, advertise)
 }
 
 fn mpd(
