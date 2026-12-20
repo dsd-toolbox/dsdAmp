@@ -13,6 +13,8 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   `.github/workflows/release.yml`: it checks the tag against `Cargo.toml` and that
   `changelog.d/` is folded, builds the Linux packages and the Windows files, and creates a
   draft GitHub Release with them; a maintainer publishes the draft.
+  The release 1.0 stand-ins are `.github/workflows/release-plan.yml` (nightly and manual
+  dispatch). They are not a DAC, and not part of `make check`. The plan is `docs/release-1.0.md`.
   A pull request that changes only documentation (Markdown, `docs/`, licence texts) skips the
   build, test, MSRV, cargo-deny and CodeQL work (`.github/scripts/changes.sh`); the required
   checks still report as passed. Workflow changes always run everything.

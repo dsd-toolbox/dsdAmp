@@ -151,6 +151,7 @@ Arial or DejaVu Sans. On Linux it runs on Wayland or X11, loading their librarie
 ## Documentation
 
 - [Design and decisions](docs/design.md): the crates, the architecture and each decision with its reason
+- [Release 1.0 test plan](docs/release-1.0.md): automated stand-ins, and the real-DAC steps that remain
 - [DAC matrix](docs/dac-matrix.md): which DAC and OS pairs are checked, and what a real DAC still has to show
 - [Network endpoint protocol](docs/net-protocol.md)
 - [MPD protocol subset](docs/mpd-protocol.md)
