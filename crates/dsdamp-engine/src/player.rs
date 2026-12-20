@@ -7,10 +7,11 @@ use crate::playlist_file;
 use crate::queue::{Playlist, Transport};
 use crate::readahead::{self, FeedReport, FeedStats};
 use crate::renderer::{Delivery, OutputInfo, Renderer, device_channels};
+use crate::sacd::{self, SacdArea};
 use crate::source::{self, Prerolled, Source, TrackInfo};
 pub use dsdamp_sink::pcm::{EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB};
 use dsdamp_sink::pcm::{EqSettings, Gain, Visualiser};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -83,6 +84,26 @@ pub struct Equalizer {
 impl Default for Equalizer {
     fn default() -> Equalizer {
         Equalizer { on: false, preamp_db: 0.0, bands_db: [0.0; EQ_BANDS] }
+    }
+}
+
+/// Display metadata for a queue entry supplied by its container (for example a SACD ISO TOC),
+/// so front ends can show title, artist and duration before playback reaches the entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct QueueMeta {
+    /// Track title.
+    pub title: String,
+    /// Track artist or performer, when present.
+    pub artist: Option<String>,
+    /// Track duration.
+    pub duration: Duration,
+}
+
+impl QueueMeta {
+    /// Creates display metadata for one queue entry.
+    pub fn new(title: impl Into<String>, artist: Option<String>, duration: Duration) -> QueueMeta {
+        QueueMeta { title: title.into(), artist, duration }
     }
 }
 
@@ -159,6 +180,8 @@ pub enum Command {
     /// Fixed volume, for an external preamp: engine volume and balance stay at unity while
     /// their settings are kept. Mute, headroom and the equalizer still apply.
     SetFixedVolume(bool),
+    /// Which area to read when opening or enqueuing a SACD ISO. Stereo is the default.
+    SetSacdArea(SacdArea),
 }
 
 /// The transport state.
@@ -182,6 +205,11 @@ pub struct State {
     pub status: Status,
     /// The queue, in file order. Shuffle does not reorder this list.
     pub queue: Vec<PathBuf>,
+    /// Container metadata (title, artist, duration) for queue entries that provide it, keyed
+    /// by queue path (for example tracks expanded from a SACD ISO).
+    pub queue_meta: BTreeMap<PathBuf, QueueMeta>,
+    /// Which area is selected when opening or enqueuing a SACD ISO.
+    pub sacd_area: SacdArea,
     /// The current position in the queue.
     pub index: Option<usize>,
     /// The track playing or paused.
@@ -223,6 +251,8 @@ impl Default for State {
         State {
             status: Status::Stopped,
             queue: Vec::new(),
+            queue_meta: BTreeMap::new(),
+            sacd_area: SacdArea::Stereo,
             index: None,
             track: None,
             output: None,
@@ -329,6 +359,8 @@ impl Player {
             feed: None,
             prefetched: None,
             playlist: Playlist::new(),
+            track_meta: BTreeMap::new(),
+            sacd_area: SacdArea::Stereo,
             volume_db: 0.0,
             balance: 0.0,
             muted: false,
@@ -408,6 +440,9 @@ struct Core {
     /// The next entry, opened and decoded ahead, when it can't be queued gaplessly.
     prefetched: Option<(usize, PathBuf, Box<dyn Source>)>,
     playlist: Playlist,
+    /// Display metadata for queue entries that supply it (SACD ISO tracks).
+    track_meta: BTreeMap<PathBuf, QueueMeta>,
+    sacd_area: SacdArea,
     volume_db: f32,
     balance: f32,
     muted: bool,
@@ -438,6 +473,8 @@ impl Core {
     fn sync_controls(&mut self) {
         self.state.queue.clear();
         self.state.queue.extend_from_slice(self.playlist.entries());
+        self.state.queue_meta = self.track_meta.clone();
+        self.state.sacd_area = self.sacd_area;
         self.state.index = self.playlist.current();
         self.state.shuffle = self.playlist.shuffling();
         self.state.repeat = self.playlist.repeating();
@@ -487,7 +524,8 @@ impl Core {
                 self.apply(effect, PlayPolicy::Always);
             }
             Command::Enqueue(paths) => {
-                let paths = self.expand_playlists(paths);
+                let (paths, meta) = self.expand_inputs(paths);
+                self.track_meta.extend(meta);
                 let effect = self.playlist.enqueue(paths);
                 self.apply(effect, PlayPolicy::IfRunning);
             }
@@ -523,28 +561,48 @@ impl Core {
             Command::SetBitPerfect(on) => self.set_bit_perfect(on),
             Command::SetHeadroom(db) => self.set_headroom(db),
             Command::SetFixedVolume(on) => self.set_fixed_volume(on),
+            Command::SetSacdArea(area) => {
+                self.sacd_area = area;
+                self.publish();
+            }
         }
     }
 
-    /// Replaces each M3U, M3U8 or PLS file in `paths` with the files it lists. A playlist
-    /// that can't be read is reported with [`Event::TrackFailed`] and left out.
-    fn expand_playlists(&self, paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    /// Replaces each M3U, M3U8 or PLS file with the files it lists, and each SACD ISO with
+    /// its tracks (and metadata) for the selected [`SacdArea`]. Entries that can't be read
+    /// are reported with [`Event::TrackFailed`] and left out.
+    fn expand_inputs(&self, paths: Vec<PathBuf>) -> (Vec<PathBuf>, BTreeMap<PathBuf, QueueMeta>) {
         let mut out = Vec::with_capacity(paths.len());
+        let mut meta = BTreeMap::new();
         for path in paths {
-            if !playlist_file::is_playlist(&path) {
+            if playlist_file::is_playlist(&path) {
+                match playlist_file::read(&path, playlist_file::Limits::default()) {
+                    Ok(list) => out.extend(list.entries),
+                    Err(e) => self.emit(&Event::TrackFailed { path, error: e.to_string() }),
+                }
+            } else if sacd::is_iso(&path) {
+                match sacd::list_tracks(&path, self.sacd_area) {
+                    Ok(tracks) => {
+                        for tr in tracks {
+                            meta.insert(
+                                tr.path.clone(),
+                                QueueMeta { title: tr.title, artist: tr.artist, duration: tr.duration },
+                            );
+                            out.push(tr.path);
+                        }
+                    }
+                    Err(e) => self.emit(&Event::TrackFailed { path, error: e.to_string() }),
+                }
+            } else {
                 out.push(path);
-                continue;
-            }
-            match playlist_file::read(&path, playlist_file::Limits::default()) {
-                Ok(list) => out.extend(list.entries),
-                Err(e) => self.emit(&Event::TrackFailed { path, error: e.to_string() }),
             }
         }
-        out
+        (out, meta)
     }
 
     fn open(&mut self, paths: Vec<PathBuf>) {
-        let paths = self.expand_playlists(paths);
+        let (paths, meta) = self.expand_inputs(paths);
+        self.track_meta = meta;
         self.renderer.stop();
         *lock(&self.live) = None;
         self.queued_tracks.clear();
@@ -571,6 +629,8 @@ impl Core {
 
     fn remove(&mut self, indexes: &[usize]) {
         let effect = self.playlist.remove(indexes);
+        let entries = self.playlist.entries();
+        self.track_meta.retain(|p, _| entries.contains(p));
         let policy =
             if matches!(effect, Transport::Goto(_)) { PlayPolicy::Always } else { PlayPolicy::IfRunning };
         self.apply(effect, policy);

@@ -38,6 +38,8 @@ pub enum Container {
     Wav,
     /// FLAC.
     Flac,
+    /// Super Audio CD ISO image.
+    SacdIso,
 }
 
 impl fmt::Display for Container {
@@ -47,6 +49,7 @@ impl fmt::Display for Container {
             Container::Dff => "DFF",
             Container::Wav => "WAV",
             Container::Flac => "FLAC",
+            Container::SacdIso => "SACD ISO",
         })
     }
 }
@@ -73,8 +76,10 @@ pub enum Encoding {
 pub struct TrackInfo {
     /// The file.
     pub path: PathBuf,
-    /// A title for display: the file name without its extension.
+    /// A title for display: the file name without its extension, or TOC title for SACD ISO.
     pub title: String,
+    /// Artist or performer from container metadata, when available (for example SACD TOC).
+    pub artist: Option<String>,
     /// The file format.
     pub container: Container,
     /// What the file holds.
@@ -199,8 +204,15 @@ impl Source for Prerolled {
     }
 }
 
-/// Opens a DSF, DFF, WAV or FLAC file.
+/// Opens a DSF, DFF, WAV, FLAC file or SACD ISO image (track 1 of the stereo area when given
+/// a bare `.iso` path, or a specific track when given `<iso>#sacd:<area>:<track>`).
 pub fn open(path: &Path) -> Result<Box<dyn Source>> {
+    if let Some((iso, area, track)) = crate::sacd::parse_track_ref(path) {
+        return crate::sacd::open_track(&iso, area, track);
+    }
+    if crate::sacd::is_iso(path) {
+        return crate::sacd::open_track(path, crate::sacd::SacdArea::Stereo, 1);
+    }
     let container = sniff(path)?;
     let title =
         path.file_stem().map_or_else(|| path.display().to_string(), |s| s.to_string_lossy().into_owned());
@@ -238,7 +250,7 @@ fn header_depth(path: &Path, container: Container) -> Option<u16> {
     match container {
         Container::Wav => wav_depth(file),
         Container::Flac => flac_depth(file),
-        Container::Dsf | Container::Dff => None,
+        Container::Dsf | Container::Dff | Container::SacdIso => None,
     }
 }
 
@@ -313,6 +325,7 @@ impl DsdSource {
             info: TrackInfo {
                 path: path.to_owned(),
                 title,
+                artist: None,
                 container,
                 encoding: Encoding::Dsd { rate: d.sample_rate },
                 channels: d.channels,
@@ -477,6 +490,7 @@ impl PcmSource {
             info: TrackInfo {
                 path: path.to_owned(),
                 title,
+                artist: None,
                 container,
                 encoding: Encoding::Pcm { rate: p.sample_rate },
                 channels: p.channels,
