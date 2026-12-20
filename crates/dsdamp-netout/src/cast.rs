@@ -6,13 +6,16 @@
 //! Cast devices present self-signed certificates that only Google's device authentication
 //! can check, so the TLS connection is encrypted but the device is not authenticated: the
 //! same trust as the local network it is found on. The TLS session is opened before the
-//! track is encoded. A failed connection, handshake or timeout stops the queue. What the
+//! track is encoded. A failed connection, handshake or timeout stops the queue. The device
+//! is told to load the track once its first seconds are encoded; the rest streams to it as
+//! it is encoded ([`crate::stream`]). What the
 //! device sends is untrusted: frames are capped at [`MAX_FRAME`], the protobuf and JSON
 //! readers never panic and are fuzzed.
 
-use crate::encode::encode;
 use crate::error::{Error, Result};
 use crate::http::MediaServer;
+use crate::sonos::HEAD_START;
+use crate::stream::Encoding;
 use crate::upnp::plain;
 use crate::workdir::WorkDir;
 use dsdamp_engine::renderer::{OutputInfo, Progress, Renderer};
@@ -21,10 +24,9 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
 use serde_json::{Value, json};
-use std::io::{BufWriter, Read, Write};
+use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -614,6 +616,8 @@ struct Current {
     url: String,
     file: PathBuf,
     paused: bool,
+    /// The encode, until the track is released.
+    encoding: Option<Encoding>,
 }
 
 /// Plays through one Cast device.
@@ -654,7 +658,7 @@ impl CastRenderer {
         self.session.as_ref().ok_or_else(|| Error::Protocol("Cast session".to_owned()))
     }
 
-    fn begin(&mut self, mut source: Box<dyn Source>) -> Result<OutputInfo> {
+    fn begin(&mut self, source: Box<dyn Source>) -> Result<OutputInfo> {
         self.session()?;
         if self.dir.is_none() {
             self.dir = Some(WorkDir::create("cast")?);
@@ -663,21 +667,34 @@ impl CastRenderer {
         self.tracks += 1;
         let (created, file) = dir.create_file(&format!("track-{}.flac", self.tracks))?;
         let title = source.info().title.clone();
-        let encoded = encode(source.as_mut(), MAX_RATE, BufWriter::new(created), &AtomicBool::new(false));
-        let enc = match encoded {
-            Ok((enc, _)) => enc,
+        let started = Encoding::start(source, MAX_RATE, created).and_then(|e| {
+            e.wait_head(HEAD_START)?;
+            Ok(e)
+        });
+        let encoding = match started {
+            Ok(e) => e,
             Err(e) => {
                 let _ = std::fs::remove_file(&file);
                 return Err(e);
             }
         };
+        let enc = encoding.format;
+        let growth = encoding.growth();
+        // From here on `release` cancels the encode and removes the file.
+        self.current =
+            Some(Current { url: String::new(), file: file.clone(), paused: false, encoding: Some(encoding) });
         if self.server.is_none() {
             let ip = crate::upnp::local_ip_for(&self.device.addr.to_string())?;
             self.server = Some(MediaServer::bind(ip)?);
         }
-        let url =
-            self.server.as_ref().map(|s| s.publish(file.clone(), "audio/flac", "flac")).unwrap_or_default();
-        self.current = Some(Current { url: url.clone(), file, paused: false });
+        let url = self
+            .server
+            .as_ref()
+            .map(|s| s.publish_growing(file, "audio/flac", "flac", Some(growth)))
+            .unwrap_or_default();
+        if let Some(c) = &mut self.current {
+            c.url.clone_from(&url);
+        }
         let (reply, answer) = mpsc::channel();
         self.session()?.send(Req::Load { url, title, reply })?;
         answer
@@ -690,10 +707,12 @@ impl CastRenderer {
     }
 
     fn release(&mut self) {
-        if let Some(c) = self.current.take() {
+        if let Some(mut c) = self.current.take() {
             if let Some(s) = &self.server {
                 s.withdraw(&c.url);
             }
+            // Cancels the encode and ends any stream of the file still open.
+            drop(c.encoding.take());
             let _ = std::fs::remove_file(&c.file);
         }
     }
@@ -741,6 +760,9 @@ impl Renderer for CastRenderer {
 
     fn poll(&mut self) -> dsdamp_engine::Result<Progress> {
         let (Some(s), Some(c)) = (&self.session, &self.current) else { return Ok(Progress::default()) };
+        if let Some(e) = &c.encoding {
+            e.check()?;
+        }
         let v = s.view();
         if let Some(e) = v.error {
             return Err(Error::Protocol(e).into());
@@ -964,7 +986,7 @@ mod tests {
                 }
             }
         }
-        let f = BufWriter::new(File::create(path).unwrap());
+        let f = std::io::BufWriter::new(File::create(path).unwrap());
         let mut w = dsd2pcm::dsf::DsfWriter::new(f, 2, rate, None).unwrap();
         w.write_bytes(&[ch.clone(), ch]).unwrap();
         w.finish(samples).unwrap();

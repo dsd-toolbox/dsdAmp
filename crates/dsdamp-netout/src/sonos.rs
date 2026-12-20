@@ -2,24 +2,23 @@
 //! FLAC file (44.1 or 48 kHz) that they pull from [`crate::http::MediaServer`].
 //!
 //! The player opens a TCP connection to the control port before converting the track. If
-//! that connection fails or times out, the queue stops. Otherwise the whole track is
-//! converted to a temporary FLAC file before the speaker starts, so a reachable speaker
-//! still starts a few seconds after the track is chosen. Volume is the speaker's own.
+//! that connection fails or times out, the queue stops. Otherwise the track is converted to a
+//! temporary FLAC file on a worker thread, and the speaker is told to play once the first
+//! [`HEAD_START`] of audio is written; it streams the rest as it is written
+//! ([`crate::stream`]). Volume is the speaker's own.
 
-use crate::encode::encode;
 use crate::error::{Error, Result};
 use crate::http::{self, MediaServer};
-use crate::upnp::{self, attribute, element_text, tags};
+use crate::stream::Encoding;
+use crate::upnp::{self, attribute, element_text, escape, tags};
 use crate::workdir::WorkDir;
 use dsdamp_engine::renderer::{OutputInfo, Progress, Renderer};
 use dsdamp_engine::source::{Source, khz};
-use std::io::BufWriter;
+use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
-
-pub use crate::upnp::parse_clock;
-use crate::upnp::{didl_metadata, tcp_reachable};
 
 /// What Sonos plays: FLAC up to 48 kHz.
 pub const MAX_RATE: u32 = 48_000;
@@ -35,6 +34,8 @@ const FETCH_DEADLINE: Duration = Duration::from_secs(10);
 const FETCH_WORKERS: usize = 8;
 /// How often the speaker is asked how far it has got.
 const POLL_EVERY: Duration = Duration::from_secs(1);
+/// Audio encoded before the speaker is told to play; the rest is encoded as it streams.
+pub const HEAD_START: Duration = Duration::from_secs(2);
 /// How long a speaker may take to start a track.
 const START_GRACE: Duration = Duration::from_secs(30);
 
@@ -84,10 +85,32 @@ pub fn discover(wait: Duration) -> Result<Vec<SonosDevice>> {
 /// Fetches and reads the descriptions at `urls`, `workers` at a time, starting no fetch after
 /// `deadline` and ending every fetch by it. Devices come back in the order of `urls`.
 fn fetch_descriptions(urls: &[http::HttpUrl], deadline: Instant, workers: usize) -> Vec<SonosDevice> {
-    upnp::fetch_bodies(urls, deadline, TIMEOUT, workers)
-        .into_iter()
-        .filter_map(|(url, body)| parse_description(&body, &url.authority))
-        .collect()
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<(usize, SonosDevice)>> = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers.min(urls.len()) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(url) = urls.get(i) else { return };
+                    let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
+                    else {
+                        return;
+                    };
+                    let Ok(r) = http::request(&url.authority, "GET", &url.path, &[], b"", TIMEOUT.min(left))
+                    else {
+                        continue;
+                    };
+                    if let Some(d) = parse_description(&String::from_utf8_lossy(&r.body), &url.authority) {
+                        done.lock().unwrap_or_else(PoisonError::into_inner).push((i, d));
+                    }
+                }
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, d)| d).collect()
 }
 
 /// The speaker named `name` (case-insensitive), or the only one if `name` is `None`.
@@ -146,19 +169,73 @@ fn transport_authority(d: &SonosDevice, speakers: &[SonosDevice]) -> String {
         .unwrap_or_else(|| d.authority.clone())
 }
 
+/// Opens a TCP connection to the control port and drops it. A refusal or a timeout means
+/// the speaker cannot be reached.
+fn tcp_reachable(authority: &str, timeout: Duration) -> Result<()> {
+    let addr = std::net::ToSocketAddrs::to_socket_addrs(authority)
+        .map_err(crate::error::unreachable_io)?
+        .next()
+        .ok_or_else(|| Error::OutputUnavailable(format!("no address for {authority}")))?;
+    TcpStream::connect_timeout(&addr, timeout).map_err(crate::error::unreachable_io)?;
+    Ok(())
+}
+
 /// How [`SonosRenderer`] checks the control port. Tests replace it so they do not wait on
 /// the operating system's connect timer.
 type Probe = fn(&str, Duration) -> Result<()>;
 
+/// The local address that reaches `authority`.
+pub(crate) fn local_ip_for(authority: &str) -> Result<IpAddr> {
+    let addr: SocketAddr = std::net::ToSocketAddrs::to_socket_addrs(authority)?
+        .next()
+        .ok_or_else(|| Error::NotFound(authority.to_owned()))?;
+    let sock = UdpSocket::bind(SocketAddr::new(
+        if addr.is_ipv4() { IpAddr::from([0, 0, 0, 0]) } else { IpAddr::from([0u16; 8]) },
+        0,
+    ))?;
+    sock.connect(addr)?;
+    Ok(sock.local_addr()?.ip())
+}
+
+/// `H:MM:SS` (or `H:MM:SS.fff`) to a duration.
+pub fn parse_clock(s: &str) -> Option<Duration> {
+    let mut parts = s.trim().split(':');
+    let (h, m, sec) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let secs: f64 = sec.parse().ok()?;
+    let (h, m) = (h.parse::<u64>().ok()?, m.parse::<u64>().ok()?);
+    if h > 1_000_000 || m >= 60 || !(secs.is_finite() && (0.0..60.0).contains(&secs)) {
+        return None;
+    }
+    Some(Duration::from_secs(h * 3600 + m * 60) + Duration::from_secs_f64(secs))
+}
+
+fn clock(d: Duration) -> String {
+    let s = d.as_secs();
+    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
 /// The DIDL-Lite metadata Sonos shows for a track.
 fn didl(title: &str, url: &str, duration: Duration) -> String {
-    didl_metadata(title, url, "http-get:*:audio/flac:*", duration)
+    format!(
+        "<DIDL-Lite xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\" \
+         xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\"><item id=\"dsdamp\" parentID=\"0\" restricted=\"1\">\
+         <dc:title>{}</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class>\
+         <res protocolInfo=\"http-get:*:audio/flac:*\" duration=\"{}\">{}</res></item></DIDL-Lite>",
+        escape(title),
+        clock(duration),
+        escape(url)
+    )
 }
 
 #[derive(Debug)]
 struct Current {
     url: String,
     file: PathBuf,
+    /// The encode, until the track is released.
+    encoding: Option<Encoding>,
     started: Instant,
     seen_playing: bool,
     paused: bool,
@@ -211,12 +288,12 @@ impl SonosRenderer {
 
     fn server(&mut self) -> Result<&MediaServer> {
         if self.server.is_none() {
-            self.server = Some(MediaServer::bind(upnp::local_ip_for(&self.transport)?)?);
+            self.server = Some(MediaServer::bind(local_ip_for(&self.transport)?)?);
         }
         self.server.as_ref().ok_or_else(|| Error::Protocol("media server".to_owned()))
     }
 
-    fn begin(&mut self, mut source: Box<dyn Source>) -> Result<OutputInfo> {
+    fn begin(&mut self, source: Box<dyn Source>) -> Result<OutputInfo> {
         (self.probe)(&self.transport, TIMEOUT)?;
         if self.dir.is_none() {
             self.dir = Some(WorkDir::create("sonos")?);
@@ -225,21 +302,31 @@ impl SonosRenderer {
         self.tracks += 1;
         let (created, file) = dir.create_file(&format!("track-{}.flac", self.tracks))?;
         let title = source.info().title.clone();
-        let out = BufWriter::new(created);
-        let encoded = encode(source.as_mut(), MAX_RATE, out, &AtomicBool::new(false));
-        let enc = match encoded {
-            Ok((enc, _)) => enc,
+        let encoding = match Encoding::start(source, MAX_RATE, created).and_then(|e| {
+            e.wait_head(HEAD_START)?;
+            Ok(e)
+        }) {
+            Ok(e) => e,
             Err(e) => {
                 let _ = std::fs::remove_file(&file);
                 return Err(e);
             }
         };
+        let enc = encoding.format;
         let duration = Duration::from_secs_f64(enc.frames as f64 / f64::from(enc.rate.max(1)));
-        let url = self.server()?.publish(file.clone(), "audio/flac", "flac");
+        let url = match self.server() {
+            Ok(s) => s.publish_growing(file.clone(), "audio/flac", "flac", Some(encoding.growth())),
+            Err(e) => {
+                drop(encoding);
+                let _ = std::fs::remove_file(&file);
+                return Err(e);
+            }
+        };
         let meta = didl(&title, &url, duration);
         let current = Current {
             url,
             file,
+            encoding: Some(encoding),
             started: Instant::now(),
             seen_playing: false,
             paused: false,
@@ -258,10 +345,12 @@ impl SonosRenderer {
     }
 
     fn release(&mut self) {
-        if let Some(c) = self.current.take() {
+        if let Some(mut c) = self.current.take() {
             if let Some(s) = &self.server {
                 s.withdraw(&c.url);
             }
+            // Cancels the encode and ends any stream of the file still open.
+            drop(c.encoding.take());
             let _ = std::fs::remove_file(&c.file);
         }
     }
@@ -316,6 +405,9 @@ impl Renderer for SonosRenderer {
 
     fn poll(&mut self) -> dsdamp_engine::Result<Progress> {
         let Some(c) = &self.current else { return Ok(Progress::default()) };
+        if let Some(e) = &c.encoding {
+            e.check()?;
+        }
         if c.polled.elapsed() < POLL_EVERY {
             let extra = if c.paused || !c.seen_playing { Duration::ZERO } else { c.polled.elapsed() };
             return Ok(Progress::new(c.position + extra, false));
@@ -483,7 +575,7 @@ mod tests {
         assert_eq!(parse_clock("0:00:61"), None);
         assert_eq!(parse_clock("0:99999999999999999999:00"), None);
         assert_eq!(parse_clock("0:18446744073709551615:00"), None);
-        assert_eq!(upnp::format_clock(Duration::from_secs(3725)), "1:02:05");
+        assert_eq!(clock(Duration::from_secs(3725)), "1:02:05");
     }
 
     #[test]
@@ -586,7 +678,16 @@ mod tests {
                     Ok(0) => break,
                     Ok(n) => {
                         buf.extend_from_slice(&b[..n]);
-                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        // Read the whole request, body included: closing with unread bytes
+                        // makes the socket send a reset, which Windows reports to the
+                        // client as an aborted connection instead of this reply.
+                        let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                        let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                        let len: usize = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .map_or(0, |v| v.trim().parse().unwrap_or(0));
+                        if buf.len() >= end + 4 + len {
                             break;
                         }
                     }
