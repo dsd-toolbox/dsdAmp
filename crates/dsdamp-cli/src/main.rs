@@ -3,6 +3,7 @@
 //! equal to the GUI: it holds no playback logic, it sends commands and prints state.
 
 mod keys;
+mod upsample;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use dsdamp_control::{Command, Event, Session, State, Status, outputs};
@@ -43,6 +44,17 @@ enum Cmd {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
+    /// Convert one file to DSD and drop the bytes. This stands in for a DAC.
+    Convert {
+        /// DSD rate: 128, 256, 512 or 1024.
+        #[arg(long, default_value_t = 128)]
+        rate: u32,
+        /// Volume in dB. 0 leaves the library headroom. Negative values attenuate.
+        #[arg(long, default_value_t = 0.0)]
+        volume: f64,
+        /// One DSF, DFF, WAV or FLAC file.
+        file: PathBuf,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -63,6 +75,7 @@ fn main() -> ExitCode {
         Cmd::Play { output, device, files } => play(output, device.as_deref(), files),
         Cmd::Speakers => speakers(),
         Cmd::Info { files } => info(&files),
+        Cmd::Convert { rate, volume, file } => upsample::convert(rate, volume, &file),
     };
     match r {
         Ok(code) => code,

@@ -335,3 +335,18 @@ consumption edge case, neither on the one-shot inflate with a limit used here.
 ### serde and serde_json
 
 Already in the tree (the network outputs). Used once, to parse the compiled-in sprite table.
+
+## dsd-upsample 0.2.0
+
+**Verdict: adopt the published crate**, pinned `=0.2.0`, for opt-in conversion only. MIT OR
+Apache-2.0. Released 16 December 2026. It is a toolbox crate. Its rust-version is 1.83, under
+this workspace's 1.85.
+
+**Open issues checked 20 December 2026.** Real-time streaming (no allocation, cancel at a block
+boundary, a per-channel constructor) is still open. An emit error drops that push's output and
+the stream carries on; our callback always returns success and appends, and a failed push drops
+the stream. No release after 0.2.0. The unpublished main uses dsd2pcm 0.2, which this pin does
+not. `cargo deny` skips the second `dsd2pcm` 0.1 until a release moves.
+
+Playback does not call it. The null consumer stands in for a DAC. A real DAC adds bit order,
+channel mapping and the USB path. This pin makes no real-time claim.
