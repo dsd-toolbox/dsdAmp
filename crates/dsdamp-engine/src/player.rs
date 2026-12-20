@@ -5,6 +5,7 @@
 use crate::error::{Error, Result};
 use crate::playlist_file;
 use crate::queue::{Playlist, Transport};
+use crate::readahead::{self, FeedReport, FeedStats};
 use crate::renderer::{Delivery, OutputInfo, Renderer, device_channels};
 use crate::source::{self, Prerolled, Source, TrackInfo};
 pub use dsdamp_sink::pcm::{EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB};
@@ -207,6 +208,8 @@ pub struct State {
     pub repeat: Repeat,
     /// Equalizer settings. Applied on PCM only, under the same rule as [`Self::gain_applied`].
     pub equalizer: Equalizer,
+    /// Read-ahead of the current track. Idle limits when nothing is open.
+    pub feed: FeedReport,
     /// Bit-perfect mode is on. See [`Command::SetBitPerfect`].
     pub bit_perfect: bool,
     /// Headroom on DSP paths, in decibels. See [`Command::SetHeadroom`].
@@ -232,6 +235,7 @@ impl Default for State {
             shuffle: false,
             repeat: Repeat::Off,
             equalizer: Equalizer::default(),
+            feed: FeedReport::idle(),
             bit_perfect: false,
             headroom_db: 0.0,
             fixed_volume: false,
@@ -322,6 +326,7 @@ impl Player {
             live: Arc::clone(&live),
             last_position: Instant::now(),
             queued_tracks: VecDeque::new(),
+            feed: None,
             prefetched: None,
             playlist: Playlist::new(),
             volume_db: 0.0,
@@ -381,6 +386,13 @@ impl Drop for Player {
     }
 }
 
+/// A track already handed to the renderer for gapless playback.
+struct Queued {
+    index: usize,
+    info: TrackInfo,
+    feed: Option<Arc<FeedStats>>,
+}
+
 /// The player thread's own state.
 struct Core {
     renderer: Box<dyn Renderer>,
@@ -390,7 +402,9 @@ struct Core {
     live: Arc<Mutex<Option<Arc<dsdamp_sink::pcm::Shared>>>>,
     last_position: Instant,
     /// Track metadata for tracks already handed to the renderer for gapless playback.
-    queued_tracks: VecDeque<(usize, TrackInfo)>,
+    queued_tracks: VecDeque<Queued>,
+    /// Read-ahead counters for the audible track.
+    feed: Option<Arc<FeedStats>>,
     /// The next entry, opened and decoded ahead, when it can't be queued gaplessly.
     prefetched: Option<(usize, PathBuf, Box<dyn Source>)>,
     playlist: Playlist,
@@ -431,6 +445,7 @@ impl Core {
         self.state.volume_db = self.volume_db;
         self.state.balance = self.balance;
         self.state.muted = self.muted;
+        self.state.feed = self.feed.as_ref().map(|stats| stats.report()).unwrap_or_else(FeedReport::idle);
         self.state.bit_perfect = self.bit_perfect;
         self.state.headroom_db = self.headroom_db;
         self.state.fixed_volume = self.fixed_volume;
@@ -533,6 +548,7 @@ impl Core {
         self.renderer.stop();
         *lock(&self.live) = None;
         self.queued_tracks.clear();
+        self.feed = None;
         let effect = self.playlist.open(paths);
         self.apply(effect, PlayPolicy::Always);
     }
@@ -604,6 +620,7 @@ impl Core {
         self.renderer.stop();
         *lock(&self.live) = None;
         self.queued_tracks.clear();
+        self.feed = None;
         self.prefetched = None;
         self.state.status = Status::Stopped;
         self.state.track = None;
@@ -789,10 +806,12 @@ impl Core {
     ) -> Result<()> {
         let source = match ready {
             Some(s) => s,
-            None => source::open(path)?,
+            None => readahead::open_buffered(path)?,
         };
+        let feed = source.feed();
         let info = source.info().clone();
         let mut next = next_index.and_then(|i| self.open_index(i));
+        let next_feed = next.as_ref().and_then(|n| n.feed());
         let next_info = next.as_ref().map(|n| n.info().clone());
         // Another format can't follow gaplessly: decode it ahead instead, after this starts.
         let deferred = match (&next_info, next_index) {
@@ -804,10 +823,11 @@ impl Core {
         self.state.track = Some(info);
         self.state.output = Some(out);
         self.state.position = Duration::ZERO;
+        self.feed = feed;
         self.queued_tracks.clear();
         if queued {
             if let (Some(ni), Some(ninfo)) = (next_index, next_info) {
-                self.queued_tracks.push_back((ni, ninfo));
+                self.queued_tracks.push_back(Queued { index: ni, info: ninfo, feed: next_feed });
             }
         }
         self.prefetched = None;
@@ -825,7 +845,7 @@ impl Core {
     /// reaches that entry.
     fn open_index(&self, index: usize) -> Option<Box<dyn source::Source>> {
         let path = self.playlist.entry(index)?;
-        source::open(path).ok()
+        readahead::open_buffered(path).ok()
     }
 
     /// Decodes the first [`PREFETCH`] of entry `index` ahead. A source that fails to read is
@@ -860,7 +880,7 @@ impl Core {
         let next_index = self
             .queued_tracks
             .back()
-            .map(|(index, _)| *index)
+            .map(|queued| queued.index)
             .and_then(|index| self.playlist.after(index))
             .or_else(|| self.playlist.successor());
         let Some(next_index) = next_index else { return };
@@ -869,13 +889,14 @@ impl Core {
         }
         let Some(next_src) = self.open_index(next_index) else { return };
         let next_info = next_src.info().clone();
-        let tail = self.queued_tracks.back().map(|(_, t)| t).or(self.state.track.as_ref());
+        let next_feed = next_src.feed();
+        let tail = self.queued_tracks.back().map(|q| &q.info).or(self.state.track.as_ref());
         if tail.is_some_and(|t| !same_format(t, &next_info)) {
             self.prefetch(next_index, next_src);
             return;
         }
         if self.renderer.queue_next(next_src).unwrap_or(false) {
-            self.queued_tracks.push_back((next_index, next_info));
+            self.queued_tracks.push_back(Queued { index: next_index, info: next_info, feed: next_feed });
         }
     }
 
@@ -916,9 +937,10 @@ impl Core {
     fn on_progress(&mut self, progress: crate::renderer::Progress) {
         let mut state_changed = false;
         if progress.advanced {
-            if let Some((next_idx, next_info)) = self.queued_tracks.pop_front() {
-                self.playlist.observe(next_idx);
-                self.state.track = Some(next_info);
+            if let Some(queued) = self.queued_tracks.pop_front() {
+                self.playlist.observe(queued.index);
+                self.state.track = Some(queued.info);
+                self.feed = queued.feed;
                 state_changed = true;
             }
         }
@@ -932,10 +954,13 @@ impl Core {
             self.push_gain(false);
         }
         self.state.position = progress.position;
+        self.state.feed = self.feed.as_ref().map(|stats| stats.report()).unwrap_or_else(FeedReport::idle);
         if state_changed {
             self.publish();
         } else {
-            lock(&self.shared).position = progress.position;
+            let mut shared = lock(&self.shared);
+            shared.position = progress.position;
+            shared.feed = self.state.feed;
         }
         if progress.advanced && !progress.finished {
             self.try_queue_next();

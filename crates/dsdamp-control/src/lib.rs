@@ -9,8 +9,8 @@
 //! [`Command`]s, read its [`State`] and subscribe to its [`Event`]s.
 //!
 //! Version 1 adds queue editing, volume, balance, mute, shuffle, repeat and format fields.
-//! Version 2 adds the equalizer and the visualiser. Version 3 adds bit-perfect mode. The
-//! contract is docs/control-api.md.
+//! Version 2 adds the equalizer and the visualiser. Version 3 adds bit-perfect mode, headroom,
+//! fixed volume and the read-ahead report. The contract is docs/control-api.md.
 //!
 //! ```
 //! use dsdamp_control::{Command, Session, Status, outputs};
@@ -26,6 +26,7 @@ pub use dsdamp_engine::player::{
     Repeat, State, Status, VOLUME_MAX_DB, VOLUME_MIN_DB,
 };
 pub use dsdamp_engine::playlist_file;
+pub use dsdamp_engine::readahead::{BYTE_CAP, FeedReport, MountKind, TARGET};
 pub use dsdamp_engine::renderer::{Delivery, MixerResampling, OutputInfo, Renderer};
 pub use dsdamp_engine::source::{Container, Encoding, TrackInfo};
 pub use dsdamp_engine::{Error, Result};

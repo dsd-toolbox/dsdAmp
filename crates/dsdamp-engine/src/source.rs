@@ -138,6 +138,11 @@ pub trait Source: Send + fmt::Debug {
         let _ = frame;
         Err(Error::Unsupported("source does not support seeking".to_owned()))
     }
+
+    /// Read-ahead counters, when a reader thread is filling this source.
+    fn feed(&self) -> Option<std::sync::Arc<crate::readahead::FeedStats>> {
+        None
+    }
 }
 
 /// A source with its first frames already decoded: opening the file, the DSD-to-PCM
@@ -187,6 +192,10 @@ impl Source for Prerolled {
         self.ready.clear();
         self.frames = 0;
         self.inner.seek(frame)
+    }
+
+    fn feed(&self) -> Option<std::sync::Arc<crate::readahead::FeedStats>> {
+        self.inner.feed()
     }
 }
 
