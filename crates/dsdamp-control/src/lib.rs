@@ -136,4 +136,23 @@ pub mod outputs {
         let device = dsdamp_netout::cast::find(name, DISCOVERY)?;
         Ok(Box::new(dsdamp_netout::cast::CastRenderer::new(device)))
     }
+
+    /// An AirPlay 1 (RAOP) receiver on the network.
+    #[cfg(feature = "network")]
+    pub use dsdamp_netout::airplay::AirPlayDevice;
+
+    /// The AirPlay 1 (RAOP) receivers on the local network, by name.
+    #[cfg(feature = "network")]
+    pub fn airplay_devices() -> crate::Result<Vec<AirPlayDevice>> {
+        Ok(dsdamp_netout::airplay::discover(DISCOVERY)?)
+    }
+
+    /// Plays on the AirPlay 1 (RAOP) receiver named `name` (or the only one on the network):
+    /// each track is converted to 16-bit/44.1 kHz ALAC and pushed over RTP/UDP. Never
+    /// bit-perfect.
+    #[cfg(feature = "network")]
+    pub fn airplay(name: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
+        let device = dsdamp_netout::airplay::find(name, DISCOVERY)?;
+        Ok(Box::new(dsdamp_netout::airplay::AirPlayRenderer::new(device)))
+    }
 }

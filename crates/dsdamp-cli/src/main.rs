@@ -28,15 +28,16 @@ enum Cmd {
         /// Where to play.
         #[arg(long, short, value_enum, default_value_t = Output::System)]
         output: Output,
-        /// The Sonos room or Cast device name, for `--output sonos` or `--output cast`
-        /// (needed when there are several; `dsdamp-cli speakers` lists them).
+        /// The Sonos room, Cast device or AirPlay receiver name, for `--output sonos`,
+        /// `--output cast` or `--output airplay` (needed when there are several;
+        /// `dsdamp-cli speakers` lists them).
         #[arg(long, short)]
         device: Option<String>,
         /// DSF, DFF, WAV or FLAC files.
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
-    /// List the Sonos speakers and Cast devices on the local network.
+    /// List the Sonos speakers, Cast devices and AirPlay receivers on the local network.
     Speakers,
     /// Full-screen controls: transport, playlist, format and levels.
     /// Keys are the terminal rows of the keymap. The mouse clicks the transport,
@@ -45,7 +46,8 @@ enum Cmd {
         /// Where to play.
         #[arg(long, short, value_enum, default_value_t = Output::System)]
         output: Output,
-        /// The Sonos room or Cast device name, for `--output sonos` or `--output cast`.
+        /// The Sonos room, Cast device or AirPlay receiver name, for `--output sonos`,
+        /// `--output cast` or `--output airplay`.
         #[arg(long, short)]
         device: Option<String>,
         /// DSF, DFF, WAV or FLAC files. Omit them to open an empty queue.
@@ -67,6 +69,8 @@ enum Output {
     Sonos,
     /// A Chromecast or other Cast device on the local network (`--device` names it).
     Cast,
+    /// An AirPlay 1 (RAOP) receiver on the local network (`--device` names it).
+    Airplay,
     /// Play into nothing (for testing).
     Null,
 }
@@ -111,10 +115,14 @@ enum Input {
 
 fn speakers() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let cast = std::thread::spawn(outputs::cast_devices);
+    let airplay = std::thread::spawn(outputs::airplay_devices);
     let sonos = outputs::sonos_speakers()?;
     let cast = cast.join().map_err(|_| "Cast discovery failed")??;
-    if sonos.is_empty() && cast.is_empty() {
-        eprintln!("no Sonos speaker or Cast device answered (same network? multicast allowed?)");
+    let airplay = airplay.join().map_err(|_| "AirPlay discovery failed")??;
+    if sonos.is_empty() && cast.is_empty() && airplay.is_empty() {
+        eprintln!(
+            "no Sonos speaker, Cast device or AirPlay receiver answered (same network? multicast allowed?)"
+        );
         return Ok(ExitCode::FAILURE);
     }
     let mut out = std::io::stdout().lock();
@@ -123,6 +131,9 @@ fn speakers() -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
     for d in cast {
         writeln!(out, "cast\t{}\t{}\t{}", d.name, d.model, d.addr)?;
+    }
+    for d in airplay {
+        writeln!(out, "airplay\t{}\t{}\t{}", d.name, d.model, d.addr)?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -206,6 +217,10 @@ fn renderer(output: Output, device: Option<&str>) -> Result<Box<dyn Renderer>, B
         Output::Cast => {
             eprintln!("looking for Cast devices...");
             outputs::cast(device)?
+        }
+        Output::Airplay => {
+            eprintln!("looking for AirPlay receivers...");
+            outputs::airplay(device)?
         }
         Output::Null => outputs::null(),
     })

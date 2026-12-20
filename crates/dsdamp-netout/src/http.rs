@@ -103,7 +103,7 @@ pub fn parse_range(v: &str) -> Option<ByteRange> {
 
 /// Splits a head (everything before the blank line) into its first line and its headers.
 /// Header names come back in lower case.
-fn split_head(head: &str) -> Result<(&str, Vec<(String, &str)>)> {
+pub(crate) fn split_head(head: &str) -> Result<(&str, Vec<(String, &str)>)> {
     let mut lines = head.split("\r\n");
     let first = lines.next().unwrap_or_default();
     let mut headers = Vec::new();
@@ -119,7 +119,7 @@ fn split_head(head: &str) -> Result<(&str, Vec<(String, &str)>)> {
 }
 
 /// Where the head ends (the index after the blank line), if it is complete in `buf`.
-fn head_end(buf: &[u8]) -> Option<usize> {
+pub(crate) fn head_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
 }
 
