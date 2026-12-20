@@ -9,6 +9,7 @@
 //! - [`sonos`]: Sonos speakers, as an engine [`Renderer`](dsdamp_engine::renderer::Renderer).
 //! - [`upnp_renderer`]: generic UPnP AV MediaRenderers, with direct bit-perfect serving when
 //!   `GetProtocolInfo` lists the track format and 24-bit FLAC fallback otherwise.
+//! - [`dop`]: DSD64 as DoP in 24-bit FLAC, for UPnP renderers that ask for it.
 //! - [`cast`]: Chromecast and other Cast devices, the same way.
 //! - [`stream`]: encoding on a worker thread while the media server already serves the file.
 //!
@@ -16,6 +17,7 @@
 //! (`fuzz/`).
 
 pub mod cast;
+pub mod dop;
 pub mod encode;
 pub mod error;
 pub mod flac;

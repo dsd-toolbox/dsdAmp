@@ -32,6 +32,10 @@ enum Cmd {
         /// (needed when there are several; `dsdamp-cli speakers` lists them).
         #[arg(long, short)]
         device: Option<String>,
+        /// With `--output upnp`: send DSD64 as DoP in 24-bit FLAC when the renderer takes no DSD
+        /// file. Only for renderers that detect DoP; others play noise.
+        #[arg(long)]
+        dop: bool,
         /// DSF, DFF, WAV or FLAC files.
         #[arg(required = true)]
         files: Vec<PathBuf>,
@@ -48,6 +52,10 @@ enum Cmd {
         /// The device name for `--output sonos`, `--output cast` or `--output upnp`.
         #[arg(long, short)]
         device: Option<String>,
+        /// With `--output upnp`: send DSD64 as DoP in 24-bit FLAC when the renderer takes no DSD
+        /// file. Only for renderers that detect DoP; others play noise.
+        #[arg(long)]
+        dop: bool,
         /// DSF, DFF, WAV or FLAC files. Omit them to open an empty queue.
         files: Vec<PathBuf>,
     },
@@ -76,8 +84,8 @@ enum Output {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let r = match cli.command {
-        Cmd::Play { output, device, files } => play(output, device.as_deref(), files),
-        Cmd::Tui { output, device, files } => tui_session(output, device.as_deref(), files),
+        Cmd::Play { output, device, dop, files } => play(output, device.as_deref(), dop, files),
+        Cmd::Tui { output, device, dop, files } => tui_session(output, device.as_deref(), dop, files),
         Cmd::Speakers => speakers(),
         Cmd::Info { files } => info(&files),
     };
@@ -139,9 +147,10 @@ fn speakers() -> Result<ExitCode, Box<dyn std::error::Error>> {
 fn play(
     output: Output,
     device: Option<&str>,
+    dop: bool,
     files: Vec<PathBuf>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let session = Session::start(renderer(output, device)?)?;
+    let session = Session::start(renderer(output, device, dop)?)?;
     let events = session.subscribe();
     let (tx, keys) = mpsc::channel();
     std::thread::spawn(move || {
@@ -196,16 +205,21 @@ fn play(
 fn tui_session(
     output: Output,
     device: Option<&str>,
+    dop: bool,
     files: Vec<PathBuf>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let session = Session::start(renderer(output, device)?)?;
+    let session = Session::start(renderer(output, device, dop)?)?;
     if !files.is_empty() {
         session.send(Command::Open(files))?;
     }
     tui::run(&session)
 }
 
-fn renderer(output: Output, device: Option<&str>) -> Result<Box<dyn Renderer>, Box<dyn std::error::Error>> {
+fn renderer(
+    output: Output,
+    device: Option<&str>,
+    dop: bool,
+) -> Result<Box<dyn Renderer>, Box<dyn std::error::Error>> {
     Ok(match output {
         Output::System => outputs::system(),
         Output::Sonos => {
@@ -218,7 +232,7 @@ fn renderer(output: Output, device: Option<&str>) -> Result<Box<dyn Renderer>, B
         }
         Output::Upnp => {
             eprintln!("looking for UPnP renderers...");
-            outputs::upnp(device)?
+            outputs::upnp(device, dop)?
         }
         Output::Null => outputs::null(),
     })

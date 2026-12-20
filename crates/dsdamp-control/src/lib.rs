@@ -151,8 +151,8 @@ pub mod outputs {
     /// Serves the original file over HTTP when `GetProtocolInfo` lists its format (bit-perfect);
     /// otherwise converts to 24-bit FLAC at up to 192 kHz. Volume belongs to the renderer.
     #[cfg(feature = "network")]
-    pub fn upnp(name: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
+    pub fn upnp(name: Option<&str>, dop: bool) -> crate::Result<Box<dyn Renderer>> {
         let device = dsdamp_netout::upnp_renderer::find(name, DISCOVERY)?;
-        Ok(Box::new(dsdamp_netout::upnp_renderer::UpnpRenderer::new(device)))
+        Ok(Box::new(dsdamp_netout::upnp_renderer::UpnpRenderer::new(device).with_dop(dop)))
     }
 }
