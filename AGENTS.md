@@ -15,6 +15,8 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   draft GitHub Release with them; a maintainer publishes the draft.
   The release 1.0 stand-ins are `.github/workflows/release-plan.yml` (nightly and manual
   dispatch). They are not a DAC, and not part of `make check`. The plan is `docs/release-1.0.md`.
+  The macOS PCM build is `.github/workflows/macos-pcm.yml` (nightly and manual dispatch, on
+  macos-latest). It is a CoreAudio stand-in, not a DAC, and not part of `make check`.
   The two-hour stereo DSD256 endpoint soak is `.github/workflows/endpoint-soak.yml` (nightly and
   manual dispatch, on one aarch64 runner). It is a software stand-in, not a DAC, and not part
   of `make check`.

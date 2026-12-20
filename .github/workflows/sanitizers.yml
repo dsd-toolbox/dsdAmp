@@ -1,9 +1,9 @@
 # Checks for unsafe and threaded code, on Linux x86_64 with a pinned nightly:
-# - miri: the sink's ring, fill and null-sink tests, the engine's queue logic, and the MPD
-#   line parser (pure Rust: undefined behaviour, data races between the threads Miri runs,
-#   leaks at exit);
+# - miri: the sink's ring, fill and null-sink tests, the engine's queue logic, the control
+#   transport decoder and the MPD line parser (pure Rust: undefined behaviour, data races
+#   between the threads Miri runs, leaks at exit);
 # - tsan: the sink, the engine (player thread, output thread, seek and flush), the control
-#   API's MPD listener (accept and connection threads), the network
+#   transport (accept, connection and event threads), the MPD listener, the network
 #   outputs (HTTP server, discovery and control threads) and the endpoint protocol (socket
 #   thread and sink thread) under ThreadSanitizer, with std
 #   rebuilt instrumented (-Zbuild-std);
@@ -57,6 +57,8 @@ jobs:
         run: cargo miri test --locked -p dsdamp-sink
       - name: Engine queue
         run: "cargo miri test --locked -p dsdamp-engine --lib queue::"
+      - name: Control transport decoder
+        run: "cargo miri test --locked -p dsdamp-control --lib remote::wire::"
       - name: MPD protocol lines
         run: "cargo miri test --locked -p dsdamp-control --lib mpd::proto::"
 

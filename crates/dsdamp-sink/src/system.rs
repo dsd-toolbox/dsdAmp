@@ -222,3 +222,43 @@ fn start(
     stream.play().map_err(|e| Error::Device(e.to_string()))?;
     Ok((stream, info, producer))
 }
+
+#[cfg(test)]
+mod device_test {
+    use super::*;
+    use cpal::traits::HostTrait;
+    use std::time::{Duration, Instant};
+
+    /// Opens the default output and pushes about 100 ms of silence.
+    ///
+    /// Ignored in ordinary runs. The macOS nightly runs it. A hosted runner may have no
+    /// default device; that is reported and is not a failure. This is not a DAC. A real DAC
+    /// adds a DoP listen and, later, native DSD (#7). DoP frames are not in this crate yet.
+    #[test]
+    #[ignore = "opens the default output; the macOS nightly runs it"]
+    fn default_device_accepts_a_short_pcm_buffer() {
+        let host = cpal::default_host();
+        let host_name = host.id().name();
+        if host.default_output_device().is_none() {
+            println!("no default output device; this is not a DAC pass");
+            return;
+        }
+        if cfg!(target_os = "macos") {
+            assert!(host_name.eq_ignore_ascii_case("coreaudio"), "macOS host was {host_name}");
+        }
+        let mut sink = SystemSink::new();
+        let mut stream = sink.open(StreamSpec { channels: 2, rate: 48_000 }).expect("default output opened");
+        assert!(!stream.info.device.is_empty());
+        let frames = (stream.info.rate / 10).max(1) as usize;
+        let samples = frames * usize::from(stream.info.channels.max(1));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for _ in 0..samples {
+            while stream.producer.push(0.0).is_err() {
+                assert!(Instant::now() < deadline, "output did not take the buffer");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        println!("played {samples} samples on {} via {host_name}", stream.info.device);
+    }
+}
