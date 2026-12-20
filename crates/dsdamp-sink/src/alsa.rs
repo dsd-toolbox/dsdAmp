@@ -140,6 +140,8 @@ mod tests {
     }
 
     #[test]
+    // Miri cannot call the ALSA C library (snd_pcm_open); the native test jobs run this.
+    #[cfg_attr(miri, ignore)]
     fn the_null_plugin_takes_one_dsd_period() {
         let hw =
             StreamHw { format: Format::DSDU32BE, channels: 2, rate: 352_800, period_bytes: 4096, stride: 8 };
