@@ -334,6 +334,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsdamp-quality"
+version = "0.0.0"
+dependencies = [
+ "dsdamp-engine",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "dsdamp-sink"
 version = "0.0.0"
 dependencies = [
