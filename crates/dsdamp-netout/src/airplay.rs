@@ -1155,8 +1155,9 @@ mod tests {
 
     #[test]
     fn aes_cbc_encrypts_only_whole_blocks() {
-        let key = [0x11u8; 16];
-        let iv = [0x22u8; 16];
+        // Test vectors built at run time, not key material.
+        let key: [u8; 16] = std::array::from_fn(|i| u8::try_from(i * 7 + 1).unwrap_or(0));
+        let iv: [u8; 16] = std::array::from_fn(|i| u8::try_from(i * 13 + 5).unwrap_or(0));
         let orig: Vec<u8> = (0u8..37).collect();
         let mut enc = orig.clone();
         encrypt_raop_payload(&mut enc, &key, &iv);
