@@ -2,6 +2,8 @@
 //! and later a full-screen TUI with keyboard and mouse control. A client of the control API,
 //! equal to the GUI: it holds no playback logic, it sends commands and prints state.
 
+mod keys;
+
 use clap::{Parser, Subcommand, ValueEnum};
 use dsdamp_control::{Command, Event, Session, State, Status, outputs};
 use std::io::{BufRead as _, Write as _};
@@ -19,8 +21,8 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
-    /// Play files in order. Type a key and Enter while playing: p pause/resume, s stop,
-    /// n next, b previous, f forward 10s, r back 10s, q quit; Enter alone shows the position.
+    /// Play files in order. Type a key and Enter while playing:
+    /// p or Space pause or resume, c pause, x play, s or v stop, n next, b or z previous, f forward 10 s, r back 10 s, R repeat, S shuffle, q quit, Enter show the position.
     Play {
         /// Where to play.
         #[arg(long, short, value_enum, default_value_t = Output::System)]
@@ -142,6 +144,8 @@ fn play(
     });
     session.send(Command::Open(files))?;
     let mut failed = false;
+    let mut stdin_closed = false;
+    let mut output_lost = false;
     loop {
         while let Ok(e) = events.try_recv() {
             match e {
@@ -150,6 +154,10 @@ fn play(
                     failed = true;
                     eprintln!("skipped {}: {error}", path.display());
                 }
+                Event::OutputLost { error } => {
+                    output_lost = true;
+                    eprintln!("{error}");
+                }
                 Event::QueueEnded => {
                     return Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS });
                 }
@@ -157,30 +165,64 @@ fn play(
             }
         }
         match keys.recv_timeout(Duration::from_millis(50)) {
-            Ok(Input::Line(l)) => match l.trim() {
-                "p" | " " => session.send(Command::TogglePause)?,
-                "s" => session.send(Command::Stop)?,
-                "n" => session.send(Command::Next)?,
-                "b" => session.send(Command::Previous)?,
-                "f" => {
-                    let pos = session.state().position.saturating_add(Duration::from_secs(10));
-                    session.send(Command::Seek(pos))?;
+            Ok(Input::Line(line)) => {
+                if on_key(&session, &line)? {
+                    return Ok(ExitCode::SUCCESS);
                 }
-                "r" => {
-                    let pos = session.state().position.saturating_sub(Duration::from_secs(10));
-                    session.send(Command::Seek(pos))?;
-                }
-                "q" => return Ok(ExitCode::SUCCESS),
-                "" => {
-                    let s = session.state();
-                    println!("  {} {}", status(s.status), clock(s.position));
-                }
-                other => eprintln!("unknown key {other:?}: p, s, n, b, f, r, q"),
-            },
-            Ok(Input::Closed) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {}
+            }
+            Ok(Input::Closed) => stdin_closed = true,
+            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {}
+        }
+        // A script has no terminal to retry from. Leave instead of waiting for a
+        // queue-ended event that will not come.
+        if output_lost && stdin_closed {
+            return Ok(ExitCode::FAILURE);
         }
     }
+}
+
+/// `true` when the line was quit.
+fn on_key(session: &Session, line: &str) -> Result<bool, Box<dyn std::error::Error>> {
+    match keys::interpret(line)? {
+        keys::Step::Send(transport) => session.send(command(transport))?,
+        keys::Step::SeekBySecs(secs) => seek_by(session, secs)?,
+        keys::Step::ShowPosition => {
+            let s = session.state();
+            println!("  {} {}", status(s.status), clock(s.position));
+        }
+        keys::Step::Quit => return Ok(true),
+        keys::Step::Unavailable(what) => eprintln!("{what} is not available yet"),
+        keys::Step::Unknown => {
+            let trimmed = line.trim();
+            let shown = if trimmed.is_empty() { line } else { trimmed };
+            eprintln!("unknown key {shown:?}: {}", keys::plain_list()?);
+        }
+    }
+    Ok(false)
+}
+
+fn command(transport: keys::Transport) -> Command {
+    match transport {
+        keys::Transport::TogglePause => Command::TogglePause,
+        keys::Transport::Pause => Command::Pause,
+        keys::Transport::Play => Command::Play,
+        keys::Transport::Stop => Command::Stop,
+        keys::Transport::Next => Command::Next,
+        keys::Transport::Previous => Command::Previous,
+        keys::Transport::CycleRepeat => Command::CycleRepeat,
+        keys::Transport::ToggleShuffle => Command::ToggleShuffle,
+    }
+}
+
+fn seek_by(session: &Session, secs: i32) -> Result<(), Box<dyn std::error::Error>> {
+    let pos = session.state().position;
+    let pos = if secs >= 0 {
+        pos.saturating_add(Duration::from_secs(secs.unsigned_abs().into()))
+    } else {
+        pos.saturating_sub(Duration::from_secs(secs.unsigned_abs().into()))
+    };
+    session.send(Command::Seek(pos))?;
+    Ok(())
 }
 
 fn status(s: Status) -> &'static str {

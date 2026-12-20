@@ -4,13 +4,24 @@
 //! The engine asks a [`PcmSink`] for a stream with [`PcmSink::open`]. The sink answers with
 //! the rate and channel count it will really play ([`StreamInfo`]); the engine converts to
 //! that and pushes samples into [`PcmStream::producer`]. The output side only copies whole
-//! frames out of the ring with [`fill`]: no allocation, no locks, no I/O. It counts the
-//! frames it played and the callbacks the ring ran dry in, and outputs silence while paused.
+//! frames out of the ring with [`fill`]: no allocation, no locks, no I/O. At unity gain, with
+//! the equalizer off or every band at 0 dB, it does not multiply. Any other gain multiplies in
+//! place, still with no allocation and no locks. A decimated visualiser window is stored the
+//! same way. It counts the frames it played and the callbacks the ring ran dry in, and outputs
+//! silence while paused.
+//! A seek marks the samples already committed; [`fill`] drops only that prefix, so samples
+//! pushed after the mark stay even when the callback runs late.
 
 use crate::error::Result;
 use rtrb::{Consumer, Producer, RingBuffer};
+#[cfg(test)]
+use std::cell::Cell;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
+
+mod eqvis;
+
+pub use eqvis::{EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB, EqSettings, LEVEL_BANDS, Visualiser};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -58,14 +69,118 @@ pub struct StreamInfo {
     pub mixer: MixerResampling,
 }
 
-/// Counters and flags shared by the producer side and the output side.
-#[derive(Debug, Default)]
+/// Volume, balance and mute for one stream. `0` dB and centre are unity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gain {
+    /// Decibels. `0` is unity. Values above `0` are treated as unity (no boost).
+    pub volume_db: f32,
+    /// `-1` (left) through `0` (centre) to `1` (right).
+    pub balance: f32,
+    /// Silence. The decibel value is kept by the caller and restored by clearing this.
+    pub muted: bool,
+    /// When false, samples are left untouched (native DSD, or a renderer that owns volume).
+    pub enabled: bool,
+}
+
+impl Default for Gain {
+    fn default() -> Gain {
+        Gain { volume_db: 0.0, balance: 0.0, muted: false, enabled: true }
+    }
+}
+
+/// Counters, flags and gain shared by the producer side and the output side.
+///
+/// [`Default`] is unity gain and a step of 1, so a later change snaps on the next frame.
+/// [`Shared::configure_ramp`] sets a step of about 20 ms. The callback reads the gain with
+/// atomics only.
+#[derive(Debug)]
 pub struct Shared {
     played: AtomicU64,
     underruns: AtomicU64,
     paused: AtomicBool,
-    flush: AtomicBool,
+    /// Interleaved samples the producer has committed. Only the producer writes this.
+    produced: AtomicU64,
+    /// Interleaved samples the callback has removed, played or discarded. Only the callback
+    /// writes this.
+    consumed: AtomicU64,
+    /// Samples with a write index below this are discarded, not played. The producer stores
+    /// it; the callback loads it.
+    discard_before: AtomicU64,
     needs_rebuild: AtomicBool,
+    target_vol: AtomicU32,
+    target_left: AtomicU32,
+    target_right: AtomicU32,
+    current_vol: AtomicU32,
+    current_left: AtomicU32,
+    current_right: AtomicU32,
+    /// Linear change per frame, as `f32` bits.
+    step: AtomicU32,
+    enabled: AtomicBool,
+    /// Even while the gain words are stable, odd while a gain write is in progress.
+    generation: AtomicU64,
+    /// Equalizer decibel step per frame.
+    eq_step: AtomicU32,
+    target_preamp: AtomicU32,
+    current_preamp: AtomicU32,
+    target_band: [AtomicU32; eqvis::EQ_BANDS],
+    current_band: [AtomicU32; eqvis::EQ_BANDS],
+    cos_w: [AtomicU32; eqvis::EQ_BANDS],
+    alpha: [AtomicU32; eqvis::EQ_BANDS],
+    band_ok: AtomicU16,
+    z1: [AtomicU32; eqvis::EQ_BANDS * 2],
+    z2: [AtomicU32; eqvis::EQ_BANDS * 2],
+    vis_on: AtomicBool,
+    vis_gen: AtomicU64,
+    vis_hop: AtomicU32,
+    vis_phase: AtomicU32,
+    vis_pos: AtomicU32,
+    vis_filled: AtomicU32,
+    vis_rate: AtomicU32,
+    vis_channels: AtomicU32,
+    vis: Vec<AtomicU32>,
+}
+
+impl Default for Shared {
+    fn default() -> Shared {
+        let one = 1.0f32.to_bits();
+        Shared {
+            played: AtomicU64::new(0),
+            underruns: AtomicU64::new(0),
+            paused: AtomicBool::new(false),
+            produced: AtomicU64::new(0),
+            consumed: AtomicU64::new(0),
+            discard_before: AtomicU64::new(0),
+            needs_rebuild: AtomicBool::new(false),
+            target_vol: AtomicU32::new(one),
+            target_left: AtomicU32::new(one),
+            target_right: AtomicU32::new(one),
+            current_vol: AtomicU32::new(one),
+            current_left: AtomicU32::new(one),
+            current_right: AtomicU32::new(one),
+            step: AtomicU32::new(one),
+            enabled: AtomicBool::new(true),
+            generation: AtomicU64::new(0),
+            eq_step: AtomicU32::new((eqvis::EQ_MAX_DB - eqvis::EQ_MIN_DB).to_bits()),
+            target_preamp: AtomicU32::new(0),
+            current_preamp: AtomicU32::new(0),
+            target_band: eqvis::blank_band_words(),
+            current_band: eqvis::blank_band_words(),
+            cos_w: eqvis::blank_band_words(),
+            alpha: eqvis::blank_band_words(),
+            band_ok: AtomicU16::new(0),
+            z1: eqvis::blank_delay_words(),
+            z2: eqvis::blank_delay_words(),
+            vis_on: AtomicBool::new(false),
+            vis_gen: AtomicU64::new(0),
+            vis_hop: AtomicU32::new(0),
+            vis_phase: AtomicU32::new(0),
+            vis_pos: AtomicU32::new(0),
+            vis_filled: AtomicU32::new(0),
+            vis_rate: AtomicU32::new(0),
+            vis_channels: AtomicU32::new(0),
+            vis: eqvis::blank_meter(),
+        }
+    }
 }
 
 impl Shared {
@@ -89,15 +204,37 @@ impl Shared {
         self.paused.store(paused, Ordering::Relaxed);
     }
 
-    /// Asks the output callback to discard every frame currently buffered in the ring on its
-    /// next period (used when seeking without reopening the output).
+    /// Records that the producer committed `samples` interleaved samples to the ring.
+    ///
+    /// [`Self::request_flush`] drops samples recorded before the call and keeps samples
+    /// recorded after it. Every commit has to be recorded, or a later flush leaves the
+    /// unrecorded tail in the ring. The output callback does not call this.
+    pub fn record_written(&self, samples: u64) {
+        if samples != 0 {
+            self.produced.fetch_add(samples, Ordering::Release);
+        }
+    }
+
+    /// Asks the output callback to discard samples [recorded](Self::record_written) before
+    /// this call. Samples recorded afterwards stay in the ring and are played, including when
+    /// the callback does not run until after they were pushed.
+    ///
+    /// Call this on the producer thread (the thread that calls [`Self::record_written`]).
+    /// The counters are `u64` sample indexes. The callback carries the discard out with
+    /// atomics only: no allocation, no locks, no I/O. It drops the exact sample count, so a
+    /// partial frame committed before the call is removed with the prefix and the next sample
+    /// is the first one committed after it.
     pub fn request_flush(&self) {
-        self.flush.store(true, Ordering::Release);
+        // Sequenced after this thread's `record_written` releases, so the callback's Acquire
+        // load also sees those commits in the ring.
+        let end = self.produced.load(Ordering::Relaxed);
+        self.discard_before.store(end, Ordering::Release);
     }
 
     /// Whether a requested ring flush has not yet been carried out by the output callback.
     pub fn flush_pending(&self) -> bool {
-        self.flush.load(Ordering::Acquire)
+        let discard_before = self.discard_before.load(Ordering::Acquire);
+        self.consumed.load(Ordering::Acquire) < discard_before
     }
 
     /// Marks the stream as invalidated (for example after a device change or format switch) so
@@ -110,38 +247,255 @@ impl Shared {
     pub fn needs_rebuild(&self) -> bool {
         self.needs_rebuild.load(Ordering::Acquire)
     }
+
+    /// Sets the per-frame gain step so a full-scale change takes about 20 ms at `rate`.
+    pub fn configure_ramp(&self, rate: u32) {
+        let step = 1.0 / ((rate.max(1) as f32) * 0.020);
+        self.step.store(step.to_bits(), Ordering::Relaxed);
+        eqvis::configure(self, rate);
+    }
+
+    /// Snaps the equalizer to `eq`. Zero decibels skips that stage.
+    pub fn install_eq(&self, eq: EqSettings) {
+        eqvis::write_eq(self, eq, true);
+    }
+
+    /// Aims the equalizer at `eq`. The callback ramps toward it.
+    pub fn retarget_eq(&self, eq: EqSettings) {
+        eqvis::write_eq(self, eq, false);
+    }
+
+    /// Publishes or hides the visualiser window. The storage stays allocated.
+    pub fn set_meter(&self, on: bool) {
+        self.vis_on.store(on, Ordering::Relaxed);
+    }
+
+    /// The latest visualiser window, with band levels computed here (not in the callback).
+    pub fn copy_visualiser(&self) -> Visualiser {
+        eqvis::read_visualiser(self)
+    }
+
+    /// Snaps the stream to `gain` now. A callback already inside [`fill`] will not write a
+    /// stale current gain back afterwards.
+    pub fn install_gain(&self, gain: Gain) {
+        self.write_gain(gain, true);
+    }
+
+    /// Aims the stream at `gain`. The callback ramps the current gain toward it.
+    pub fn retarget_gain(&self, gain: Gain) {
+        self.write_gain(gain, false);
+    }
+
+    fn write_gain(&self, gain: Gain, snap: bool) {
+        let (vol, left, right) = linear_gains(gain);
+        self.generation.fetch_add(1, Ordering::Release);
+        self.target_vol.store(vol.to_bits(), Ordering::Relaxed);
+        self.target_left.store(left.to_bits(), Ordering::Relaxed);
+        self.target_right.store(right.to_bits(), Ordering::Relaxed);
+        if snap {
+            self.current_vol.store(vol.to_bits(), Ordering::Relaxed);
+            self.current_left.store(left.to_bits(), Ordering::Relaxed);
+            self.current_right.store(right.to_bits(), Ordering::Relaxed);
+        }
+        self.enabled.store(gain.enabled, Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// Drops samples committed before the latest [`Shared::request_flush`].
+///
+/// The count is in samples, not whole frames, so a partial frame at the mark is dropped
+/// with the prefix. Returns how many samples were dropped. Real-time safe: no allocation,
+/// no locks, no I/O.
+fn discard_prefix(ring: &mut Consumer<f32>, shared: &Shared) -> u64 {
+    let discard_before = shared.discard_before.load(Ordering::Acquire);
+    let consumed = shared.consumed.load(Ordering::Relaxed);
+    if consumed >= discard_before {
+        return 0;
+    }
+    let want = usize::try_from(discard_before - consumed).unwrap_or(usize::MAX);
+    let n = want.min(ring.slots());
+    if n == 0 {
+        return 0;
+    }
+    let Ok(chunk) = ring.read_chunk(n) else {
+        return 0;
+    };
+    chunk.commit_all();
+    shared.consumed.fetch_add(n as u64, Ordering::Release);
+    n as u64
+}
+
+/// Whether samples marked for discard are still in the ring, or not yet visible to it.
+fn discard_outstanding(shared: &Shared) -> bool {
+    let discard_before = shared.discard_before.load(Ordering::Acquire);
+    shared.consumed.load(Ordering::Relaxed) < discard_before
+}
+
+/// Linear volume and the left and right channel gains for `gain`.
+fn linear_gains(gain: Gain) -> (f32, f32, f32) {
+    if gain.muted {
+        return (0.0, 0.0, 0.0);
+    }
+    let vol = if !gain.volume_db.is_finite() || gain.volume_db >= 0.0 {
+        1.0
+    } else {
+        10f32.powf(gain.volume_db / 20.0)
+    };
+    let balance = if gain.balance.is_finite() { gain.balance.clamp(-1.0, 1.0) } else { 0.0 };
+    let (left, right) = if balance == 0.0 {
+        (vol, vol)
+    } else if balance > 0.0 {
+        (vol * (1.0 - balance), vol)
+    } else {
+        (vol, vol * (1.0 + balance))
+    };
+    (vol, left, right)
+}
+
+fn approach(current: f32, target: f32, step: f32) -> f32 {
+    let delta = target - current;
+    if delta.abs() <= step {
+        target
+    } else if delta > 0.0 {
+        current + step
+    } else {
+        current - step
+    }
+}
+
+fn unity_bits(value: f32) -> bool {
+    value.to_bits() == 1.0f32.to_bits()
+}
+
+#[cfg(test)]
+thread_local! {
+    static SHAPED_CALLS: Cell<u64> = const { Cell::new(0) };
+}
+
+struct GainNow {
+    target_vol: f32,
+    target_left: f32,
+    target_right: f32,
+    current_vol: f32,
+    current_left: f32,
+    current_right: f32,
+    step: f32,
+}
+
+fn gain_idle(gain: &GainNow) -> bool {
+    unity_bits(gain.target_vol)
+        && unity_bits(gain.target_left)
+        && unity_bits(gain.target_right)
+        && unity_bits(gain.current_vol)
+        && unity_bits(gain.current_left)
+        && unity_bits(gain.current_right)
+}
+
+/// Multiplies copied frames by the current gain and, when a band or the preamp is away from
+/// 0 dB, the equalizer. Unity returns without multiplying. No allocation and no locks.
+fn shape(shared: &Shared, channels: usize, out: &mut [f32]) {
+    if out.is_empty() || channels == 0 {
+        return;
+    }
+    let mut spins = 0u8;
+    let (mut gain, mut eq, generation) = loop {
+        let generation = shared.generation.load(Ordering::Acquire);
+        if generation % 2 == 0 {
+            let gain = GainNow {
+                target_vol: f32::from_bits(shared.target_vol.load(Ordering::Relaxed)),
+                target_left: f32::from_bits(shared.target_left.load(Ordering::Relaxed)),
+                target_right: f32::from_bits(shared.target_right.load(Ordering::Relaxed)),
+                current_vol: f32::from_bits(shared.current_vol.load(Ordering::Relaxed)),
+                current_left: f32::from_bits(shared.current_left.load(Ordering::Relaxed)),
+                current_right: f32::from_bits(shared.current_right.load(Ordering::Relaxed)),
+                step: f32::from_bits(shared.step.load(Ordering::Relaxed)),
+            };
+            let eq = eqvis::load_eq(shared);
+            let enabled = shared.enabled.load(Ordering::Relaxed);
+            if shared.generation.load(Ordering::Acquire) == generation {
+                if !enabled {
+                    return;
+                }
+                break (gain, eq, generation);
+            }
+        }
+        spins += 1;
+        if spins > 4 {
+            return;
+        }
+        std::hint::spin_loop();
+    };
+    if gain_idle(&gain) && eqvis::eq_idle(&eq) {
+        return;
+    }
+    #[cfg(test)]
+    SHAPED_CALLS.with(|calls| calls.set(calls.get() + 1));
+    if !eqvis::eq_idle(&eq) {
+        eqvis::apply_eq(shared, generation, &mut eq, channels, out);
+    }
+    if !gain_idle(&gain) {
+        apply_volume(&mut gain, channels, out);
+    }
+    if shared.generation.load(Ordering::Acquire) == generation {
+        shared.current_vol.store(gain.current_vol.to_bits(), Ordering::Relaxed);
+        shared.current_left.store(gain.current_left.to_bits(), Ordering::Relaxed);
+        shared.current_right.store(gain.current_right.to_bits(), Ordering::Relaxed);
+    }
+}
+
+fn apply_volume(gain: &mut GainNow, channels: usize, out: &mut [f32]) {
+    let frames = out.len() / channels;
+    for frame in 0..frames {
+        gain.current_vol = approach(gain.current_vol, gain.target_vol, gain.step);
+        gain.current_left = approach(gain.current_left, gain.target_left, gain.step);
+        gain.current_right = approach(gain.current_right, gain.target_right, gain.step);
+        let base = frame * channels;
+        out[base] *= gain.current_left;
+        if channels > 1 {
+            out[base + 1] *= gain.current_right;
+        }
+        if channels > 2 && !unity_bits(gain.current_vol) {
+            for sample in &mut out[base + 2..base + channels] {
+                *sample *= gain.current_vol;
+            }
+        }
+    }
 }
 
 /// Copies whole frames from `ring` into `out` (interleaved, `channels` per frame), filling
 /// the rest with silence. Real-time safe: no allocation, no locks, no I/O. Returns the frames
 /// copied.
+///
+/// Samples committed before the latest [`Shared::request_flush`] are dropped first and are
+/// not counted as played or as an underrun. Samples committed after that mark are copied.
 pub fn fill(ring: &mut Consumer<f32>, shared: &Shared, channels: usize, out: &mut [f32]) -> usize {
     let channels = channels.max(1);
-    if shared.flush.swap(false, Ordering::AcqRel) {
-        let avail = ring.slots();
-        if avail > 0 {
-            if let Ok(chunk) = ring.read_chunk(avail) {
-                chunk.commit_all();
-            }
-        }
-        out.fill(0.0);
-        return 0;
-    }
-    if shared.is_paused() {
+    let discarded = discard_prefix(ring, shared);
+    // Still-marked samples that could not be dropped yet must not be played, and neither
+    // must anything past them: that would put the read cursor into the middle of the prefix.
+    if discard_outstanding(shared) || shared.is_paused() {
         out.fill(0.0);
         return 0;
     }
     let wanted = out.len() / channels;
     let frames = (ring.slots() / channels).min(wanted);
     let samples = frames * channels;
-    if let Ok(chunk) = ring.read_chunk(samples) {
-        let (a, b) = chunk.as_slices();
-        out[..a.len()].copy_from_slice(a);
-        out[a.len()..a.len() + b.len()].copy_from_slice(b);
-        chunk.commit_all();
+    if samples > 0 {
+        if let Ok(chunk) = ring.read_chunk(samples) {
+            let (a, b) = chunk.as_slices();
+            out[..a.len()].copy_from_slice(a);
+            out[a.len()..a.len() + b.len()].copy_from_slice(b);
+            chunk.commit_all();
+            shared.consumed.fetch_add(samples as u64, Ordering::Release);
+            shape(shared, channels, &mut out[..samples]);
+            eqvis::tap(shared, channels, &out[..samples]);
+        }
     }
     out[samples..].fill(0.0);
-    if frames < wanted {
+    // Silence written in place of a discarded prefix is not an underrun. A short read that
+    // also played some kept frames is.
+    if frames < wanted && (frames > 0 || discarded == 0) {
         shared.underruns.fetch_add(1, Ordering::Relaxed);
     }
     shared.played.fetch_add(frames as u64, Ordering::Release);
@@ -310,6 +664,7 @@ impl PcmSink for NullSink {
             StreamInfo { channels: spec.channels.max(1), rate, device: self.name(), mixer: self.mixer };
         let (producer, mut consumer) = ring_for(&info);
         let shared = Arc::new(Shared::default());
+        shared.configure_ramp(info.rate);
         if let Some(rs) = &self.rate_switch {
             rs.attach(Arc::clone(&shared));
         }
@@ -404,6 +759,7 @@ mod tests {
             p.push(v).unwrap();
         }
         let shared = Shared::default();
+        shared.record_written(4);
         shared.request_flush();
         assert!(shared.flush_pending());
         let mut out = [9.0f32; 4];
@@ -413,6 +769,77 @@ mod tests {
         assert_eq!(c.slots(), 0);
         assert_eq!(shared.played_frames(), 0);
         assert_eq!(shared.underruns(), 0);
+    }
+
+    #[test]
+    fn fill_keeps_samples_written_after_a_flush_the_callback_has_not_run() {
+        // The seek race: the producer marks a flush, then pushes the post-seek audio, and
+        // only then does the callback run. The prefix is dropped; the new samples play.
+        let (mut p, mut c) = RingBuffer::<f32>::new(16);
+        let shared = Shared::default();
+        for v in [1.0, 1.0] {
+            p.push(v).unwrap();
+        }
+        shared.record_written(2);
+        let mut played = [9.0f32; 2];
+        assert_eq!(fill(&mut c, &shared, 2, &mut played), 1);
+        assert_eq!(played, [1.0, 1.0]);
+
+        for v in [3.0, 3.0] {
+            p.push(v).unwrap();
+        }
+        shared.record_written(2);
+        shared.request_flush();
+        assert!(shared.flush_pending());
+        for v in [2.0, 2.0, 2.0, 2.0] {
+            p.push(v).unwrap();
+        }
+        shared.record_written(4);
+
+        let mut out = [9.0f32; 4];
+        assert_eq!(fill(&mut c, &shared, 2, &mut out), 2);
+        assert_eq!(out, [2.0, 2.0, 2.0, 2.0]);
+        assert!(!shared.flush_pending());
+        assert_eq!(shared.played_frames(), 3);
+        assert_eq!(shared.underruns(), 0);
+        assert_eq!(c.slots(), 0);
+    }
+
+    #[test]
+    fn fill_drops_a_partial_frame_committed_before_the_flush() {
+        let (mut p, mut c) = RingBuffer::<f32>::new(8);
+        let shared = Shared::default();
+        for v in [1.0, 1.0, 1.0] {
+            p.push(v).unwrap();
+        }
+        shared.record_written(3);
+        shared.request_flush();
+        for v in [2.0, 2.0] {
+            p.push(v).unwrap();
+        }
+        shared.record_written(2);
+        let mut out = [9.0f32; 2];
+        assert_eq!(fill(&mut c, &shared, 2, &mut out), 1);
+        assert_eq!(out, [2.0, 2.0]);
+        assert_eq!(c.slots(), 0);
+        assert_eq!(shared.played_frames(), 1);
+        assert!(!shared.flush_pending());
+    }
+
+    #[test]
+    fn flush_before_any_commit_does_not_drop_samples_written_later() {
+        let (mut p, mut c) = RingBuffer::<f32>::new(8);
+        let shared = Shared::default();
+        shared.request_flush();
+        assert!(!shared.flush_pending());
+        for v in [4.0, 5.0] {
+            p.push(v).unwrap();
+        }
+        shared.record_written(2);
+        let mut out = [9.0f32; 2];
+        assert_eq!(fill(&mut c, &shared, 2, &mut out), 1);
+        assert_eq!(out, [4.0, 5.0]);
+        assert_eq!(shared.played_frames(), 1);
     }
 
     #[test]
@@ -427,5 +854,102 @@ mod tests {
         let stream2 = sink.open(StreamSpec { channels: 2, rate: 44_100 }).unwrap();
         assert_eq!(stream2.info.rate, 16_000);
         assert!(!stream2.shared().needs_rebuild());
+    }
+
+    fn shaped_calls() -> u64 {
+        SHAPED_CALLS.with(Cell::get)
+    }
+
+    fn reset_shaped() {
+        SHAPED_CALLS.with(|calls| calls.set(0));
+    }
+
+    #[test]
+    fn unity_gain_does_not_enter_the_shaper() {
+        reset_shaped();
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(8);
+        for value in [0.25, -0.5, 0.125, 0.75] {
+            producer.push(value).unwrap();
+        }
+        let shared = Shared::default();
+        let mut out = [9.0; 4];
+        assert_eq!(fill(&mut consumer, &shared, 2, &mut out), 2);
+        assert_eq!(out, [0.25, -0.5, 0.125, 0.75]);
+        assert_eq!(shaped_calls(), 0);
+    }
+
+    #[test]
+    fn installed_volume_scales_exactly() {
+        reset_shaped();
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(8);
+        for value in [0.5, -0.25, 0.5, -0.25] {
+            producer.push(value).unwrap();
+        }
+        let shared = Shared::default();
+        shared.install_gain(Gain { volume_db: -6.0, ..Gain::default() });
+        let mut out = [0.0; 4];
+        assert_eq!(fill(&mut consumer, &shared, 2, &mut out), 2);
+        let scale = 10f32.powf(-6.0 / 20.0);
+        let expect = [0.5 * scale, -0.25 * scale, 0.5 * scale, -0.25 * scale];
+        for (got, want) in out.iter().zip(expect) {
+            assert!((got - want).abs() < 1e-6, "{got} vs {want}");
+        }
+        assert_eq!(shaped_calls(), 1);
+    }
+
+    #[test]
+    fn balance_attenuates_only_the_quieter_side() {
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(8);
+        for value in [0.5, 0.25, 0.5, 0.125, 0.5] {
+            producer.push(value).unwrap();
+        }
+        let shared = Shared::default();
+        shared.install_gain(Gain { balance: 1.0, ..Gain::default() });
+        let mut out = [9.0; 6];
+        assert_eq!(fill(&mut consumer, &shared, 3, &mut out), 1);
+        assert_eq!(out[0], 0.0);
+        assert_eq!(out[1], 0.25);
+        assert_eq!(out[2], 0.5);
+        assert_eq!(&out[3..], &[0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn mute_is_silence_and_disabled_gain_leaves_samples() {
+        reset_shaped();
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(4);
+        producer.push(0.5).unwrap();
+        producer.push(-0.5).unwrap();
+        let shared = Shared::default();
+        shared.install_gain(Gain { muted: true, ..Gain::default() });
+        let mut out = [9.0; 2];
+        assert_eq!(fill(&mut consumer, &shared, 2, &mut out), 1);
+        assert_eq!(out, [0.0, 0.0]);
+
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(4);
+        producer.push(0.5).unwrap();
+        producer.push(-0.5).unwrap();
+        let shared = Shared::default();
+        shared.install_gain(Gain { volume_db: -12.0, enabled: false, ..Gain::default() });
+        let before = shaped_calls();
+        let mut out = [9.0; 2];
+        assert_eq!(fill(&mut consumer, &shared, 2, &mut out), 1);
+        assert_eq!(out, [0.5, -0.5]);
+        assert_eq!(shaped_calls(), before);
+    }
+
+    #[test]
+    fn a_ramp_reaches_silence_and_snaps() {
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(64);
+        for _ in 0..40 {
+            producer.push(1.0).unwrap();
+        }
+        let shared = Shared::default();
+        shared.configure_ramp(1_000);
+        shared.retarget_gain(Gain { muted: true, ..Gain::default() });
+        let mut out = [0.0; 40];
+        assert_eq!(fill(&mut consumer, &shared, 1, &mut out), 40);
+        assert!(out[0] < 1.0 && out[0] > 0.9, "{}", out[0]);
+        assert_eq!(out[30], 0.0);
+        assert_eq!(out[39], 0.0);
     }
 }

@@ -8,6 +8,8 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   `-D warnings`, crate licences, script syntax, unit tests; `.github/scripts/check.sh`; CI's lint
   job runs the same). CI also runs the tests on Linux x86_64 and aarch64, macOS arm64 and
   Windows x86_64, MSRV, cargo-deny (`make deny`), CodeQL and zizmor.
+  The unsigned Windows installer and portable zip are `.github/workflows/windows-packaging.yml`
+  (nightly, version tags and manual dispatch), not part of `make check`.
   A pull request that changes only documentation (Markdown, `docs/`, licence texts) skips the
   build, test, MSRV, cargo-deny and CodeQL work (`.github/scripts/changes.sh`); the required
   checks still report as passed. Workflow changes always run everything.
@@ -19,9 +21,12 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   then each front end exposes it.
 - **Licence boundary.** Library crates are MIT OR Apache-2.0, except `dsdamp-skin`, which is MIT
   only and keeps g-amp's notice (it is forked from g-amp's MIT crates); the programs (`dsdamp`,
-  `dsdamp-cli`, later `dsdamp-endpoint`) and the ASIO backend (`dsdamp-asio`) are
+  `dsdamp-cli`, `dsdamp-quality`, `dsdamp-endpoint`) and the ASIO backend (`dsdamp-asio`) are
   GPL-3.0-or-later. No GPL or LGPL code, tables or coefficients in a library, and no library
   depends on a GPL crate (`deny.toml` enforces it; `deny-programs.toml` checks the GPL crates).
+  Which licence is allowed, which config it uses and which texts the crate directory must
+  carry is `.github/scripts/crate-policies.py`; the licence check, `deny.sh` and the MSRV
+  job read that script.
   Code ported from permissively licensed projects keeps its notice; record every source in
   `PROVENANCE.md` and `NOTICE`.
 - **Dependencies.** One `[workspace.dependencies]` table. Toolbox crates are pinned exactly
@@ -45,7 +50,11 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   stream encoder through libflac-sys).
 - **Audio quality gate.** Any change that alters audio output (conversion, volume, filters,
   packers) passes a dsd-measure run at a pinned dsd-measure version, with the measured effect in
-  the CHANGELOG; the version is bumped only in its own pull request.
+  the CHANGELOG; the version is bumped only in its own pull request. The resampler paths are
+  measured by `.github/workflows/quality.yml` (`.github/scripts/quality.sh`) with dsd-measure
+  0.1.3, commit `8010bbab950091cabffb20fb25e8a6a744569a6d`. A figure worse than the FFT path by
+  more than that release's repeatability fails the job. The repeatability is not raised to make
+  a run pass.
 - **Real-time path.** The sink thread or callback only copies prepared frames from an SPSC ring:
   no allocation, no locks, no I/O.
 - **Untrusted input** (audio files, `.wsz` skins, playlists, network streams): bounds-checked,
@@ -60,8 +69,10 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   `Cancelled` variant; cancellation is a caller-owned `Arc<AtomicBool>`.
 - Every change goes through a pull request: the `main` ruleset requires the CI checks and a
   branch up to date with `main`. `unsafe`, parsers, untrusted input, workflows and release
-  paths get a security review first. Every change updates README, docs and CHANGELOG where
-  needed. Major decisions get a row in docs/design.md and in the toolbox's DECISIONS.md.
+  paths get a security review first. Every change updates README and docs where needed and
+  adds a changelog fragment, `changelog.d/<issue>.<section>.md` (changelog.d/README.md),
+  instead of editing `CHANGELOG.md`; only the release pull request folds the fragments in
+  (`.github/scripts/changelog.py fold`). CI fails a code change without a fragment. Major decisions get a row in docs/design.md and in the toolbox's DECISIONS.md.
 
 ## Working an issue: agent identifiers
 
@@ -106,3 +117,11 @@ The build environment holds gcc, make, python3 and the Rust toolchain in `RUST_S
 - `make check`
 - `cargo build --workspace`
 - `cargo test --workspace`
+
+Dependabot updates the GitHub Actions pins, the Cargo dependencies and the hash-pinned
+zizmor requirement (`.github/requirements/zizmor.txt`). It cannot bump the remaining pins,
+so when one of them moves, change the version and its checksum together: the UBI 10 digest
+in `.github/workflows/deny.yml` and `zizmor.yml`, the Fedora 44 digest in
+`.github/workflows/ci.yml` and `msrv.yml`, `DENY_VERSION` and `DENY_SHA256` in `deny.yml`,
+the rustup-init version and SHA-256 in `.github/scripts/rust-setup.sh`, and `RUST_STABLE`
+in `ci.yml`.

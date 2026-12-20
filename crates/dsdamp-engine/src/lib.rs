@@ -18,6 +18,7 @@
 mod decode;
 pub mod error;
 pub mod player;
+mod queue;
 pub mod renderer;
 pub mod resample;
 pub mod source;

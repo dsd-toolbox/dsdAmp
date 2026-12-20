@@ -1,14 +1,18 @@
 [workspace]
 resolver = "3"
 # Libraries are MIT OR Apache-2.0; the programs (and later the ASIO backend) are
-# GPL-3.0-or-later. Each crate states its own licence; .github/scripts/deny.sh checks the
-# libraries with deny.toml (permissive only) and the programs with deny-programs.toml.
+# GPL-3.0-or-later. Each crate states its own licence. .github/scripts/crate-policies.py
+# is the one list: deny.toml for the permissive crates, deny-programs.toml for the GPL
+# crates, and the licence texts that must sit beside each manifest.
 members = [
     "crates/dsdamp-sink",
     "crates/dsdamp-engine",
     "crates/dsdamp-control",
     "crates/dsdamp-netout",
+    "crates/dsdamp-net",
+    "crates/dsdamp-endpoint",
     "crates/dsdamp-cli",
+    "crates/dsdamp-quality",
     "crates/dsdamp",
 ]
 # Fuzz targets build with nightly and cargo-fuzz on their own (fuzz/Cargo.toml).
@@ -31,6 +35,7 @@ dsdamp-sink = { path = "crates/dsdamp-sink" }
 dsdamp-engine = { path = "crates/dsdamp-engine" }
 dsdamp-control = { path = "crates/dsdamp-control" }
 dsdamp-netout = { path = "crates/dsdamp-netout" }
+dsdamp-net = { path = "crates/dsdamp-net" }
 dsd2pcm = { version = "=0.2.1", default-features = false, features = ["flac"] }
 rtrb = "0.4.1"
 cpal = { version = "0.18.2", default-features = false }

@@ -1,8 +1,9 @@
 //! The decoder thread of a local renderer: source(s) to ring.
 //!
 //! Keeps one [`Resampler32`] alive across consecutive same-rate tracks for gapless playback,
-//! handles seek (flushing the ring, resetting the resampler and pre-rolling before the target
-//! frame), and handles mid-track output rebuilds when the sink reports a device or format
+//! handles seek (the callback drops only samples committed before the seek, then the resampler
+//! is reset and pre-rolled to the target frame), and handles mid-track output rebuilds when
+//! the sink reports a device or format
 //! change. All resampling and seeking work stays on this thread.
 
 use crate::error::{Error, Result};
@@ -20,7 +21,10 @@ use std::time::{Duration, Instant};
 
 /// How long the decoder waits for room in a full ring or for commands while idle.
 const WAIT: Duration = Duration::from_millis(5);
-/// Maximum wait for the output callback to acknowledge a ring flush on seek.
+/// How long a seek waits for a prompt callback to apply the ring discard before sampling
+/// the played-frame counter. The discard is a watermark, so this wait is not what keeps
+/// post-seek audio in the ring: if it expires, the callback still drops only samples
+/// committed before the seek.
 const FLUSH_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// Where a gapless transition to a queued track occurs in the current output stream.
@@ -65,6 +69,8 @@ pub(crate) enum DecoderCmd {
         resume_in_frame: u64,
         ack: Sender<Result<RebuildAck>>,
     },
+    /// Drop the track opened for gapless playback and not yet started. The current push continues.
+    DropPending,
 }
 
 /// Parameters to start a decoder thread.
@@ -212,7 +218,7 @@ impl Decoder {
 
     fn on_eof(&mut self) -> Result<()> {
         while let Ok(cmd) = self.cmds.try_recv() {
-            let interrupts = !matches!(cmd, DecoderCmd::QueueNext { .. });
+            let interrupts = !matches!(cmd, DecoderCmd::QueueNext { .. } | DecoderCmd::DropPending);
             self.handle_cmd(cmd)?;
             if interrupts || self.shared.needs_rebuild() {
                 return Ok(());
@@ -309,6 +315,10 @@ impl Decoder {
                 let _ = ack.send(res);
                 Ok(())
             }
+            DecoderCmd::DropPending => {
+                self.next_queue.clear();
+                Ok(())
+            }
         }
     }
 
@@ -337,6 +347,9 @@ impl Decoder {
         if let Some(r) = &mut self.resampler {
             r.reset_with_preroll(actual_preroll);
         }
+        // The ack does not wait for room in the ring. If the ring is still full of pre-seek
+        // samples, the next push waits for the callback to drop that prefix; commands are
+        // still polled while it waits, and the callback keeps the samples pushed after the mark.
         self.stream_base_out = played_after;
         self.direct_frames = 0;
         self.total_pushed = played_after;
@@ -399,7 +412,7 @@ impl Decoder {
                 return Ok(false);
             }
             while let Ok(cmd) = self.cmds.try_recv() {
-                let interrupts = !matches!(cmd, DecoderCmd::QueueNext { .. });
+                let interrupts = !matches!(cmd, DecoderCmd::QueueNext { .. } | DecoderCmd::DropPending);
                 self.handle_cmd(cmd)?;
                 if interrupts {
                     return Ok(false);
@@ -416,6 +429,9 @@ impl Decoder {
                 a.copy_from_slice(&data[..split]);
                 b.copy_from_slice(&data[split..n]);
                 chunk.commit_all();
+                // Counted before the next command is read, so a seek's watermark includes
+                // this commit and nothing the seek itself pushes afterwards.
+                self.shared.record_written(n as u64);
             }
             data = &data[n..];
         }
@@ -431,6 +447,7 @@ pub(crate) fn output_info_for(stream_info: &StreamInfo, source_rate: u32) -> Out
         rate: Some(stream_info.rate),
         resampled_from: (stream_info.rate != source_rate).then_some(source_rate),
         mixer: stream_info.mixer,
+        delivery: crate::renderer::Delivery::Pcm,
     }
 }
 
