@@ -1,0 +1,55 @@
+# Release 1.0 automated stand-ins (docs/release-1.0.md, #64).
+# Nightly and manual dispatch only. Not on pull requests: CI already runs these tests.
+#
+# Software stand-in for the H1 listen. Null sink, and a capture file compared with the
+# source. Not a DAC. The real-DAC steps are printed and are the only manual remainder (#7).
+name: release-plan
+
+on:
+  schedule:
+    - cron: "41 6 * * *" # nightly, 06:41 UTC
+  workflow_dispatch:
+
+# One plan run at a time. Do not cancel a running one.
+concurrency:
+  group: release-plan
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The pinned stable toolchain for CI and releases (bumped by a pull request). Same as ci.yml.
+  RUST_STABLE: 1.100.0
+
+jobs:
+  plan:
+    name: simulated H1 steps
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: ALSA library (the endpoint links it on Linux)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_STABLE" --profile minimal
+          rustup default "$RUST_STABLE"
+          rustc -vV
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          prefix-key: v0-rust-ubuntu-release-plan
+      - name: Automated stand-ins
+        run: scripts/release-1.0.sh | tee release-plan.txt
+      - name: Job summary
+        if: always()
+        run: |
+          if [[ -f release-plan.txt ]]; then
+            cat release-plan.txt >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The release plan did not write a result." >> "$GITHUB_STEP_SUMMARY"
+          fi
