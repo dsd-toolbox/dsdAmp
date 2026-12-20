@@ -568,29 +568,20 @@ pub struct CastDevice {
 
 /// Finds the Cast devices that answer within `wait`, sorted by name.
 pub fn discover(wait: Duration) -> Result<Vec<CastDevice>> {
-    let mdns = |e: mdns_sd::Error| Error::Protocol(format!("mDNS: {e}"));
-    let daemon = mdns_sd::ServiceDaemon::new().map_err(mdns)?;
-    let events = daemon.browse(SERVICE).map_err(mdns)?;
-    let deadline = Instant::now() + wait;
     let mut found: Vec<CastDevice> = Vec::new();
-    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-        let Ok(event) = events.recv_timeout(left) else { break };
-        if let mdns_sd::ServiceEvent::ServiceResolved(s) = event {
-            let Some(ip) = s.get_addresses_v4().into_iter().next() else { continue };
-            let txt = |k: &str| s.txt_properties.get_property_val_str(k).map(plain);
-            let name = txt("fn").unwrap_or_else(|| plain(s.get_fullname()));
-            let d = CastDevice {
-                name,
-                model: txt("md").unwrap_or_default(),
-                addr: SocketAddr::new(IpAddr::V4(ip), s.get_port()),
-            };
-            if !found.iter().any(|f| f.addr == d.addr) && found.len() < 256 {
-                found.push(d);
-            }
+    crate::mdns::browse(SERVICE, wait, |s| {
+        let Some(ip) = s.get_addresses_v4().into_iter().next() else { return };
+        let txt = |k: &str| s.txt_properties.get_property_val_str(k).map(plain);
+        let name = txt("fn").unwrap_or_else(|| plain(s.get_fullname()));
+        let d = CastDevice {
+            name,
+            model: txt("md").unwrap_or_default(),
+            addr: SocketAddr::new(IpAddr::V4(ip), s.get_port()),
+        };
+        if !found.iter().any(|f| f.addr == d.addr) && found.len() < 256 {
+            found.push(d);
         }
-    }
-    // The daemon's own thread stops with it; a failure here leaves nothing to clean.
-    let _ = daemon.shutdown();
+    })?;
     found.sort_by_key(|d| d.name.to_lowercase());
     Ok(found)
 }
@@ -598,17 +589,7 @@ pub fn discover(wait: Duration) -> Result<Vec<CastDevice>> {
 /// The device named `name` (case-insensitive), or the only one if `name` is `None`.
 pub fn find(name: Option<&str>, wait: Duration) -> Result<CastDevice> {
     let all = discover(wait)?;
-    let names = || all.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ");
-    match name {
-        Some(n) => all
-            .iter()
-            .find(|d| d.name.eq_ignore_ascii_case(n))
-            .cloned()
-            .ok_or_else(|| Error::NotFound(format!("{n:?} (found: {})", names()))),
-        None if all.len() == 1 => Ok(all[0].clone()),
-        None if all.is_empty() => Err(Error::NotFound("no Cast device answered".to_owned())),
-        None => Err(Error::NotFound(format!("several devices, name one with --device: {}", names()))),
-    }
+    crate::mdns::select(&all, name, |d| &d.name, "no Cast device answered")
 }
 
 #[derive(Debug)]
@@ -684,7 +665,7 @@ impl CastRenderer {
         self.current =
             Some(Current { url: String::new(), file: file.clone(), paused: false, encoding: Some(encoding) });
         if self.server.is_none() {
-            let ip = crate::sonos::local_ip_for(&self.device.addr.to_string())?;
+            let ip = crate::upnp::local_ip_for(&self.device.addr.to_string())?;
             self.server = Some(MediaServer::bind(ip)?);
         }
         let url = self

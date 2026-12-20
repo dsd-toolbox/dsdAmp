@@ -8,6 +8,12 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    # dsdamp-netout only performs RSA-OAEP public-key encryption with the AirPlay 1 receiver's
+    # public key (no private key exists or is decrypted). rsa 0.10.0 requires Rust 1.87, which
+    # exceeds the library MSRV (1.85).
+    { id = "RUSTSEC-2023-0071", reason = "RSA public-key encryption only; no private key decryption; rsa 0.10 needs Rust 1.87 (> MSRV 1.85)" },
+]
 
 [licenses]
 version = 2

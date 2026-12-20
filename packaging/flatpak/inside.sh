@@ -25,10 +25,9 @@ build_one() {
     grep -F -q 'org.freedesktop.ReserveDevice1.*=own' "$build/metadata"
     grep -E -q 'shared=.*network' "$build/metadata"
     grep -E -q 'sockets=.*pulseaudio' "$build/metadata"
-    if [[ $bin == dsdamp-cli ]]; then
-        flatpak build "$build" "$bin" --version | tee "$ver"
-    else
-        flatpak build "$build" "$bin" | tee "$ver"
+    # The GUI opens a window without arguments; --version prints and exits for both.
+    flatpak build "$build" "$bin" --version | tee "$ver"
+    if [[ $bin != dsdamp-cli ]]; then
         grep -E -q 'sockets=.*wayland' "$build/metadata"
         grep -E -q 'sockets=.*fallback-x11' "$build/metadata"
     fi

@@ -1,11 +1,13 @@
 # Build the Fedora RPM, the Flatpak and the .deb from this commit. Build only:
-# no COPR, Flathub or apt publishing, and no secrets.
+# no COPR, Flathub or apt publishing, and no secrets. The packages are kept as
+# artifacts; release.yml calls this workflow for a tag and attaches them to a draft release.
 name: packaging
 
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
@@ -69,6 +71,14 @@ jobs:
           test -n "$rpm"
           rpm -qpl "$rpm" | grep -q '/usr/bin/dsdamp-cli'
           ls -l "$rpm"
+          mkdir -p dist/rpm
+          cp "$srpm" $rpm dist/rpm/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsdamp-linux-rpm
+          path: dist/rpm/
+          if-no-files-found: error
+          retention-days: 30
 
   flatpak:
     name: flatpak
@@ -87,6 +97,12 @@ jobs:
         # Rootful podman, so the privileged container can make the mounts
         # flatpak-builder needs. `make flatpak` is the same target a desktop uses.
         run: sudo make flatpak
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsdamp-linux-flatpak
+          path: out/flatpak/*.flatpak
+          if-no-files-found: error
+          retention-days: 30
 
   deb:
     name: deb
@@ -108,3 +124,9 @@ jobs:
           rustc -vV
       - name: Build the .deb
         run: packaging/deb/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsdamp-linux-deb
+          path: packaging/dist/*.deb
+          if-no-files-found: error
+          retention-days: 30

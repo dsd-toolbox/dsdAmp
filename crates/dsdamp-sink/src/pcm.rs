@@ -138,6 +138,8 @@ pub struct Shared {
     vis_rate: AtomicU32,
     vis_channels: AtomicU32,
     vis: Vec<AtomicU32>,
+    /// Samples the shaper clipped to full scale.
+    clipped: AtomicU64,
 }
 
 impl Default for Shared {
@@ -179,11 +181,25 @@ impl Default for Shared {
             vis_rate: AtomicU32::new(0),
             vis_channels: AtomicU32::new(0),
             vis: eqvis::blank_meter(),
+            clipped: AtomicU64::new(0),
         }
     }
 }
 
 impl Shared {
+    /// Samples clipped to full scale since this stream opened. Only a shaped path (volume,
+    /// balance, headroom or the equalizer away from unity) clips; the bit-exact copy path
+    /// never looks at the samples, so overs there reach the device as they are.
+    pub fn clipped_samples(&self) -> u64 {
+        self.clipped.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn count_clipped(&self, n: u64) {
+        if n > 0 {
+            self.clipped.fetch_add(n, Ordering::Relaxed);
+        }
+    }
+
     /// Frames the output has played (taken out of the ring) so far.
     pub fn played_frames(&self) -> u64 {
         self.played.load(Ordering::Acquire)
@@ -435,7 +451,8 @@ fn shape(shared: &Shared, channels: usize, out: &mut [f32]) {
         eqvis::apply_eq(shared, generation, &mut eq, channels, out);
     }
     if !gain_idle(&gain) {
-        apply_volume(&mut gain, channels, out);
+        let clipped = apply_volume(&mut gain, channels, out);
+        shared.count_clipped(clipped);
     }
     if shared.generation.load(Ordering::Acquire) == generation {
         shared.current_vol.store(gain.current_vol.to_bits(), Ordering::Relaxed);
@@ -444,8 +461,11 @@ fn shape(shared: &Shared, channels: usize, out: &mut [f32]) {
     }
 }
 
-fn apply_volume(gain: &mut GainNow, channels: usize, out: &mut [f32]) {
+/// Multiplies by the ramped gains and clips anything past full scale (an inter-sample peak
+/// from the resampler, say). Returns the samples clipped.
+fn apply_volume(gain: &mut GainNow, channels: usize, out: &mut [f32]) -> u64 {
     let frames = out.len() / channels;
+    let mut clipped = 0u64;
     for frame in 0..frames {
         gain.current_vol = approach(gain.current_vol, gain.target_vol, gain.step);
         gain.current_left = approach(gain.current_left, gain.target_left, gain.step);
@@ -460,7 +480,14 @@ fn apply_volume(gain: &mut GainNow, channels: usize, out: &mut [f32]) {
                 *sample *= gain.current_vol;
             }
         }
+        for sample in &mut out[base..base + channels] {
+            if sample.abs() > 1.0 {
+                *sample = sample.clamp(-1.0, 1.0);
+                clipped += 1;
+            }
+        }
     }
+    clipped
 }
 
 /// Copies whole frames from `ring` into `out` (interleaved, `channels` per frame), filling
@@ -876,6 +903,29 @@ mod tests {
         assert_eq!(fill(&mut consumer, &shared, 2, &mut out), 2);
         assert_eq!(out, [0.25, -0.5, 0.125, 0.75]);
         assert_eq!(shaped_calls(), 0);
+    }
+
+    #[test]
+    fn the_shaper_clips_overs_and_counts_them() {
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(8);
+        // An inter-sample over from a resampler, then ordinary samples.
+        for value in [1.5, -1.2, 0.5, -0.25] {
+            producer.push(value).unwrap();
+        }
+        let shared = Shared::default();
+        shared.install_gain(Gain { volume_db: -1.0, ..Gain::default() });
+        let mut out = [0.0; 4];
+        assert_eq!(fill(&mut consumer, &shared, 2, &mut out), 2);
+        assert_eq!(out[..2], [1.0, -1.0]);
+        assert_eq!(shared.clipped_samples(), 2);
+        // The bit-exact path never looks: an over at unity passes untouched and uncounted.
+        let shared = Shared::default();
+        producer.push(1.5).unwrap();
+        producer.push(0.0).unwrap();
+        let mut out = [0.0; 2];
+        assert_eq!(fill(&mut consumer, &shared, 2, &mut out), 1);
+        assert_eq!(out, [1.5, 0.0]);
+        assert_eq!(shared.clipped_samples(), 0);
     }
 
     #[test]

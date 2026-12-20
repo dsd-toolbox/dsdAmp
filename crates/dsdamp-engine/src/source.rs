@@ -140,6 +140,56 @@ pub trait Source: Send + fmt::Debug {
     }
 }
 
+/// A source with its first frames already decoded: opening the file, the DSD-to-PCM
+/// filters and the first reads happen before playback asks for it.
+#[derive(Debug)]
+pub struct Prerolled {
+    inner: Box<dyn Source>,
+    ready: Vec<f32>,
+    frames: usize,
+}
+
+impl Prerolled {
+    /// Reads at least `frames` frames of `inner` ahead (less at its end).
+    pub fn new(mut inner: Box<dyn Source>, frames: usize) -> Result<Prerolled> {
+        let mut ready = Vec::new();
+        let mut got = 0;
+        while got < frames {
+            let n = inner.read(&mut ready)?;
+            if n == 0 {
+                break;
+            }
+            got += n;
+        }
+        Ok(Prerolled { inner, ready, frames: got })
+    }
+
+    /// Frames decoded ahead and not yet handed out.
+    pub fn ready_frames(&self) -> usize {
+        self.frames
+    }
+}
+
+impl Source for Prerolled {
+    fn info(&self) -> &TrackInfo {
+        self.inner.info()
+    }
+
+    fn read(&mut self, out: &mut Vec<f32>) -> Result<usize> {
+        if self.frames > 0 {
+            out.append(&mut self.ready);
+            return Ok(std::mem::take(&mut self.frames));
+        }
+        self.inner.read(out)
+    }
+
+    fn seek(&mut self, frame: u64) -> Result<u64> {
+        self.ready.clear();
+        self.frames = 0;
+        self.inner.seek(frame)
+    }
+}
+
 /// Opens a DSF, DFF, WAV or FLAC file.
 pub fn open(path: &Path) -> Result<Box<dyn Source>> {
     let container = sniff(path)?;
