@@ -29,6 +29,13 @@ volume, shuffle, repeat and the format fields below.
 
 `Open` still replaces the queue and plays the first file.
 
+`Open` and `Enqueue` replace an M3U, M3U8 or PLS file with the files it lists
+(`playlist_file`, in the core so every front end gets it). Relative entries resolve against
+the playlist's folder, `file://` URLs are decoded, and a `.m3u` that is not UTF-8 is read as
+Windows-1252. Network URLs are left out until a network source exists. A playlist is at
+most 1 MiB and 10 000 entries. One that can't be read is reported with `TrackFailed` and
+left out; the other paths still open.
+
 ### Queue, shuffle and repeat
 
 The queue in `State` is file order. Shuffle does not reorder that list. It is a play order
