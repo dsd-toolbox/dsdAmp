@@ -159,6 +159,16 @@ pub fn hit(x: i32, y: i32, shade: bool) -> Option<Control> {
     items.iter().find(|(l, t, w, h, _)| inside(*l, *t, *w, *h)).map(|i| i.4)
 }
 
+/// The kbps figure in three characters: `192`, then `1M4` (1.4 Mbps) and `45M` for the
+/// rates of high-resolution PCM and DSD.
+pub fn kbps_text(k: u32) -> String {
+    match k {
+        0..=999 => format!("{k:>3}"),
+        1000..=9999 => format!("{}M{}", k / 1000, k / 100 % 10),
+        _ => format!("{:>2}M", (k / 1000).min(99)),
+    }
+}
+
 /// Slider values from a pointer x inside the window.
 pub fn volume_at(x: i32) -> f32 {
     ((x - 107 - 7) as f32 / 51.0).clamp(0.0, 1.0)
@@ -321,8 +331,7 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) {
 
     if v.state != PlayState::Stopped {
         if let Some(k) = v.kbps {
-            let k = format!("{:>3}", k.min(999));
-            frame.text(skin, &k, 111, 43, 15, 0);
+            frame.text(skin, &kbps_text(k), 111, 43, 15, 0);
         }
         if let Some(k) = v.khz {
             let k = format!("{:>2}", k.min(99));
@@ -455,6 +464,15 @@ fn draw_shade(frame: &mut Frame, skin: &Skin, v: &View) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kbps_fits_three_characters() {
+        assert_eq!(kbps_text(192), "192");
+        assert_eq!(kbps_text(1411), "1M4");
+        assert_eq!(kbps_text(5644), "5M6");
+        assert_eq!(kbps_text(45_158), "45M");
+        assert_eq!(kbps_text(u32::MAX), "99M");
+    }
 
     #[test]
     fn the_time_follows_a_drag_and_reads_long_mixes() {

@@ -2,15 +2,15 @@
 //! queue, settings and telemetry.
 //!
 //! Every front end (command line, terminal UI, Winamp-style GUI, the Android remote) is a
-//! client of this API, so none of them gets a feature another can't reach. Used in-process
-//! first, then over a local socket.
+//! client of this API, so none of them gets a feature another can't reach. Used in-process.
+//! Another app can also send a subset of the MPD text protocol ([`mpd`]).
 //!
 //! The first slice (milestone L1) is in-process: start a [`Session`] on a renderer, send it
 //! [`Command`]s, read its [`State`] and subscribe to its [`Event`]s.
 //!
 //! Version 1 adds queue editing, volume, balance, mute, shuffle, repeat and format fields.
-//! Version 2 adds the equalizer and the visualiser. Version 3 adds the read-ahead report.
-//! The contract is docs/control-api.md.
+//! Version 2 adds the equalizer and the visualiser. Version 3 adds bit-perfect mode, headroom,
+//! fixed volume and the read-ahead report. The contract is docs/control-api.md.
 //!
 //! ```
 //! use dsdamp_control::{Command, Session, Status, outputs};
@@ -22,14 +22,17 @@
 //! ```
 
 pub use dsdamp_engine::player::{
-    Command, EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB, Equalizer, Event, Preset, Repeat, State,
-    Status, VOLUME_MAX_DB, VOLUME_MIN_DB,
+    Command, EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB, Equalizer, Event, HEADROOM_MIN_DB, Preset,
+    Repeat, State, Status, VOLUME_MAX_DB, VOLUME_MIN_DB,
 };
+pub use dsdamp_engine::playlist_file;
 pub use dsdamp_engine::readahead::{BYTE_CAP, FeedReport, MountKind, TARGET};
 pub use dsdamp_engine::renderer::{Delivery, MixerResampling, OutputInfo, Renderer};
 pub use dsdamp_engine::source::{Container, Encoding, TrackInfo};
 pub use dsdamp_engine::{Error, Result};
 pub use dsdamp_sink::pcm::Visualiser;
+
+pub mod mpd;
 
 use dsdamp_engine::player::Player;
 use std::path::Path;
@@ -63,6 +66,12 @@ impl Session {
     /// Events from now on.
     pub fn subscribe(&self) -> Receiver<Event> {
         self.player.subscribe()
+    }
+
+    /// Samples clipped to full scale on the current stream: an overload counter. `0` when
+    /// nothing local plays.
+    pub fn clipped_samples(&self) -> u64 {
+        self.player.clipped_samples()
     }
 
     /// The latest visualiser window and its band levels. Empty when playback is stopped or
@@ -137,5 +146,43 @@ pub mod outputs {
     pub fn cast(name: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
         let device = dsdamp_netout::cast::find(name, DISCOVERY)?;
         Ok(Box::new(dsdamp_netout::cast::CastRenderer::new(device)))
+    }
+
+    /// An AirPlay 1 (RAOP) receiver on the network.
+    #[cfg(feature = "network")]
+    pub use dsdamp_netout::airplay::AirPlayDevice;
+
+    /// The AirPlay 1 (RAOP) receivers on the local network, by name.
+    #[cfg(feature = "network")]
+    pub fn airplay_devices() -> crate::Result<Vec<AirPlayDevice>> {
+        Ok(dsdamp_netout::airplay::discover(DISCOVERY)?)
+    }
+
+    /// Plays on the AirPlay 1 (RAOP) receiver named `name` (or the only one on the network):
+    /// each track is converted to 16-bit/44.1 kHz ALAC and pushed over RTP/UDP. Never
+    /// bit-perfect.
+    #[cfg(feature = "network")]
+    pub fn airplay(name: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
+        let device = dsdamp_netout::airplay::find(name, DISCOVERY)?;
+        Ok(Box::new(dsdamp_netout::airplay::AirPlayRenderer::new(device)))
+    }
+
+    /// A UPnP AV MediaRenderer on the network.
+    #[cfg(feature = "network")]
+    pub use dsdamp_netout::upnp_renderer::UpnpDevice;
+
+    /// The UPnP AV MediaRenderers on the local network, by friendly name.
+    #[cfg(feature = "network")]
+    pub fn upnp_renderers() -> crate::Result<Vec<UpnpDevice>> {
+        Ok(dsdamp_netout::upnp_renderer::discover(DISCOVERY)?)
+    }
+
+    /// Plays on the UPnP AV MediaRenderer named `name` (or the only one on the network).
+    /// Serves the original file over HTTP when `GetProtocolInfo` lists its format (bit-perfect);
+    /// otherwise converts to 24-bit FLAC at up to 192 kHz. Volume belongs to the renderer.
+    #[cfg(feature = "network")]
+    pub fn upnp(name: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
+        let device = dsdamp_netout::upnp_renderer::find(name, DISCOVERY)?;
+        Ok(Box::new(dsdamp_netout::upnp_renderer::UpnpRenderer::new(device)))
     }
 }

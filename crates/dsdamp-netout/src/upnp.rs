@@ -7,7 +7,9 @@
 
 use crate::error::{Error, Result};
 use crate::http;
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The SSDP multicast address.
@@ -244,6 +246,100 @@ pub fn parse_ssdp(datagram: &[u8]) -> Option<SsdpReply> {
         }
     }
     Some(SsdpReply { location: location?, usn, st, source: None })
+}
+
+/// Fetches the HTTP bodies at `urls`, `workers` at a time, starting no fetch after `deadline`
+/// and ending every fetch by it. Results come back in the order of `urls`.
+pub(crate) fn fetch_bodies(
+    urls: &[http::HttpUrl],
+    deadline: Instant,
+    timeout: Duration,
+    workers: usize,
+) -> Vec<(http::HttpUrl, String)> {
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<(usize, http::HttpUrl, String)>> = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers.min(urls.len()) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(url) = urls.get(i) else { return };
+                    let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
+                    else {
+                        return;
+                    };
+                    let Ok(r) = http::request(&url.authority, "GET", &url.path, &[], b"", timeout.min(left))
+                    else {
+                        continue;
+                    };
+                    let body = String::from_utf8_lossy(&r.body).into_owned();
+                    done.lock().unwrap_or_else(PoisonError::into_inner).push((i, url.clone(), body));
+                }
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap_or_else(PoisonError::into_inner);
+    done.sort_by_key(|(i, _, _)| *i);
+    done.into_iter().map(|(_, u, b)| (u, b)).collect()
+}
+
+/// Opens a TCP connection to the control port and drops it. A refusal or a timeout means
+/// the speaker cannot be reached.
+pub(crate) fn tcp_reachable(authority: &str, timeout: Duration) -> Result<()> {
+    let addr = std::net::ToSocketAddrs::to_socket_addrs(authority)
+        .map_err(crate::error::unreachable_io)?
+        .next()
+        .ok_or_else(|| Error::OutputUnavailable(format!("no address for {authority}")))?;
+    TcpStream::connect_timeout(&addr, timeout).map_err(crate::error::unreachable_io)?;
+    Ok(())
+}
+
+/// The local address that reaches `authority`.
+pub(crate) fn local_ip_for(authority: &str) -> Result<IpAddr> {
+    let addr: SocketAddr = std::net::ToSocketAddrs::to_socket_addrs(authority)?
+        .next()
+        .ok_or_else(|| Error::NotFound(authority.to_owned()))?;
+    let sock = UdpSocket::bind(SocketAddr::new(
+        if addr.is_ipv4() { IpAddr::from([0, 0, 0, 0]) } else { IpAddr::from([0u16; 8]) },
+        0,
+    ))?;
+    sock.connect(addr)?;
+    Ok(sock.local_addr()?.ip())
+}
+
+/// `H:MM:SS` (or `H:MM:SS.fff`) to a duration.
+pub fn parse_clock(s: &str) -> Option<Duration> {
+    let mut parts = s.trim().split(':');
+    let (h, m, sec) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let secs: f64 = sec.parse().ok()?;
+    let (h, m) = (h.parse::<u64>().ok()?, m.parse::<u64>().ok()?);
+    if h > 1_000_000 || m >= 60 || !(secs.is_finite() && (0.0..60.0).contains(&secs)) {
+        return None;
+    }
+    Some(Duration::from_secs(h * 3600 + m * 60) + Duration::from_secs_f64(secs))
+}
+
+/// Formats a duration as `H:MM:SS`.
+pub fn format_clock(d: Duration) -> String {
+    let s = d.as_secs();
+    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+/// The DIDL-Lite metadata for a track sent via `SetAVTransportURI`.
+pub fn didl_metadata(title: &str, url: &str, protocol_info: &str, duration: Duration) -> String {
+    format!(
+        "<DIDL-Lite xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\" \
+         xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\"><item id=\"dsdamp\" parentID=\"0\" restricted=\"1\">\
+         <dc:title>{}</dc:title><upnp:class>object.item.audioItem.musicTrack</upnp:class>\
+         <res protocolInfo=\"{}\" duration=\"{}\">{}</res></item></DIDL-Lite>",
+        escape(title),
+        escape(protocol_info),
+        format_clock(duration),
+        escape(url)
+    )
 }
 
 /// Searches the local network for `target` for `wait`, returning each answer once.
