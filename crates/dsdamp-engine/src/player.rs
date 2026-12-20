@@ -4,6 +4,7 @@
 
 use crate::error::{Error, Result};
 use crate::queue::{Playlist, Transport};
+use crate::readahead::{self, FeedReport, FeedStats};
 use crate::renderer::{Delivery, OutputInfo, Renderer};
 use crate::source::{self, TrackInfo};
 pub use dsdamp_sink::pcm::{EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB};
@@ -186,6 +187,8 @@ pub struct State {
     pub repeat: Repeat,
     /// Equalizer settings. Applied on PCM only, under the same rule as [`Self::gain_applied`].
     pub equalizer: Equalizer,
+    /// Read-ahead of the current track. Idle limits when nothing is open.
+    pub feed: FeedReport,
 }
 
 impl Default for State {
@@ -205,6 +208,7 @@ impl Default for State {
             shuffle: false,
             repeat: Repeat::Off,
             equalizer: Equalizer::default(),
+            feed: FeedReport::idle(),
         }
     }
 }
@@ -292,6 +296,7 @@ impl Player {
             live: Arc::clone(&live),
             last_position: Instant::now(),
             queued_tracks: VecDeque::new(),
+            feed: None,
             playlist: Playlist::new(),
             volume_db: 0.0,
             balance: 0.0,
@@ -340,6 +345,13 @@ impl Drop for Player {
     }
 }
 
+/// A track already handed to the renderer for gapless playback.
+struct Queued {
+    index: usize,
+    info: TrackInfo,
+    feed: Option<Arc<FeedStats>>,
+}
+
 /// The player thread's own state.
 struct Core {
     renderer: Box<dyn Renderer>,
@@ -349,7 +361,9 @@ struct Core {
     live: Arc<Mutex<Option<Arc<dsdamp_sink::pcm::Shared>>>>,
     last_position: Instant,
     /// Track metadata for tracks already handed to the renderer for gapless playback.
-    queued_tracks: VecDeque<(usize, TrackInfo)>,
+    queued_tracks: VecDeque<Queued>,
+    /// Read-ahead counters for the audible track.
+    feed: Option<Arc<FeedStats>>,
     playlist: Playlist,
     volume_db: f32,
     balance: f32,
@@ -385,6 +399,7 @@ impl Core {
         self.state.volume_db = self.volume_db;
         self.state.balance = self.balance;
         self.state.muted = self.muted;
+        self.state.feed = self.feed.as_ref().map(|stats| stats.report()).unwrap_or_else(FeedReport::idle);
         let dsd = self.state.output.as_ref().is_some_and(|out| out.delivery == Delivery::Dsd);
         self.state.gain_applied = self.renderer.engine_gain() && !dsd;
     }
@@ -463,6 +478,7 @@ impl Core {
         self.renderer.stop();
         *lock(&self.live) = None;
         self.queued_tracks.clear();
+        self.feed = None;
         let effect = self.playlist.open(paths);
         self.apply(effect, PlayPolicy::Always);
     }
@@ -534,6 +550,7 @@ impl Core {
         self.renderer.stop();
         *lock(&self.live) = None;
         self.queued_tracks.clear();
+        self.feed = None;
         self.state.status = Status::Stopped;
         self.state.track = None;
         self.state.output = None;
@@ -666,19 +683,22 @@ impl Core {
     }
 
     fn start_at(&mut self, path: &std::path::Path, next_index: Option<usize>) -> Result<()> {
-        let source = source::open(path)?;
+        let source = readahead::open_buffered(path)?;
+        let feed = source.feed();
         let info = source.info().clone();
         let next = next_index.and_then(|i| self.open_index(i));
+        let next_feed = next.as_ref().and_then(|n| n.feed());
         let next_info = next.as_ref().map(|n| n.info().clone());
         let (out, queued) = self.renderer.start_gapless(source, next)?;
         self.state.status = Status::Playing;
         self.state.track = Some(info);
         self.state.output = Some(out);
         self.state.position = Duration::ZERO;
+        self.feed = feed;
         self.queued_tracks.clear();
         if queued {
             if let (Some(ni), Some(ninfo)) = (next_index, next_info) {
-                self.queued_tracks.push_back((ni, ninfo));
+                self.queued_tracks.push_back(Queued { index: ni, info: ninfo, feed: next_feed });
             }
         }
         self.push_gain(true);
@@ -692,7 +712,7 @@ impl Core {
     /// reaches that entry.
     fn open_index(&self, index: usize) -> Option<Box<dyn source::Source>> {
         let path = self.playlist.entry(index)?;
-        source::open(path).ok()
+        readahead::open_buffered(path).ok()
     }
 
     fn refresh_gapless(&mut self) {
@@ -709,14 +729,15 @@ impl Core {
         let next_index = self
             .queued_tracks
             .back()
-            .map(|(index, _)| *index)
+            .map(|queued| queued.index)
             .and_then(|index| self.playlist.after(index))
             .or_else(|| self.playlist.successor());
         let Some(next_index) = next_index else { return };
         let Some(next_src) = self.open_index(next_index) else { return };
         let next_info = next_src.info().clone();
+        let next_feed = next_src.feed();
         if self.renderer.queue_next(next_src).unwrap_or(false) {
-            self.queued_tracks.push_back((next_index, next_info));
+            self.queued_tracks.push_back(Queued { index: next_index, info: next_info, feed: next_feed });
         }
     }
 
@@ -757,9 +778,10 @@ impl Core {
     fn on_progress(&mut self, progress: crate::renderer::Progress) {
         let mut state_changed = false;
         if progress.advanced {
-            if let Some((next_idx, next_info)) = self.queued_tracks.pop_front() {
-                self.playlist.observe(next_idx);
-                self.state.track = Some(next_info);
+            if let Some(queued) = self.queued_tracks.pop_front() {
+                self.playlist.observe(queued.index);
+                self.state.track = Some(queued.info);
+                self.feed = queued.feed;
                 state_changed = true;
             }
         }
@@ -769,10 +791,13 @@ impl Core {
             self.attach_meter();
         }
         self.state.position = progress.position;
+        self.state.feed = self.feed.as_ref().map(|stats| stats.report()).unwrap_or_else(FeedReport::idle);
         if state_changed {
             self.publish();
         } else {
-            lock(&self.shared).position = progress.position;
+            let mut shared = lock(&self.shared);
+            shared.position = progress.position;
+            shared.feed = self.state.feed;
         }
         if progress.advanced && !progress.finished {
             self.try_queue_next();

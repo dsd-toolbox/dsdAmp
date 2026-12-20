@@ -9,7 +9,8 @@
 //! [`Command`]s, read its [`State`] and subscribe to its [`Event`]s.
 //!
 //! Version 1 adds queue editing, volume, balance, mute, shuffle, repeat and format fields.
-//! Version 2 adds the equalizer and the visualiser. The contract is docs/control-api.md.
+//! Version 2 adds the equalizer and the visualiser. Version 3 adds the read-ahead report.
+//! The contract is docs/control-api.md.
 //!
 //! ```
 //! use dsdamp_control::{Command, Session, Status, outputs};
@@ -24,6 +25,7 @@ pub use dsdamp_engine::player::{
     Command, EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB, Equalizer, Event, Preset, Repeat, State,
     Status, VOLUME_MAX_DB, VOLUME_MIN_DB,
 };
+pub use dsdamp_engine::readahead::{BYTE_CAP, FeedReport, MountKind, TARGET};
 pub use dsdamp_engine::renderer::{Delivery, MixerResampling, OutputInfo, Renderer};
 pub use dsdamp_engine::source::{Container, Encoding, TrackInfo};
 pub use dsdamp_engine::{Error, Result};
@@ -34,7 +36,7 @@ use std::path::Path;
 use std::sync::mpsc::Receiver;
 
 /// The version of this API. It changes when a command, state field or event changes meaning.
-pub const API_VERSION: u32 = 2;
+pub const API_VERSION: u32 = 3;
 
 /// A running core: a player on one renderer.
 #[derive(Debug)]

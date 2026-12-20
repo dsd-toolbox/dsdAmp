@@ -8,6 +8,7 @@ use dsdamp_engine::Error;
 use dsdamp_engine::player::{
     Command, EQ_MAX_DB, EQ_MIN_DB, Event, Player, Preset, Repeat, Status, VOLUME_MAX_DB, VOLUME_MIN_DB,
 };
+use dsdamp_engine::readahead::{BYTE_CAP, MountKind};
 use dsdamp_engine::renderer::{Delivery, LocalRenderer, MixerResampling, OutputInfo, Progress, Renderer};
 use dsdamp_engine::source::{self, Container, Encoding, Source};
 use dsdamp_sink::pcm::{NullSink, Pace, PcmSink, PcmStream, Shared, StreamInfo, StreamSpec, fill, ring_for};
@@ -368,6 +369,16 @@ fn player_plays_a_queue_to_its_end_and_skips_bad_files() {
         })
         .collect();
     assert_eq!(played, [("a".to_owned(), true), ("c".to_owned(), false)]);
+    assert!(seen.iter().any(|e| {
+        matches!(
+            e,
+            Event::State(s)
+                if s.status == Status::Playing
+                    && s.feed.mount == MountKind::Local
+                    && s.feed.byte_cap == BYTE_CAP as u64
+                    && s.feed.target == dsdamp_engine::readahead::TARGET
+        )
+    }));
     assert!(seen.iter().any(|e| matches!(e, Event::TrackFailed { path, .. } if *path == bad)));
     assert_eq!(player.state().status, Status::Stopped);
     let _ = std::fs::remove_dir_all(dir);

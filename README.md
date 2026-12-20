@@ -52,6 +52,14 @@ and RHEL, `libasound2-dev` on Debian and Ubuntu). `--output null` plays into not
 If the output cannot be reached, playback stops on the current track and reports that once;
 it does not fail the rest of the queue. A file that cannot be read is still skipped.
 
+A track can be any path the operating system can read, including an SMB or NFS mount and a
+sacdfs mount. The player does not contain those clients. A reader thread keeps about five
+seconds of audio buffered, and never more than 32 MiB. `State.feed` counts the waits that
+happen when that buffer is empty. HTTP input is not in this version. The checks that fill
+the buffer from a slow in-memory source stand in for a long play from a NAS and for a DAC.
+They do not open a share and they do not play to hardware. What a real DAC still has to
+show, and the rest of the 0.1 checklist, is [the release note](docs/release-0.1.md).
+
 To play on a Sonos speaker on the same network:
 
 <!-- docs-run: skip="needs a Sonos speaker on the network" -->

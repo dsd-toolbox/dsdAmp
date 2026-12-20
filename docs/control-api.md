@@ -140,3 +140,25 @@ is separate from the floor, bit rate comes from the encoding, and the equalizer 
 visualiser are this version. Equalizer gains ramp and then snap, and the callback clips
 only while it is shaping, because a one-pole smoother never gets back to a bit-exact bypass
 and an unsmoothed coefficient swap can ring.
+
+## Version 3
+
+Version 3 adds `State.feed`, the read-ahead of the current track. Version 1 and 2 commands
+keep their meaning. Nothing new is sent: the player fills the report while a track is open.
+
+| Field | Meaning |
+|---|---|
+| `mount` | `Local`, `Smb`, `Nfs`, `Sacdfs` or `Other`, from the operating system's mount table. This is the filesystem of the path. A sacdfs mount that sits on another share is `Sacdfs`. |
+| `stalls` | Times playback waited because the buffer was empty. |
+| `stall_wait` | Time spent in those waits. |
+| `buffered_bytes` | Interleaved `f32` bytes in the buffer. |
+| `target` | How much audio the reader tries to keep. Five seconds. |
+| `byte_cap` | The hard cap, 32 MiB. It wins when five seconds would be larger. |
+
+SMB, NFS and sacdfs are paths the operating system has already mounted. The player does not
+speak those protocols. HTTP input is not in this version. While nothing is open, `feed` is
+the idle report: local, no stalls, and the same target and cap.
+
+The slow-source tests that exercise this buffer stand in for a long play from a NAS and for
+a DAC. They do not open a share and they do not play to hardware. A real soak, and a listen
+on a real DAC, are still open.

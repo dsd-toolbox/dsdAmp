@@ -138,6 +138,11 @@ pub trait Source: Send + fmt::Debug {
         let _ = frame;
         Err(Error::Unsupported("source does not support seeking".to_owned()))
     }
+
+    /// Read-ahead counters, when a reader thread is filling this source.
+    fn feed(&self) -> Option<std::sync::Arc<crate::readahead::FeedStats>> {
+        None
+    }
 }
 
 /// Opens a DSF, DFF, WAV or FLAC file.
