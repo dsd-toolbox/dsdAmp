@@ -59,6 +59,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "slimproto_packet"
+path = "fuzz_targets/slimproto_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "airplay_reply"
 path = "fuzz_targets/airplay_reply.rs"
 test = false

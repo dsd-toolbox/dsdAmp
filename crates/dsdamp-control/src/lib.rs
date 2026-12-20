@@ -148,6 +148,25 @@ pub mod outputs {
         Ok(Box::new(dsdamp_netout::cast::CastRenderer::new(device)))
     }
 
+    /// A connected SlimProto player.
+    #[cfg(feature = "network")]
+    pub use dsdamp_netout::slimproto::SlimprotoDevice;
+
+    /// A running SlimProto listener and player registry.
+    #[cfg(feature = "network")]
+    pub use dsdamp_netout::slimproto::SlimprotoServer;
+
+    /// Starts a SlimProto server on the standard port (3483 TCP and UDP discovery) and waits
+    /// briefly for a player matching `name_or_mac` (or the only connected player). FLAC and
+    /// standard integer WAV files are streamed bit-perfect; volume uses `audg`.
+    #[cfg(feature = "network")]
+    pub fn slimproto(name_or_mac: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
+        let addr = std::net::SocketAddr::from(([0, 0, 0, 0], dsdamp_netout::slimproto::DEFAULT_PORT));
+        let server = SlimprotoServer::bind_with_discovery(addr, addr, "dsdamp")?;
+        let device = server.wait_for_player(name_or_mac, std::time::Duration::from_secs(5))?;
+        Ok(Box::new(dsdamp_netout::slimproto::SlimprotoRenderer::new(server, &device)))
+    }
+
     /// An AirPlay 1 (RAOP) receiver on the network.
     #[cfg(feature = "network")]
     pub use dsdamp_netout::airplay::AirPlayDevice;
