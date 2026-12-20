@@ -48,6 +48,8 @@ rebuilds the output at the new rate from the same position. CI measures the sinc
 gapless playback and seek against the FFT path with dsd-measure (the figures are in the changelog). A mono track plays on both channels
 of a stereo pair. Building needs the ALSA development files on Linux (`alsa-lib-devel` on Fedora
 and RHEL, `libasound2-dev` on Debian and Ubuntu). `--output null` plays into nothing, for tests.
+If the output cannot be reached, playback stops on the current track and reports that once;
+it does not fail the rest of the queue. A file that cannot be read is still skipped.
 
 To play on a Sonos speaker on the same network:
 

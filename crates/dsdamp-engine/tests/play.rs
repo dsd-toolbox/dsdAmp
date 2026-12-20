@@ -4,14 +4,17 @@
 use dsd2pcm::dsf::DsfWriter;
 use dsd2pcm::io::DsdWrite as _;
 use dsd2pcm::wav::{WavFormat, WavWriter};
+use dsdamp_engine::Error;
 use dsdamp_engine::player::{Command, Event, Player, Status};
-use dsdamp_engine::renderer::{LocalRenderer, MixerResampling};
-use dsdamp_engine::source::{self, Container, Encoding};
+use dsdamp_engine::renderer::{LocalRenderer, MixerResampling, OutputInfo, Progress, Renderer};
+use dsdamp_engine::source::{self, Container, Encoding, Source};
 use dsdamp_sink::pcm::{NullSink, Pace, PcmSink, PcmStream, Shared, StreamInfo, StreamSpec, fill, ring_for};
 use std::f64::consts::TAU;
 use std::fs::File;
 use std::io::BufWriter;
+use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -738,5 +741,165 @@ fn device_format_change_mid_track_rebuilds_at_new_rate_and_keeps_position() {
     assert!(!seen2.iter().any(|e| matches!(e, Event::TrackFailed { .. })), "{seen2:?}");
 
     player.send(Command::Stop).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Three short WAV files in a fresh directory.
+fn queue_of_three(name: &str) -> (PathBuf, Vec<PathBuf>) {
+    let dir = scratch(name);
+    let paths: Vec<_> = (1..=3).map(|i| dir.join(format!("{i}.wav"))).collect();
+    for path in &paths {
+        write_wav(path, 8_000);
+    }
+    (dir, paths)
+}
+
+/// How a stand-in network output fails.
+#[derive(Debug)]
+enum FakeNet {
+    /// `start_gapless` fails with a connection refusal, without opening a socket.
+    ///
+    /// A real connect to a closed loopback port is not refused at once on every OS, so the
+    /// test builds that error itself.
+    Refusing,
+    /// The device accepts the track, then disappears on the next poll.
+    Unplugged,
+    /// The device answered and refused this track. Later tracks play.
+    RefuseTrack,
+}
+
+/// A network output that never encodes. It only reports reachability.
+#[derive(Debug)]
+struct FakeNetwork {
+    mode: FakeNet,
+    starts: Arc<AtomicUsize>,
+}
+
+impl FakeNetwork {
+    fn refusing() -> (FakeNetwork, Arc<AtomicUsize>) {
+        Self::boxed(FakeNet::Refusing)
+    }
+
+    fn unplugged() -> (FakeNetwork, Arc<AtomicUsize>) {
+        Self::boxed(FakeNet::Unplugged)
+    }
+
+    fn refuse_track() -> (FakeNetwork, Arc<AtomicUsize>) {
+        Self::boxed(FakeNet::RefuseTrack)
+    }
+
+    fn boxed(mode: FakeNet) -> (FakeNetwork, Arc<AtomicUsize>) {
+        let starts = Arc::new(AtomicUsize::new(0));
+        (FakeNetwork { mode, starts: Arc::clone(&starts) }, starts)
+    }
+}
+
+/// The refusal a closed control port would return, built here so the test does not wait
+/// on the operating system's connect timeout.
+fn refused_output() -> dsdamp_engine::Result<OutputInfo> {
+    let refused = std::io::Error::new(ErrorKind::ConnectionRefused, "connection refused");
+    Err(Error::OutputUnavailable(format!("speaker cannot be reached: {refused}")))
+}
+
+impl Renderer for FakeNetwork {
+    fn name(&self) -> String {
+        "network".to_owned()
+    }
+
+    fn start(&mut self, source: Box<dyn Source>) -> dsdamp_engine::Result<OutputInfo> {
+        let _ = source;
+        let n = self.starts.fetch_add(1, Ordering::SeqCst);
+        match self.mode {
+            FakeNet::Refusing => refused_output(),
+            FakeNet::Unplugged => Ok(OutputInfo::new("usb", "PCM 44.1 kHz, 2 ch")),
+            FakeNet::RefuseTrack if n == 0 => Err(Error::Renderer("the device refused the track".to_owned())),
+            FakeNet::RefuseTrack => Ok(OutputInfo::new("speaker", "FLAC")),
+        }
+    }
+
+    fn start_gapless(
+        &mut self,
+        source: Box<dyn Source>,
+        next: Option<Box<dyn Source>>,
+    ) -> dsdamp_engine::Result<(OutputInfo, bool)> {
+        let _ = next;
+        self.start(source).map(|info| (info, false))
+    }
+
+    fn set_paused(&mut self, _paused: bool) -> dsdamp_engine::Result<()> {
+        Ok(())
+    }
+
+    fn stop(&mut self) {}
+
+    fn poll(&mut self) -> dsdamp_engine::Result<Progress> {
+        match self.mode {
+            FakeNet::Unplugged => {
+                Err(Error::Output(dsdamp_sink::Error::Device("the device was unplugged".to_owned())))
+            }
+            FakeNet::RefuseTrack => Ok(Progress::new(Duration::ZERO, true)),
+            FakeNet::Refusing => Ok(Progress::default()),
+        }
+    }
+}
+
+#[test]
+fn unreachable_output_fails_once_and_stops_the_queue() {
+    let (dir, paths) = queue_of_three("unreachable");
+    let (renderer, starts) = FakeNetwork::refusing();
+    let player = Player::spawn(Box::new(renderer)).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(paths)).unwrap();
+    let seen = wait_for(&events, |e| matches!(e, Event::OutputLost { .. }));
+    assert_eq!(starts.load(Ordering::SeqCst), 1, "later tracks were started");
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(starts.load(Ordering::SeqCst), 1, "the queue kept trying the dead output");
+    let lost: Vec<_> = seen
+        .iter()
+        .filter_map(|e| match e {
+            Event::OutputLost { error } => Some(error.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lost.len(), 1, "{seen:?}");
+    assert!(lost[0].contains("speaker cannot be reached"), "{}", lost[0]);
+    assert!(!seen.iter().any(|e| matches!(e, Event::TrackFailed { .. } | Event::QueueEnded)), "{seen:?}");
+    let state = player.state();
+    assert_eq!(state.status, Status::Stopped);
+    assert_eq!(state.index, Some(0));
+    assert_eq!(state.queue.len(), 3);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn unplugged_device_stops_the_queue_once() {
+    let (dir, paths) = queue_of_three("unplugged");
+    let (renderer, starts) = FakeNetwork::unplugged();
+    let player = Player::spawn(Box::new(renderer)).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(paths)).unwrap();
+    let seen = wait_for(&events, |e| matches!(e, Event::OutputLost { .. }));
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(starts.load(Ordering::SeqCst), 1, "later tracks were started");
+    assert_eq!(seen.iter().filter(|e| matches!(e, Event::OutputLost { .. })).count(), 1);
+    assert!(!seen.iter().any(|e| matches!(e, Event::QueueEnded)), "{seen:?}");
+    assert_eq!(player.state().status, Status::Stopped);
+    assert_eq!(player.state().index, Some(0));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn track_refusal_still_skips_to_the_next_file() {
+    let (dir, paths) = queue_of_three("refuse-track");
+    let (renderer, starts) = FakeNetwork::refuse_track();
+    let player = Player::spawn(Box::new(renderer)).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(paths)).unwrap();
+    let seen = wait_for(&events, |e| *e == Event::QueueEnded);
+    assert_eq!(starts.load(Ordering::SeqCst), 3);
+    let failed = seen.iter().filter(|e| matches!(e, Event::TrackFailed { .. })).count();
+    assert_eq!(failed, 1, "{seen:?}");
+    assert!(!seen.iter().any(|e| matches!(e, Event::OutputLost { .. })), "{seen:?}");
+    assert_eq!(player.state().status, Status::Stopped);
     let _ = std::fs::remove_dir_all(dir);
 }
