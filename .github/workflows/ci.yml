@@ -136,6 +136,12 @@ jobs:
       - name: Tests (release)
         if: needs.changes.outputs.code == 'true'
         run: cargo test --workspace --locked --release
+      - name: X11 drag-and-drop packages (Xvfb)
+        if: needs.changes.outputs.code == 'true' && matrix.name == 'x86_64-linux'
+        run: dnf -y -q --setopt=install_weak_deps=False install xorg-x11-server-Xvfb xorg-x11-xauth libX11 libXcursor libXrandr libXi libxkbcommon libxkbcommon-x11 python3 && dnf clean all
+      - name: End-to-end X11 drag-and-drop test (Xvfb)
+        if: needs.changes.outputs.code == 'true' && matrix.name == 'x86_64-linux'
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test -p dsdamp --locked -- --ignored x11_xdnd_drop_reaches_session_queue
 
   # macOS arm64 and Windows x86_64, on the runners' own rustup.
   # macOS and Windows runners are scarce (the organisation shares about 20 runners, 5 of them
