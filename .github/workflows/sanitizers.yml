@@ -53,7 +53,7 @@ jobs:
       - name: Sink (ring, fill, null sink)
         run: cargo miri test --locked -p dsdamp-sink
       - name: Engine queue
-        run: cargo miri test --locked -p dsdamp-engine --lib queue::
+        run: "cargo miri test --locked -p dsdamp-engine --lib queue::"
 
   sanitizer:
     name: ${{ matrix.sanitizer }}
