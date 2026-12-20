@@ -1,8 +1,10 @@
 //! Sonos speakers: found with SSDP, controlled through UPnP AVTransport, and fed a 24-bit
 //! FLAC file (44.1 or 48 kHz) that they pull from [`crate::http::MediaServer`].
 //!
-//! The first version converts a whole track to a temporary FLAC file before the speaker
-//! starts, so each track starts a few seconds after it is chosen. Volume is the speaker's own.
+//! The player opens a TCP connection to the control port before converting the track. If
+//! that connection fails or times out, the queue stops. Otherwise the whole track is
+//! converted to a temporary FLAC file before the speaker starts, so a reachable speaker
+//! still starts a few seconds after the track is chosen. Volume is the speaker's own.
 
 use crate::encode::encode;
 use crate::error::{Error, Result};
@@ -12,7 +14,7 @@ use crate::workdir::WorkDir;
 use dsdamp_engine::renderer::{OutputInfo, Progress, Renderer};
 use dsdamp_engine::source::{Source, khz};
 use std::io::BufWriter;
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -165,6 +167,21 @@ fn transport_authority(d: &SonosDevice, speakers: &[SonosDevice]) -> String {
         .unwrap_or_else(|| d.authority.clone())
 }
 
+/// Opens a TCP connection to the control port and drops it. A refusal or a timeout means
+/// the speaker cannot be reached.
+fn tcp_reachable(authority: &str, timeout: Duration) -> Result<()> {
+    let addr = std::net::ToSocketAddrs::to_socket_addrs(authority)
+        .map_err(crate::error::unreachable_io)?
+        .next()
+        .ok_or_else(|| Error::OutputUnavailable(format!("no address for {authority}")))?;
+    TcpStream::connect_timeout(&addr, timeout).map_err(crate::error::unreachable_io)?;
+    Ok(())
+}
+
+/// How [`SonosRenderer`] checks the control port. Tests replace it so they do not wait on
+/// the operating system's connect timer.
+type Probe = fn(&str, Duration) -> Result<()>;
+
 /// The local address that reaches `authority`.
 pub(crate) fn local_ip_for(authority: &str) -> Result<IpAddr> {
     let addr: SocketAddr = std::net::ToSocketAddrs::to_socket_addrs(authority)?
@@ -232,6 +249,7 @@ pub struct SonosRenderer {
     dir: Option<WorkDir>,
     current: Option<Current>,
     tracks: u64,
+    probe: Probe,
 }
 
 impl SonosRenderer {
@@ -247,7 +265,15 @@ impl SonosRenderer {
     /// otherwise.
     pub fn with_speakers(device: SonosDevice, speakers: &[SonosDevice]) -> SonosRenderer {
         let transport = transport_authority(&device, speakers);
-        SonosRenderer { device, transport, server: None, dir: None, current: None, tracks: 0 }
+        SonosRenderer {
+            device,
+            transport,
+            server: None,
+            dir: None,
+            current: None,
+            tracks: 0,
+            probe: tcp_reachable,
+        }
     }
 
     fn call(&self, action: &str, args: &[(&str, &str)]) -> Result<String> {
@@ -264,6 +290,7 @@ impl SonosRenderer {
     }
 
     fn begin(&mut self, mut source: Box<dyn Source>) -> Result<OutputInfo> {
+        (self.probe)(&self.transport, TIMEOUT)?;
         if self.dir.is_none() {
             self.dir = Some(WorkDir::create("sonos")?);
         }
@@ -386,7 +413,7 @@ impl Renderer for SonosRenderer {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Probe, *};
     use crate::encode::target_rate;
 
     #[test]
@@ -539,5 +566,117 @@ mod tests {
     #[test]
     fn rate_for_dsd() {
         assert_eq!(target_rate(88_200, MAX_RATE), 44_100);
+    }
+
+    /// One silent stereo frame, enough for the encoder when the speaker can be reached.
+    fn tiny_wav(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("dsdamp-netout-sonos-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.wav");
+        let data = [0u8; 4];
+        let data_len = data.len() as u32;
+        let mut body = Vec::new();
+        body.extend(b"RIFF");
+        body.extend((36 + data_len).to_le_bytes());
+        body.extend(b"WAVEfmt ");
+        body.extend(16u32.to_le_bytes());
+        body.extend(1u16.to_le_bytes());
+        body.extend(2u16.to_le_bytes());
+        body.extend(44_100u32.to_le_bytes());
+        body.extend((44_100u32 * 4).to_le_bytes());
+        body.extend(4u16.to_le_bytes());
+        body.extend(16u16.to_le_bytes());
+        body.extend(b"data");
+        body.extend(data_len.to_le_bytes());
+        body.extend(data);
+        std::fs::write(&path, body).unwrap();
+        (dir, path)
+    }
+
+    fn renderer(authority: &str, probe: Probe) -> SonosRenderer {
+        SonosRenderer {
+            device: known("RINCON_TEST", authority),
+            transport: authority.to_owned(),
+            server: None,
+            dir: None,
+            current: None,
+            tracks: 0,
+            probe,
+        }
+    }
+
+    fn down(_authority: &str, _timeout: Duration) -> Result<()> {
+        Err(Error::OutputUnavailable("connection refused".to_owned()))
+    }
+
+    fn timed_out(_authority: &str, _timeout: Duration) -> Result<()> {
+        Err(Error::OutputUnavailable("timed out".to_owned()))
+    }
+
+    fn reachable(_authority: &str, _timeout: Duration) -> Result<()> {
+        Ok(())
+    }
+
+    #[test]
+    fn an_open_control_port_is_reachable() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let _ = listener.accept();
+        });
+        assert!(super::tcp_reachable(&addr.to_string(), Duration::from_secs(2)).is_ok());
+    }
+
+    #[test]
+    fn a_speaker_that_cannot_be_reached_is_not_encoded() {
+        let (dir, path) = tiny_wav("down");
+        for probe in [down, timed_out] {
+            let src = dsdamp_engine::source::open(&path).unwrap();
+            let mut speaker = renderer("127.0.0.1:9", probe);
+            let err = speaker.start(src).unwrap_err();
+            assert!(err.is_output_level(), "{err}");
+            assert_eq!(speaker.tracks, 0, "the track was encoded");
+            assert!(speaker.dir.is_none());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_speaker_that_answers_and_refuses_stays_a_track_error() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut buf = Vec::new();
+            let mut b = [0u8; 1024];
+            loop {
+                match std::io::Read::read(&mut conn, &mut b) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&b[..n]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let xml =
+                "<UPnPError><errorCode>701</errorCode><errorDescription>no</errorDescription></UPnPError>";
+            let resp = format!(
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}",
+                xml.len()
+            );
+            let _ = std::io::Write::write_all(&mut conn, resp.as_bytes());
+        });
+        let (dir, path) = tiny_wav("refuse");
+        let src = dsdamp_engine::source::open(&path).unwrap();
+        let mut speaker = renderer(&addr, reachable);
+        let err = speaker.start(src).unwrap_err();
+        assert!(!err.is_output_level(), "{err}");
+        assert!(err.to_string().contains("refused"), "{err}");
+        assert!(speaker.tracks > 0, "the reachable speaker was not encoded");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

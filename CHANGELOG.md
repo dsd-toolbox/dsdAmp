@@ -22,6 +22,10 @@ every change to output is listed here with its measured effect.
 - An unreachable output stops the queue once (#94). The player reports that and stays
   on the current track, instead of failing every later entry. A file that cannot be
   read is still skipped. No audio output changes.
+- Sonos and Cast check that the speaker can be reached before encoding a track (#94).
+  A failed connection, TLS handshake or timeout stops the queue once. A speaker that
+  answers and then refuses the track, or sends a reply the player does not accept,
+  fails that track only. No audio output changes.
 - Sinc resampler THD (#111): the windowed-sinc backend builds its coefficients and accumulates the 256-tap kernel in `f64`, then stores `f32`. The window (squared Blackman-Harris), the length and the cubic phase-table interpolation are unchanged. dsd-measure 0.1.3, gate profile, 44,100 Hz to 48,000 Hz. Before: THD -151.298 dB (FFT -156.715 dB, +5.418 dB, repeatability 1.5 dB). After: THD -158.913 dB (-2.197 dB against the FFT). SINAD 133.840 dB to 137.251 dB, A-weighted THD+N -136.005 dB to -138.952 dB, peak SINAD 128.350 dB to 129.072 dB. Dynamic range, both noise figures, gain error and the lowest level stay on the FFT figures. The worst alias image stays at -165.7 dB. Gapless and seek are unchanged.
 - Seeking while the output callback is slow or stalled no longer discards the audio decoded
   after the seek. The callback drops only samples committed before the seek (atomics, no lock
