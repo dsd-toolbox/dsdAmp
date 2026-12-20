@@ -78,6 +78,12 @@ struct FakeState {
     transport_state: &'static str,
     polls_while_playing: u32,
     auto_stop_after_polls: Option<u32>,
+    cur_uri: String,
+    next_uri: Option<String>,
+    next_sets: Vec<String>,
+    reject_set_next: bool,
+    /// Crosses to the queued track after this many polls while playing.
+    cross_after_polls: Option<u32>,
 }
 
 impl FakeState {
@@ -95,6 +101,11 @@ impl FakeState {
             transport_state: "STOPPED",
             polls_while_playing: 0,
             auto_stop_after_polls: None,
+            cur_uri: String::new(),
+            next_uri: None,
+            next_sets: Vec::new(),
+            reject_set_next: false,
+            cross_after_polls: None,
         }
     }
 }
@@ -178,10 +189,33 @@ fn spawn_fake_renderer(state: Arc<Mutex<FakeState>>) -> UpnpDevice {
                         .unwrap_or("")
                         .to_owned();
                     let data = fetch_bytes(&uri);
+                    s.cur_uri.clone_from(&uri);
                     s.uris.push(uri);
                     s.protocol_infos.push(proto);
                     s.fetched_bytes.push(data);
                     s.polls_while_playing = 0;
+                    String::new()
+                }
+                "SetNextAVTransportURI" => {
+                    let uri = element_text(&body, "NextURI").unwrap_or_default();
+                    if s.reject_set_next {
+                        let xml = "<s:Envelope><s:Body><s:Fault/></s:Body></s:Envelope>";
+                        write!(
+                            conn,
+                            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{xml}",
+                            xml.len()
+                        )
+                        .unwrap();
+                        continue;
+                    }
+                    if uri.is_empty() {
+                        s.next_uri = None;
+                    } else {
+                        let data = fetch_bytes(&uri);
+                        s.fetched_bytes.push(data);
+                        s.next_sets.push(uri.clone());
+                        s.next_uri = Some(uri);
+                    }
                     String::new()
                 }
                 "Play" => {
@@ -199,6 +233,13 @@ fn spawn_fake_renderer(state: Arc<Mutex<FakeState>>) -> UpnpDevice {
                 "GetTransportInfo" => {
                     if s.transport_state == "PLAYING" {
                         s.polls_while_playing += 1;
+                        if s.cross_after_polls.is_some_and(|n| s.polls_while_playing > n) {
+                            if let Some(n) = s.next_uri.take() {
+                                s.cur_uri = n.clone();
+                                s.uris.push(n);
+                                s.cross_after_polls = None;
+                            }
+                        }
                         if let Some(limit) = s.auto_stop_after_polls {
                             if s.polls_while_playing > limit {
                                 s.transport_state = "STOPPED";
@@ -208,7 +249,7 @@ fn spawn_fake_renderer(state: Arc<Mutex<FakeState>>) -> UpnpDevice {
                     format!("<CurrentTransportState>{}</CurrentTransportState>", s.transport_state)
                 }
                 "GetPositionInfo" => {
-                    let uri = s.uris.last().cloned().unwrap_or_default();
+                    let uri = s.cur_uri.clone();
                     format!("<TrackURI>{uri}</TrackURI><RelTime>0:00:01</RelTime>")
                 }
                 _ => String::new(),
@@ -311,6 +352,8 @@ fn serves_wav_and_dsf_bit_perfect_with_transport_and_volume() {
     wait_for_status(&events, Status::Stopped);
 
     let s = state.lock().unwrap();
+    // Different formats (WAV then DSF) are not handed over via SetNextAVTransportURI; the engine
+    // decodes the next entry ahead instead.
     assert_eq!(s.fetched_bytes.len(), 2);
     assert_eq!(s.fetched_bytes[0], wav_bytes, "WAV must be served bit-perfect");
     assert_eq!(s.fetched_bytes[1], dsf_bytes, "DSF must be served bit-perfect");
@@ -376,5 +419,118 @@ fn falls_back_to_flac_when_renderer_does_not_list_dsd() {
     assert!(frames > 40_000);
     let peak = chans[0].iter().skip(8820).fold(0.0f64, |m, v| m.max(v.abs()));
     assert!((peak - 0.5).abs() < 0.03, "peak {peak}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn hands_the_next_track_over_and_the_player_advances() {
+    let dir = std::env::temp_dir().join(format!("dsdamp-netout-upnp-gapless-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.wav");
+    let b = dir.join("b.wav");
+    let a_bytes = write_wav(&a, 44_100);
+    write_wav(&b, 22_050);
+
+    let state = Arc::new(Mutex::new(FakeState::new("http-get:*:audio/x-wav:*")));
+    state.lock().unwrap().cross_after_polls = Some(1);
+    let device = spawn_fake_renderer(Arc::clone(&state));
+    let player = Player::spawn(Box::new(UpnpRenderer::new(device))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![a, b])).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert!(Instant::now() < deadline, "the player never advanced to the second track");
+        if let Ok(Event::State(st)) = events.recv_timeout(Duration::from_millis(50)) {
+            if st.index == Some(1) && st.status == Status::Playing {
+                break;
+            }
+        }
+    }
+    let s = state.lock().unwrap();
+    assert_eq!(s.next_sets.len(), 1, "one SetNextAVTransportURI");
+    assert_eq!(s.actions.iter().filter(|a| *a == "SetAVTransportURI").count(), 1, "no second start");
+    assert_eq!(s.fetched_bytes[0], a_bytes);
+    assert_eq!(s.fetched_bytes.len(), 2);
+    drop(s);
+    player.send(Command::Stop).unwrap();
+    wait_for_status(&events, Status::Stopped);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn starts_each_track_afresh_when_the_renderer_refuses_the_next_uri() {
+    let dir = std::env::temp_dir().join(format!("dsdamp-netout-upnp-nogap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.wav");
+    let b = dir.join("b.wav");
+    write_wav(&a, 44_100);
+    write_wav(&b, 22_050);
+
+    let state = Arc::new(Mutex::new(FakeState::new("http-get:*:audio/x-wav:*")));
+    {
+        let mut s = state.lock().unwrap();
+        s.reject_set_next = true;
+        s.auto_stop_after_polls = Some(1);
+    }
+    let device = spawn_fake_renderer(Arc::clone(&state));
+    let player = Player::spawn(Box::new(UpnpRenderer::new(device))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![a, b])).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert!(Instant::now() < deadline, "the second track never started");
+        if let Ok(Event::State(st)) = events.recv_timeout(Duration::from_millis(50)) {
+            if st.index == Some(1) && st.status == Status::Playing {
+                break;
+            }
+        }
+    }
+    let s = state.lock().unwrap();
+    assert!(s.next_sets.is_empty());
+    assert_eq!(s.actions.iter().filter(|a| *a == "SetAVTransportURI").count(), 2);
+    drop(s);
+    player.send(Command::Stop).unwrap();
+    wait_for_status(&events, Status::Stopped);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn sends_dsd64_as_dop_in_flac_when_asked() {
+    let dir = std::env::temp_dir().join(format!("dsdamp-netout-upnp-dop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dsf = dir.join("sine.dsf");
+    write_dsf(&dsf, 0.25);
+
+    let state = Arc::new(Mutex::new(FakeState::new("http-get:*:audio/flac:*")));
+    let device = spawn_fake_renderer(Arc::clone(&state));
+    let player = Player::spawn(Box::new(UpnpRenderer::new(device).with_dop(true))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![dsf])).unwrap();
+    wait_for_status(&events, Status::Playing);
+    player.send(Command::Stop).unwrap();
+    wait_for_status(&events, Status::Stopped);
+
+    let s = state.lock().unwrap();
+    let mut r = FlacReader::new(std::io::Cursor::new(s.fetched_bytes[0].clone())).unwrap();
+    let info = r.info();
+    assert_eq!(info.sample_rate, 176_400);
+    assert_eq!(info.channels, 2);
+    let mut chans = vec![Vec::new(); 2];
+    let mut frames = 0usize;
+    loop {
+        let n = r.read_frames(1 << 15, &mut chans).unwrap();
+        if n == 0 {
+            break;
+        }
+        frames += n;
+    }
+    assert_eq!(frames, 44_100);
+    // Samples come back as fractions of full scale; the marker is the top byte.
+    let marker = |v: f64| ((v * 8_388_608.0).round() as i32 >> 16) as u8;
+    for (i, v) in chans[0].iter().enumerate().take(64) {
+        assert_eq!(marker(*v), if i % 2 == 0 { 0x05 } else { 0xFA }, "marker at {i}");
+    }
+    drop(s);
     let _ = std::fs::remove_dir_all(dir);
 }

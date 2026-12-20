@@ -35,6 +35,10 @@ enum Cmd {
         /// there are several; `dsdamp-cli speakers` lists them.
         #[arg(long, short)]
         device: Option<String>,
+        /// With `--output upnp`: send DSD64 as DoP in 24-bit FLAC when the renderer takes no DSD
+        /// file. Only for renderers that detect DoP; others play noise.
+        #[arg(long)]
+        dop: bool,
         /// Which area to read from SACD ISO images.
         #[arg(long, value_enum, default_value_t = Area::Stereo)]
         area: Area,
@@ -60,6 +64,10 @@ enum Cmd {
         /// `--output airplay` or `--output slimproto`.
         #[arg(long, short)]
         device: Option<String>,
+        /// With `--output upnp`: send DSD64 as DoP in 24-bit FLAC when the renderer takes no DSD
+        /// file. Only for renderers that detect DoP; others play noise.
+        #[arg(long)]
+        dop: bool,
         /// Which area to read from SACD ISO images.
         #[arg(long, value_enum, default_value_t = Area::Stereo)]
         area: Area,
@@ -165,8 +173,10 @@ impl Area {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let r = match cli.command {
-        Cmd::Play { output, device, area, files } => play(output, device.as_deref(), area, files),
-        Cmd::Tui { output, device, area, files } => tui_session(output, device.as_deref(), area, files),
+        Cmd::Play { output, device, dop, area, files } => play(output, device.as_deref(), dop, area, files),
+        Cmd::Tui { output, device, dop, area, files } => {
+            tui_session(output, device.as_deref(), dop, area, files)
+        }
         Cmd::Speakers { slimproto } => speakers(slimproto),
         Cmd::Info { area, files } => info(area, &files),
         Cmd::Serve { output, device, bind, code, advertise } => {
@@ -287,7 +297,7 @@ fn serve(
     code: Option<&str>,
     advertise: Option<&str>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let session = Session::start(renderer(output, device)?)?;
+    let session = Session::start(renderer(output, device, false)?)?;
     remote_cmd::serve(session, bind, code, advertise)
 }
 
@@ -297,17 +307,18 @@ fn mpd(
     bind: &str,
     root: Option<&std::path::Path>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let session = Session::start(renderer(output, device)?)?;
+    let session = Session::start(renderer(output, device, false)?)?;
     mpd_cmd::serve(session, bind, root)
 }
 
 fn play(
     output: Output,
     device: Option<&str>,
+    dop: bool,
     area: Area,
     files: Vec<PathBuf>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let session = Session::start(renderer(output, device)?)?;
+    let session = Session::start(renderer(output, device, dop)?)?;
     let events = session.subscribe();
     let (tx, keys) = mpsc::channel();
     std::thread::spawn(move || {
@@ -363,10 +374,11 @@ fn play(
 fn tui_session(
     output: Output,
     device: Option<&str>,
+    dop: bool,
     area: Area,
     files: Vec<PathBuf>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let session = Session::start(renderer(output, device)?)?;
+    let session = Session::start(renderer(output, device, dop)?)?;
     session.send(Command::SetSacdArea(area.sacd_area()))?;
     if !files.is_empty() {
         session.send(Command::Open(files))?;
@@ -374,7 +386,11 @@ fn tui_session(
     tui::run(&session)
 }
 
-fn renderer(output: Output, device: Option<&str>) -> Result<Box<dyn Renderer>, Box<dyn std::error::Error>> {
+fn renderer(
+    output: Output,
+    device: Option<&str>,
+    dop: bool,
+) -> Result<Box<dyn Renderer>, Box<dyn std::error::Error>> {
     Ok(match output {
         Output::System => outputs::system(),
         Output::Sonos => {
@@ -391,7 +407,7 @@ fn renderer(output: Output, device: Option<&str>) -> Result<Box<dyn Renderer>, B
         }
         Output::Upnp => {
             eprintln!("looking for UPnP renderers...");
-            outputs::upnp(device)?
+            outputs::upnp(device, dop)?
         }
         Output::Airplay => {
             eprintln!("looking for AirPlay receivers...");

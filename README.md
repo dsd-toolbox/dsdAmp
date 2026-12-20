@@ -112,7 +112,7 @@ the speaker fetches from dsdamp over HTTP. The speaker is told to play once the 
 seconds are converted, and the rest streams to it while it is converted; volume is the
 speaker's own. UPnP renderers get the original FLAC, WAV, DSF or DFF file served directly when
 their `GetProtocolInfo` lists it (bit-perfect), otherwise 24-bit FLAC up to 192 kHz; volume goes
-through `RenderingControl`. Neither kind of speaker has been tried on real hardware yet: if one refuses a
+through `RenderingControl`. The next track is handed to the renderer in advance for gapless playback where it supports that, and `--dop` sends DSD64 as DoP in FLAC to a renderer that takes no DSD file. Neither kind of speaker has been tried on real hardware yet: if one refuses a
 track or stops early, please open an issue with its model and firmware version. The player connects to the speaker before converting. If the connection,
 the TLS session or the timeout fails, playback stops on the current track. The firewall must let
 the speaker connect back to this computer. Building the network outputs needs cmake and a C and

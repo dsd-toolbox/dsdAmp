@@ -6,9 +6,15 @@
 //! over HTTP without re-encoding (bit-perfect, immediate start). Otherwise the track is converted
 //! to 24-bit FLAC at up to 192 kHz and served from a private temporary file.
 //!
+//! With a renderer that takes `SetNextAVTransportURI`, the next track is handed over while the
+//! current one plays, so the renderer crosses to it without a gap. A renderer that refuses the
+//! action, or stops instead of crossing, is remembered and every track starts afresh. DSD64 can
+//! go as DoP in 24-bit FLAC when asked for ([`UpnpRenderer::with_dop`]).
+//!
 //! Volume belongs to the renderer's `RenderingControl` service; engine DSP gain and EQ are
 //! bypassed (`engine_gain()` returns `false`).
 
+use crate::dop;
 use crate::encode::encode;
 use crate::error::{Error, Result};
 use crate::http::{self, MediaServer};
@@ -301,6 +307,8 @@ struct Current {
     paused: bool,
     position: Duration,
     polled: Instant,
+    /// What the player is told when this track becomes the one playing.
+    output: OutputInfo,
 }
 
 /// Plays tracks through one UPnP AV MediaRenderer.
@@ -310,6 +318,15 @@ pub struct UpnpRenderer {
     server: Option<MediaServer>,
     dir: Option<WorkDir>,
     current: Option<Current>,
+    /// The track handed to `SetNextAVTransportURI`, not yet playing.
+    next: Option<Current>,
+    /// The track that just finished; kept until the next hand-off in case the renderer is
+    /// still buffering from it.
+    previous: Option<Current>,
+    /// The renderer refused or ignored `SetNextAVTransportURI`: every track starts afresh.
+    no_set_next: bool,
+    /// Send DSD64 as DoP in FLAC when the renderer lists no DSD format (opt-in).
+    dop: bool,
     protocol_info: Option<Vec<ProtocolEntry>>,
     tracks: u64,
     probe: Probe,
@@ -329,6 +346,10 @@ impl UpnpRenderer {
             server: None,
             dir: None,
             current: None,
+            next: None,
+            previous: None,
+            no_set_next: false,
+            dop: false,
             protocol_info: None,
             tracks: 0,
             probe: tcp_reachable,
@@ -337,6 +358,14 @@ impl UpnpRenderer {
             last_engine_db: None,
             last_engine_mute: None,
         }
+    }
+
+    /// Sends DSD64 as DoP in 24-bit FLAC when the renderer lists no DSD format. Off by default:
+    /// a renderer that is not DoP-aware plays noise, and a volume below 100 % breaks DoP.
+    #[must_use]
+    pub fn with_dop(mut self, dop: bool) -> UpnpRenderer {
+        self.dop = dop;
+        self
     }
 
     fn call_service(&self, ep: &ServiceEndpoint, action: &str, args: &[(&str, &str)]) -> Result<String> {
@@ -527,17 +556,45 @@ impl UpnpRenderer {
         Ok((url, meta, file, output))
     }
 
-    fn begin(&mut self, mut source: Box<dyn Source>) -> Result<OutputInfo> {
-        (self.probe)(&self.device.authority, TIMEOUT)?;
-        if self.hw_volume.is_none() {
-            self.sync_hw_state();
+    fn publish_dop(&mut self, info: &TrackInfo) -> Result<(String, String, PathBuf, OutputInfo)> {
+        if self.dir.is_none() {
+            self.dir = Some(WorkDir::create("upnp")?);
         }
+        let dir = self.dir.as_ref().ok_or_else(|| Error::Protocol("work directory".to_owned()))?;
+        self.tracks += 1;
+        let (created, file) = dir.create_file(&format!("track-{}.flac", self.tracks))?;
+        let encoded = dop::encode_dop(&info.path, BufWriter::new(created), &AtomicBool::new(false));
+        let enc = match encoded {
+            Ok((enc, _)) => enc,
+            Err(e) => {
+                let _ = std::fs::remove_file(&file);
+                return Err(e);
+            }
+        };
+        let duration = Duration::from_secs_f64(enc.frames as f64 / f64::from(enc.rate.max(1)));
+        let url = self.server()?.publish(file.clone(), "audio/flac", "flac");
+        let meta = didl_metadata(&info.title, &url, "http-get:*:audio/flac:*", duration);
+        let mut output = OutputInfo::new(
+            format!("UPnP {}", self.device.name),
+            format!("DSD64 as DoP in FLAC 24-bit {}, {} ch", khz(enc.rate), enc.channels),
+        );
+        output.rate = Some(enc.rate);
+        output.delivery = Delivery::Dsd;
+        Ok((url, meta, file, output))
+    }
+
+    /// Publishes `source` for the renderer: the original file, DoP or 24-bit FLAC.
+    fn prepare(&mut self, mut source: Box<dyn Source>) -> Result<(Current, String)> {
         let info = source.info().clone();
         let matched = match_container_mime(self.protocol_entries(), info.container);
         let (url, meta, owned_file, output) = match matched {
             Some(ref mime) if info.path.is_file() => {
                 let (url, meta, out) = self.publish_direct(&info, mime)?;
                 (url, meta, None, out)
+            }
+            _ if self.dop && matches!(info.encoding, Encoding::Dsd { .. }) && dop::eligible(&info.path) => {
+                let (url, meta, file, out) = self.publish_dop(&info)?;
+                (url, meta, Some(file), out)
             }
             _ => {
                 let (url, meta, file, out) = self.publish_encoded(source.as_mut())?;
@@ -552,7 +609,18 @@ impl UpnpRenderer {
             paused: false,
             position: Duration::ZERO,
             polled: Instant::now(),
+            output,
         };
+        Ok((current, meta))
+    }
+
+    fn begin(&mut self, source: Box<dyn Source>) -> Result<OutputInfo> {
+        (self.probe)(&self.device.authority, TIMEOUT)?;
+        if self.hw_volume.is_none() {
+            self.sync_hw_state();
+        }
+        let (current, meta) = self.prepare(source)?;
+        let output = current.output.clone();
         let played = self
             .call_av("SetAVTransportURI", &[("CurrentURI", &current.url), ("CurrentURIMetaData", &meta)])
             .and_then(|_| self.call_av("Play", &[("Speed", "1")]));
@@ -561,14 +629,18 @@ impl UpnpRenderer {
         Ok(output)
     }
 
+    fn discard(&self, c: Current) {
+        if let Some(s) = &self.server {
+            s.withdraw(&c.url);
+        }
+        if let Some(file) = c.owned_file {
+            let _ = std::fs::remove_file(&file);
+        }
+    }
+
     fn release(&mut self) {
-        if let Some(c) = self.current.take() {
-            if let Some(s) = &self.server {
-                s.withdraw(&c.url);
-            }
-            if let Some(file) = c.owned_file {
-                let _ = std::fs::remove_file(&file);
-            }
+        for c in [self.current.take(), self.next.take(), self.previous.take()].into_iter().flatten() {
+            self.discard(c);
         }
     }
 }
@@ -616,6 +688,44 @@ impl Renderer for UpnpRenderer {
         })
     }
 
+    fn start_gapless(
+        &mut self,
+        source: Box<dyn Source>,
+        next: Option<Box<dyn Source>>,
+    ) -> dsdamp_engine::Result<(OutputInfo, bool)> {
+        let out = self.start(source)?;
+        let queued = match next {
+            Some(n) => self.queue_next(n).unwrap_or(false),
+            None => false,
+        };
+        Ok((out, queued))
+    }
+
+    fn queue_next(&mut self, source: Box<dyn Source>) -> dsdamp_engine::Result<bool> {
+        if self.no_set_next || self.next.is_some() || self.current.is_none() {
+            return Ok(false);
+        }
+        let (next, meta) = self.prepare(source)?;
+        let set =
+            self.call_av("SetNextAVTransportURI", &[("NextURI", &next.url), ("NextURIMetaData", &meta)]);
+        if set.is_err() {
+            self.no_set_next = true;
+            self.discard(next);
+            return Ok(false);
+        }
+        self.next = Some(next);
+        Ok(true)
+    }
+
+    fn drop_pending(&mut self) {
+        if let Some(n) = self.next.take() {
+            if self.current.is_some() {
+                let _ = self.call_av("SetNextAVTransportURI", &[("NextURI", ""), ("NextURIMetaData", "")]);
+            }
+            self.discard(n);
+        }
+    }
+
     fn set_paused(&mut self, paused: bool) -> dsdamp_engine::Result<()> {
         if self.current.is_none() {
             return Ok(());
@@ -650,20 +760,65 @@ impl Renderer for UpnpRenderer {
         let pos = self.call_av("GetPositionInfo", &[])?;
         let uri = element_text(&pos, "TrackURI").unwrap_or_default();
         let rel = element_text(&pos, "RelTime").as_deref().and_then(parse_clock);
+        let next_url = self.next.as_ref().map(|n| n.url.clone());
         let Some(c) = &mut self.current else { return Ok(Progress::default()) };
         c.polled = Instant::now();
         if let Some(p) = rel {
             c.position = p;
         }
-        if state == "PLAYING" && uri == c.url {
+        let on_current = same_resource(&uri, &c.url);
+        if state == "PLAYING" && on_current {
             c.seen_playing = true;
         }
-        let taken_over = c.seen_playing && !uri.is_empty() && uri != c.url;
+        if c.seen_playing && next_url.as_deref().is_some_and(|n| same_resource(&uri, n)) {
+            return Ok(self.cross_to_next(rel));
+        }
+        let taken_over = c.seen_playing && !uri.is_empty() && !on_current;
         let ended = c.seen_playing && matches!(state.as_str(), "STOPPED" | "NO_MEDIA_PRESENT");
         if !c.seen_playing && c.started.elapsed() > START_GRACE {
             return Err(Error::Protocol(format!("the renderer did not start playing (state {state})")).into());
         }
-        Ok(Progress::new(c.position, ended || taken_over))
+        let position = c.position;
+        if ended && self.next.is_some() {
+            // It stopped with a track queued: it ignored the hand-off.
+            self.no_set_next = true;
+            if let Some(n) = self.next.take() {
+                self.discard(n);
+            }
+        }
+        Ok(Progress::new(position, ended || taken_over))
+    }
+}
+
+impl UpnpRenderer {
+    /// The renderer is now playing the queued track.
+    fn cross_to_next(&mut self, rel: Option<Duration>) -> Progress {
+        let Some(mut now) = self.next.take() else { return Progress::default() };
+        now.seen_playing = true;
+        now.started = Instant::now();
+        now.polled = Instant::now();
+        now.position = rel.unwrap_or(Duration::ZERO);
+        let output = now.output.clone();
+        let position = now.position;
+        if let Some(old) = self.previous.take() {
+            self.discard(old);
+        }
+        self.previous = self.current.replace(now);
+        let mut progress = Progress::new(position, false);
+        progress.advanced = true;
+        progress.output = Some(output);
+        progress
+    }
+}
+
+/// Whether two URLs name the same served file: renderers rewrite the host or the scheme text.
+fn same_resource(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    match (http::parse_url(a), http::parse_url(b)) {
+        (Some(x), Some(y)) => !x.path.is_empty() && x.path == y.path,
+        _ => false,
     }
 }
 
