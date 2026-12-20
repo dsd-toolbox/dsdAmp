@@ -20,6 +20,9 @@ const TICK: Duration = Duration::from_millis(20);
 /// How often a position event is sent while playing.
 const POSITION_EVERY: Duration = Duration::from_millis(500);
 
+/// Lowest headroom, in decibels. See [`Command::SetHeadroom`].
+pub const HEADROOM_MIN_DB: f32 = -12.0;
+
 /// Lowest engine volume, in decibels. Silence is [`Command::SetMute`], not this floor.
 pub const VOLUME_MIN_DB: f32 = -80.0;
 /// Highest engine volume, in decibels. Unity, and the loudest the engine will play.
@@ -141,6 +144,13 @@ pub enum Command {
     /// settings are kept), and a track the output cannot take at its own rate fails instead
     /// of being resampled. The rate rule applies from the next track opened.
     SetBitPerfect(bool),
+    /// Headroom in decibels, clamped to [`HEADROOM_MIN_DB`]..=`0`: a ceiling applied on DSP
+    /// paths only (resampled, converted from DSD, or equalized), so inter-sample peaks and
+    /// equalizer boosts have room. A plain PCM path stays untouched. Not a number is ignored.
+    SetHeadroom(f32),
+    /// Fixed volume, for an external preamp: engine volume and balance stay at unity while
+    /// their settings are kept. Mute, headroom and the equalizer still apply.
+    SetFixedVolume(bool),
 }
 
 /// The transport state.
@@ -192,6 +202,10 @@ pub struct State {
     pub equalizer: Equalizer,
     /// Bit-perfect mode is on. See [`Command::SetBitPerfect`].
     pub bit_perfect: bool,
+    /// Headroom on DSP paths, in decibels. See [`Command::SetHeadroom`].
+    pub headroom_db: f32,
+    /// Fixed volume is on. See [`Command::SetFixedVolume`].
+    pub fixed_volume: bool,
 }
 
 impl Default for State {
@@ -212,6 +226,8 @@ impl Default for State {
             repeat: Repeat::Off,
             equalizer: Equalizer::default(),
             bit_perfect: false,
+            headroom_db: 0.0,
+            fixed_volume: false,
         }
     }
 }
@@ -305,6 +321,8 @@ impl Player {
             muted: false,
             equalizer: Equalizer::default(),
             bit_perfect: false,
+            headroom_db: 0.0,
+            fixed_volume: false,
         };
         let thread =
             std::thread::Builder::new().name("dsdamp-player".to_owned()).spawn(move || core.run(&rx))?;
@@ -313,6 +331,13 @@ impl Player {
 
     /// The latest visualiser window. Empty when nothing is playing on a PCM stream.
     /// Levels are computed on this thread.
+    /// Samples the engine clipped to full scale on the current stream (volume, headroom or
+    /// equalizer path), or `0` when nothing local plays. A front end shows this as an overload
+    /// counter.
+    pub fn clipped_samples(&self) -> u64 {
+        lock(&self.live).as_ref().map_or(0, |s| s.clipped_samples())
+    }
+
     pub fn visualiser(&self) -> Visualiser {
         let Some(shared) = lock(&self.live).clone() else {
             return Visualiser::default();
@@ -364,6 +389,8 @@ struct Core {
     muted: bool,
     equalizer: Equalizer,
     bit_perfect: bool,
+    headroom_db: f32,
+    fixed_volume: bool,
 }
 
 impl Core {
@@ -395,6 +422,8 @@ impl Core {
         self.state.balance = self.balance;
         self.state.muted = self.muted;
         self.state.bit_perfect = self.bit_perfect;
+        self.state.headroom_db = self.headroom_db;
+        self.state.fixed_volume = self.fixed_volume;
         self.state.gain_applied = self.gain_enabled();
     }
 
@@ -466,6 +495,8 @@ impl Core {
             Command::SetEqBand { band, db } => self.set_eq_band(band, db),
             Command::SetEqPreset(preset) => self.set_eq_preset(preset),
             Command::SetBitPerfect(on) => self.set_bit_perfect(on),
+            Command::SetHeadroom(db) => self.set_headroom(db),
+            Command::SetFixedVolume(on) => self.set_fixed_volume(on),
         }
     }
 
@@ -584,6 +615,7 @@ impl Core {
     fn set_eq_enabled(&mut self, on: bool) {
         self.equalizer.on = on;
         self.push_eq(false);
+        self.push_gain(false);
         self.publish();
     }
 
@@ -593,6 +625,7 @@ impl Core {
         }
         self.equalizer.preamp_db = db.clamp(EQ_MIN_DB, EQ_MAX_DB);
         self.push_eq(false);
+        self.push_gain(false);
         self.publish();
     }
 
@@ -605,6 +638,7 @@ impl Core {
         };
         *slot = db.clamp(EQ_MIN_DB, EQ_MAX_DB);
         self.push_eq(false);
+        self.push_gain(false);
         self.publish();
     }
 
@@ -612,6 +646,7 @@ impl Core {
         self.equalizer.on = true;
         self.equalizer.bands_db = preset.bands();
         self.push_eq(false);
+        self.push_gain(false);
         self.publish();
     }
 
@@ -623,10 +658,42 @@ impl Core {
         self.publish();
     }
 
+    fn set_headroom(&mut self, db: f32) {
+        if !db.is_finite() {
+            return;
+        }
+        self.headroom_db = db.clamp(HEADROOM_MIN_DB, 0.0);
+        self.push_gain(false);
+        self.publish();
+    }
+
+    fn set_fixed_volume(&mut self, on: bool) {
+        self.fixed_volume = on;
+        self.push_gain(false);
+        self.publish();
+    }
+
+    /// Whether the current output is a DSP path: resampled, converted from DSD, or equalized.
+    fn dsp_path(&self) -> bool {
+        let resampled = self.state.output.as_ref().is_some_and(|o| o.resampled_from.is_some());
+        let converted = self.state.track.as_ref().is_some_and(|t| t.converted);
+        let eq = self.equalizer.on
+            && (self.equalizer.preamp_db != 0.0 || self.equalizer.bands_db.iter().any(|b| *b != 0.0));
+        resampled || converted || eq
+    }
+
     fn push_gain(&mut self, snap: bool) {
         let enabled = self.gain_enabled();
+        let (volume_db, balance) =
+            if self.fixed_volume { (0.0, 0.0) } else { (self.volume_db, self.balance) };
+        let headroom = if self.dsp_path() { self.headroom_db } else { 0.0 };
         self.renderer.set_gain(
-            Gain { volume_db: self.volume_db, balance: self.balance, muted: self.muted, enabled },
+            Gain {
+                volume_db: (volume_db + headroom).max(VOLUME_MIN_DB + HEADROOM_MIN_DB),
+                balance,
+                muted: self.muted,
+                enabled,
+            },
             snap,
         );
     }
@@ -785,6 +852,10 @@ impl Core {
             self.state.output = Some(out);
             state_changed = true;
             self.attach_meter();
+        }
+        if state_changed {
+            // A gapless or rebuilt stream can enter or leave a DSP path.
+            self.push_gain(false);
         }
         self.state.position = progress.position;
         if state_changed {
