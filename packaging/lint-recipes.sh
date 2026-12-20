@@ -46,8 +46,11 @@ for manifest in "$gui" "$tui"; do
     grep -q 'strip --strip-unneeded' "$manifest"
 done
 grep -q 'command: dsdamp$' "$gui"
-grep -q -- '--socket=wayland' "$gui"
-grep -q -- '--socket=fallback-x11' "$gui"
+grep -q -- '--socket=x11' "$gui"
+! grep -q -- '--socket=wayland' "$gui"
+! grep -q -- '--socket=fallback-x11' "$gui"
+grep -q '^Exec=env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dsdamp$' \
+    packaging/flatpak/org.dsdtoolbox.DsdAmp.desktop
 grep -q 'command: dsdamp-cli' "$tui"
 grep -q 'org.dsdtoolbox.DsdAmp' packaging/flatpak/org.dsdtoolbox.DsdAmp.metainfo.xml
 grep -q 'org.dsdtoolbox.DsdAmp.Tui' packaging/flatpak/org.dsdtoolbox.DsdAmp.Tui.metainfo.xml

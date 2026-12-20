@@ -28,8 +28,9 @@ build_one() {
     # The GUI opens a window without arguments; --version prints and exits for both.
     flatpak build "$build" "$bin" --version | tee "$ver"
     if [[ $bin != dsdamp-cli ]]; then
-        grep -E -q 'sockets=.*wayland' "$build/metadata"
-        grep -E -q 'sockets=.*fallback-x11' "$build/metadata"
+        grep -E -q 'sockets=.*x11' "$build/metadata"
+        ! grep -E -q 'sockets=.*wayland' "$build/metadata"
+        ! grep -E -q 'sockets=.*fallback-x11' "$build/metadata"
     fi
     grep -q "$bin" "$ver"
     flatpak build-bundle "$repo" "/out/${app}.flatpak" "$app"
