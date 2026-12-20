@@ -20,7 +20,12 @@ fuzz_target!(|data: &[u8]| {
     let input = vec![0.25f32; frames * channels];
     let mut out = Vec::new();
     if r.push(&input, &mut out).is_ok() && r.finish(&mut out).is_ok() {
-        let want = (frames as f64 * f64::from(to) / f64::from(from)).round() as usize;
+        // Independent of `rounded_output_frames`: the same half-away formula, so a wrong
+        // library count fails here. `(N * (to/from))` in f64 is not used; it is one frame
+        // short when the product falls just below a half (95 frames, 12800 Hz to 65280 Hz).
+        let from_u = u128::from(from);
+        let want = (u128::from(frames).saturating_mul(u128::from(to)).saturating_add(from_u / 2) / from_u)
+            as usize;
         assert_eq!(out.len(), want * channels);
     }
 });
