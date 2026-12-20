@@ -110,6 +110,21 @@ impl Resampler32 {
     /// falls back to the windowed-sinc backend for odd or co-prime ratios. Rejects zero rates,
     /// invalid channel counts and ratios beyond 64:1.
     pub fn new(from: u32, to: u32, channels: usize) -> Result<Resampler32> {
+        // A zero rate makes `gcd` return 0. Leave that for `with_kind` to reject.
+        let kind = if from != 0 && to != 0 && fft_reduced_rates(from, to).is_some() {
+            ResamplerKind::Fft
+        } else {
+            ResamplerKind::Sinc
+        };
+        Self::with_kind(from, to, channels, kind)
+    }
+
+    /// A resampler that uses `kind` even when [`Self::new`] would pick the other backend.
+    ///
+    /// Requesting [`ResamplerKind::Fft`] for a ratio that does not fit the bounded FFT block is
+    /// refused. Requesting [`ResamplerKind::Sinc`] for a ratio that would fit is allowed, so the
+    /// two backends can be compared on one rate pair. Playback calls [`Self::new`].
+    pub fn with_kind(from: u32, to: u32, channels: usize, kind: ResamplerKind) -> Result<Resampler32> {
         if from == 0 || to == 0 {
             return Err(Error::Unsupported(format!("resampling: invalid sample rate ({from} to {to} Hz)")));
         }
@@ -124,12 +139,21 @@ impl Resampler32 {
                 "resampling: rate ratio {from} to {to} Hz exceeds {MAX_RATIO}:1 limit"
             )));
         }
+        if kind == ResamplerKind::Fft && fft_reduced_rates(from, to).is_none() {
+            return Err(Error::Unsupported(format!(
+                "resampling: {from} Hz to {to} Hz does not fit the FFT resampler"
+            )));
+        }
         let ratio = f64::from(to) / f64::from(from);
-        let (inner, kind): (Box<dyn Resampler<f32>>, ResamplerKind) =
-            if let Some((min_in, min_out)) = fft_reduced_rates(from, to) {
+        let (inner, kind): (Box<dyn Resampler<f32>>, ResamplerKind) = match kind {
+            ResamplerKind::Fft => {
+                let (min_in, min_out) = fft_reduced_rates(from, to).ok_or_else(|| {
+                    Error::Unsupported("resampling: FFT ratio missing after the fit check".to_owned())
+                })?;
                 let fft = Fft::<f32>::new(min_in, min_out, CHUNK, channels, FixedSync::Input).map_err(err)?;
                 (Box::new(fft), ResamplerKind::Fft)
-            } else {
+            }
+            ResamplerKind::Sinc => {
                 let params = SincInterpolationParameters {
                     sinc_len: SINC_LEN,
                     f_cutoff: None,
@@ -140,7 +164,8 @@ impl Resampler32 {
                 let sinc = Async::<f32>::new_sinc(ratio, 1.0, &params, CHUNK, channels, FixedAsync::Input)
                     .map_err(err)?;
                 (Box::new(sinc), ResamplerKind::Sinc)
-            };
+            }
+        };
         let skip = inner.output_delay();
         let out_samples = inner
             .output_frames_max()
@@ -371,6 +396,15 @@ mod tests {
                 assert_eq!(out.len(), want, "{from} to {to}, blocks of {block}");
             }
         }
+    }
+
+    #[test]
+    fn sinc_can_be_forced_on_a_ratio_the_fft_would_take() {
+        let fft = Resampler32::new(44_100, 48_000, 1).unwrap();
+        assert_eq!(fft.kind(), ResamplerKind::Fft);
+        let sinc = Resampler32::with_kind(44_100, 48_000, 1, ResamplerKind::Sinc).unwrap();
+        assert_eq!(sinc.kind(), ResamplerKind::Sinc);
+        assert!(Resampler32::with_kind(44_101, 48_000, 1, ResamplerKind::Fft).is_err());
     }
 
     #[test]
