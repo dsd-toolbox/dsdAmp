@@ -36,6 +36,9 @@ enum Cmd {
         /// there are several; `dsdamp-cli speakers` lists them.
         #[arg(long, short)]
         device: Option<String>,
+        /// The Roon zone name, for `--output roon`.
+        #[arg(long)]
+        zone: Option<String>,
         /// Which area to read from SACD ISO images.
         #[arg(long, value_enum, default_value_t = Area::Stereo)]
         area: Area,
@@ -43,8 +46,8 @@ enum Cmd {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
-    /// List the Sonos speakers, Cast devices, UPnP renderers and AirPlay receivers on the
-    /// local network.
+    /// List the Sonos speakers, Cast devices, UPnP renderers, AirPlay receivers and Roon Cores
+    /// on the local network.
     Speakers {
         /// Also listen on SlimProto port 3483 for 3 seconds to list connecting players.
         #[arg(long)]
@@ -61,6 +64,9 @@ enum Cmd {
         /// `--output airplay` or `--output slimproto`.
         #[arg(long, short)]
         device: Option<String>,
+        /// The Roon zone name, for `--output roon`.
+        #[arg(long)]
+        zone: Option<String>,
         /// Which area to read from SACD ISO images.
         #[arg(long, value_enum, default_value_t = Area::Stereo)]
         area: Area,
@@ -146,6 +152,8 @@ enum Output {
     Sonos,
     /// A Chromecast or other Cast device on the local network (`--device` names it).
     Cast,
+    /// A Roon zone via the official audio-input extension API (`--zone` names the zone).
+    Roon,
     /// A SlimProto (squeezelite-compatible) player connecting on port 3483 (`--device` names it).
     Slimproto,
     /// A UPnP AV MediaRenderer on the local network (`--device` names it).
@@ -177,8 +185,12 @@ impl Area {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let r = match cli.command {
-        Cmd::Play { output, device, area, files } => play(output, device.as_deref(), area, files),
-        Cmd::Tui { output, device, area, files } => tui_session(output, device.as_deref(), area, files),
+        Cmd::Play { output, device, zone, area, files } => {
+            play(output, device.as_deref(), zone.as_deref(), area, files)
+        }
+        Cmd::Tui { output, device, zone, area, files } => {
+            tui_session(output, device.as_deref(), zone.as_deref(), area, files)
+        }
         Cmd::Speakers { slimproto } => speakers(slimproto),
         Cmd::Info { area, files } => info(area, &files),
         Cmd::Convert { rate, volume, file } => upsample::convert(rate, volume, &file),
@@ -250,6 +262,7 @@ fn speakers(listen_slimproto: bool) -> Result<ExitCode, Box<dyn std::error::Erro
     let cast = std::thread::spawn(outputs::cast_devices);
     let upnp = std::thread::spawn(outputs::upnp_renderers);
     let airplay = std::thread::spawn(outputs::airplay_devices);
+    let roon = std::thread::spawn(outputs::roon_cores);
     let slim = if listen_slimproto {
         let addr = std::net::SocketAddr::from(([0, 0, 0, 0], 3483));
         Some(outputs::SlimprotoServer::bind_with_discovery(addr, addr, "dsdamp")?)
@@ -260,6 +273,8 @@ fn speakers(listen_slimproto: bool) -> Result<ExitCode, Box<dyn std::error::Erro
     let cast = cast.join().map_err(|_| "Cast discovery failed")??;
     let upnp = upnp.join().map_err(|_| "UPnP discovery failed")??;
     let airplay = airplay.join().map_err(|_| "AirPlay discovery failed")??;
+    // Hide Roon silently when no Core answers.
+    let roon = roon.join().ok().and_then(Result::ok).unwrap_or_default();
     let slim_players = match slim {
         Some(server) => {
             std::thread::sleep(Duration::from_secs(3));
@@ -267,7 +282,12 @@ fn speakers(listen_slimproto: bool) -> Result<ExitCode, Box<dyn std::error::Erro
         }
         None => Vec::new(),
     };
-    if sonos.is_empty() && cast.is_empty() && upnp.is_empty() && airplay.is_empty() && slim_players.is_empty()
+    if sonos.is_empty()
+        && cast.is_empty()
+        && upnp.is_empty()
+        && airplay.is_empty()
+        && slim_players.is_empty()
+        && roon.is_empty()
     {
         eprintln!(
             "no Sonos speaker, Cast device, UPnP renderer, AirPlay receiver or SlimProto player answered (same network? multicast allowed?)"
@@ -290,6 +310,9 @@ fn speakers(listen_slimproto: bool) -> Result<ExitCode, Box<dyn std::error::Erro
     for d in slim_players {
         writeln!(out, "slimproto\t{}\t{}\t{}", d.name, d.model, d.mac)?;
     }
+    for c in roon {
+        writeln!(out, "roon\t{}\t{}\t{}", c.name, c.version, c.authority)?;
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -300,7 +323,7 @@ fn serve(
     code: Option<&str>,
     advertise: Option<&str>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let session = Session::start(renderer(output, device)?)?;
+    let session = Session::start(renderer(output, device, None)?)?;
     remote_cmd::serve(session, bind, code, advertise)
 }
 
@@ -310,17 +333,18 @@ fn mpd(
     bind: &str,
     root: Option<&std::path::Path>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let session = Session::start(renderer(output, device)?)?;
+    let session = Session::start(renderer(output, device, None)?)?;
     mpd_cmd::serve(session, bind, root)
 }
 
 fn play(
     output: Output,
     device: Option<&str>,
+    zone: Option<&str>,
     area: Area,
     files: Vec<PathBuf>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let session = Session::start(renderer(output, device)?)?;
+    let session = Session::start(renderer(output, device, zone)?)?;
     let events = session.subscribe();
     let (tx, keys) = mpsc::channel();
     std::thread::spawn(move || {
@@ -376,10 +400,11 @@ fn play(
 fn tui_session(
     output: Output,
     device: Option<&str>,
+    zone: Option<&str>,
     area: Area,
     files: Vec<PathBuf>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let session = Session::start(renderer(output, device)?)?;
+    let session = Session::start(renderer(output, device, zone)?)?;
     session.send(Command::SetSacdArea(area.sacd_area()))?;
     if !files.is_empty() {
         session.send(Command::Open(files))?;
@@ -387,7 +412,11 @@ fn tui_session(
     tui::run(&session)
 }
 
-fn renderer(output: Output, device: Option<&str>) -> Result<Box<dyn Renderer>, Box<dyn std::error::Error>> {
+fn renderer(
+    output: Output,
+    device: Option<&str>,
+    zone: Option<&str>,
+) -> Result<Box<dyn Renderer>, Box<dyn std::error::Error>> {
     Ok(match output {
         Output::System => outputs::system(),
         Output::Sonos => {
@@ -397,6 +426,10 @@ fn renderer(output: Output, device: Option<&str>) -> Result<Box<dyn Renderer>, B
         Output::Cast => {
             eprintln!("looking for Cast devices...");
             outputs::cast(device)?
+        }
+        Output::Roon => {
+            eprintln!("looking for Roon Core (enable dsdamp in Roon Settings > Extensions if asked)...");
+            outputs::roon(zone)?
         }
         Output::Slimproto => {
             eprintln!("waiting for SlimProto player on port 3483...");

@@ -13,6 +13,7 @@
 //! - [`upnp_renderer`]: generic UPnP AV MediaRenderers, with direct bit-perfect serving when
 //!   `GetProtocolInfo` lists the track format and 24-bit FLAC fallback otherwise.
 //! - [`cast`]: Chromecast and other Cast devices, the same way.
+//! - [`roon`]: Roon zones through the official audio-input extension API.
 //! - [`stream`]: encoding on a worker thread while the media server already serves the file.
 //!
 //! Everything a device sends is untrusted input: size-limited, never panicking, fuzzed
@@ -25,6 +26,7 @@ pub mod error;
 pub mod flac;
 pub mod http;
 mod mdns;
+pub mod roon;
 pub mod slimproto;
 pub mod sonos;
 pub mod stream;

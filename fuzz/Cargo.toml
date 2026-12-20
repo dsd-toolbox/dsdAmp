@@ -128,6 +128,27 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "roon_sood"
+path = "fuzz_targets/roon_sood.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "roon_moo"
+path = "fuzz_targets/roon_moo.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "roon_ws_frame"
+path = "fuzz_targets/roon_ws_frame.rs"
+test = false
+doc = false
+bench = false
+
 # Writes the seed files for source_read (corpus/source_read/); not a fuzz target.
 [[bin]]
 name = "make_seeds"
