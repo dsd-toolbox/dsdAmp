@@ -5,8 +5,10 @@
 
 .DESCRIPTION
   Run from any directory on Windows, with WiX 4.0.5 on PATH and Rust
-  already selected. A tag build (GITHUB_REF_TYPE=tag, name vMAJOR.MINOR.PATCH)
-  uses that version and requires it to match Cargo.toml. Every other build
+  already selected. A tag build (GITHUB_REF_TYPE=tag, name vMAJOR.MINOR.PATCH or
+  vMAJOR.MINOR.PATCH-PRERELEASE) uses that version and requires it to match
+  Cargo.toml. The MSI product version is the numeric MAJOR.MINOR.PATCH part,
+  because Windows Installer accepts numbers only. Every other build
   uses the Cargo.toml version plus the git commit, for example
   0.0.0-g0123456789ab. File names end in -unsigned.
 
@@ -50,8 +52,8 @@ function Get-TagVersion {
     if (-not $tag) {
         return $null
     }
-    if ($tag -notmatch '^v(\d+\.\d+\.\d+)$') {
-        throw "Windows packaging tags must be vMAJOR.MINOR.PATCH, got $tag"
+    if ($tag -notmatch '^v(\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?)$') {
+        throw "Windows packaging tags must be vMAJOR.MINOR.PATCH[-PRERELEASE], got $tag"
     }
     $version = $Matches[1]
     if ($version -ne $CargoVersion) {
@@ -82,9 +84,11 @@ if ($wix -notlike "$WixVersion*") {
 }
 
 $cargoVersion = Get-WorkspaceVersion (Join-Path $root "Cargo.toml")
-if ($cargoVersion -notmatch '^\d+\.\d+\.\d+$') {
-    throw "Cargo.toml version must be MAJOR.MINOR.PATCH, got $cargoVersion"
+if ($cargoVersion -notmatch '^(\d+\.\d+\.\d+)(-[0-9A-Za-z.]+)?$') {
+    throw "Cargo.toml version must be MAJOR.MINOR.PATCH[-PRERELEASE], got $cargoVersion"
 }
+# Windows Installer versions are numeric: a pre-release keeps its numeric part.
+$numericVersion = $Matches[1]
 
 $fullSha = (& git rev-parse HEAD).Trim().ToLowerInvariant()
 if ($fullSha -notmatch '^[0-9a-f]{40}$') {
@@ -94,18 +98,18 @@ if ($fullSha -notmatch '^[0-9a-f]{40}$') {
 $tagVersion = Get-TagVersion $cargoVersion
 if ($tagVersion) {
     # Windows Installer does not upgrade a 0.0.0 product reliably.
-    if ($tagVersion -eq "0.0.0") {
+    if ($numericVersion -eq "0.0.0") {
         throw "MSI product version must be at least 0.0.1 (Cargo.toml is 0.0.0)"
     }
-    $productVersion = $tagVersion
+    $productVersion = $numericVersion
     $dist = $tagVersion
 } else {
     $dist = "$cargoVersion-g$($fullSha.Substring(0, 12))"
     # File names keep the Cargo.toml version. The MSI version is 0.0.1 until the crate leaves 0.0.0.
-    if ($cargoVersion -eq "0.0.0") {
+    if ($numericVersion -eq "0.0.0") {
         $productVersion = "0.0.1"
     } else {
-        $productVersion = $cargoVersion
+        $productVersion = $numericVersion
     }
 }
 if ($dist -notmatch '^[0-9A-Za-z.-]+$') {

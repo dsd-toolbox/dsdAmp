@@ -11,6 +11,7 @@ readme.workspace = true
 
 [dependencies]
 dsdamp-engine.workspace = true
+dsdamp-sink.workspace = true
 libflac-sys.workspace = true
 mdns-sd.workspace = true
 rustls.workspace = true
