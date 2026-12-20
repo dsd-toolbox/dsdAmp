@@ -3,7 +3,7 @@ Copyright 2026 The dsdamp authors
 
 The library crates (dsdamp-sink, dsdamp-engine, dsdamp-control, dsdamp-netout) are licensed
 under MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE); dsdamp-skin is licensed under MIT
-(crates/dsdamp-skin/LICENSE). The programs (dsdamp, dsdamp-cli) are
+(crates/dsdamp-skin/LICENSE-MIT; g-amp's notice in crates/dsdamp-skin/NOTICE). The programs (dsdamp, dsdamp-cli) are
 licensed under GPL-3.0-or-later (COPYING). Each crate's Cargo.toml states its licence. The
 documentation is licensed under CC BY 4.0 (LICENSES/CC-BY-4.0.txt).
 

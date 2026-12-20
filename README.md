@@ -75,7 +75,7 @@ needs cmake and a C and C++ compiler (libFLAC is built from source).
 
 The library crates (`dsdamp-sink`, `dsdamp-engine`, `dsdamp-control`, `dsdamp-netout`) are
 licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option;
-`dsdamp-skin`, forked from g-amp, is [MIT](crates/dsdamp-skin/LICENSE) only. The programs (`dsdamp`,
+`dsdamp-skin`, forked from g-amp, is [MIT](crates/dsdamp-skin/LICENSE-MIT) only, with g-amp's notice in [its NOTICE](crates/dsdamp-skin/NOTICE). The programs (`dsdamp`,
 `dsdamp-cli`) and, later, the ASIO backend `dsdamp-asio` are licensed under
 [GPL-3.0-or-later](COPYING). The documentation is licensed under
 [CC BY 4.0](LICENSES/CC-BY-4.0.txt). [NOTICE](NOTICE) and [PROVENANCE.md](PROVENANCE.md) list
