@@ -28,6 +28,13 @@ grep -q 'org.dsdtoolbox.DsdAmp.Tui.metainfo.xml' packaging/dsdamp.spec
 grep -q 'org.dsdtoolbox.DsdAmp.Tui.metainfo.xml' packaging/deb/build.sh
 grep -q 'desktop-file-validate' packaging/dsdamp.spec
 grep -q 'desktop-file-validate' packaging/deb/build.sh
+desktop=packaging/flatpak/org.dsdtoolbox.DsdAmp.desktop
+grep -qx 'StartupNotify=true' "$desktop"
+grep -qx 'StartupWMClass=org.dsdtoolbox.DsdAmp' "$desktop"
+grep -q '"org.dsdtoolbox.DsdAmp"' crates/dsdamp/src/window.rs
+if command -v desktop-file-validate >/dev/null; then
+    desktop-file-validate "$desktop"
+fi
 grep -q 'hicolor-icon-theme' packaging/dsdamp.spec
 grep -q 'hicolor-icon-theme' packaging/deb/build.sh
 grep -q -- '-p dsdamp-cli -p dsdamp' packaging/windows/build.ps1

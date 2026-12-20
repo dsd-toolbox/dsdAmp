@@ -16,9 +16,22 @@ use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WKey, ModifiersState, NamedKey};
-use winit::window::{Window, WindowId};
+use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::ui::{Action, Key, Ui};
+
+/// Desktop entry, Wayland `app_id`, and X11 `WM_CLASS` matching `org.dsdtoolbox.DsdAmp.desktop`.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android",
+        target_os = "emscripten",
+        target_os = "redox"
+    ))
+))]
+const APP_ID: &str = "org.dsdtoolbox.DsdAmp";
 
 /// Redraws per second while something moves (the time, the marquee).
 const FRAME: Duration = Duration::from_millis(40);
@@ -164,6 +177,7 @@ impl ApplicationHandler<Event> for App {
             .with_decorations(false)
             .with_resizable(false)
             .with_inner_size(initial_size);
+        let attrs = configure_desktop_startup(event_loop, attrs);
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Rc::new(w),
             Err(e) => {
@@ -292,6 +306,77 @@ impl ApplicationHandler<Event> for App {
             event_loop.set_control_flow(ControlFlow::Wait);
         }
     }
+}
+
+/// Reads the startup activation token via `read`, drops empty values, and always invokes
+/// `reset` so child processes cannot inherit the token.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android",
+        target_os = "emscripten",
+        target_os = "redox"
+    ))
+))]
+fn take_startup_token(
+    read: impl FnOnce() -> Option<winit::window::ActivationToken>,
+    reset: impl FnOnce(),
+) -> Option<winit::window::ActivationToken> {
+    let token = read().and_then(|t| {
+        let raw = t.into_raw();
+        if raw.is_empty() { None } else { Some(winit::window::ActivationToken::from_raw(raw)) }
+    });
+    reset();
+    token
+}
+
+/// Completes startup notification and sets the desktop app id / `WM_CLASS` on Wayland and X11.
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android",
+        target_os = "emscripten",
+        target_os = "redox"
+    ))
+))]
+fn configure_desktop_startup(event_loop: &ActiveEventLoop, mut attrs: WindowAttributes) -> WindowAttributes {
+    use winit::platform::startup_notify::{
+        self, EventLoopExtStartupNotify, WindowAttributesExtStartupNotify,
+    };
+    use winit::platform::wayland::WindowAttributesExtWayland;
+    use winit::platform::x11::WindowAttributesExtX11;
+    use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+
+    if let Some(token) =
+        take_startup_token(|| event_loop.read_token_from_env(), startup_notify::reset_activation_token_env)
+    {
+        attrs = attrs.with_activation_token(token);
+    }
+
+    match event_loop.display_handle().ok().map(|h| h.as_raw()) {
+        Some(RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_)) => {
+            WindowAttributesExtX11::with_name(attrs, APP_ID, APP_ID)
+        }
+        _ => WindowAttributesExtWayland::with_name(attrs, APP_ID, APP_ID),
+    }
+}
+
+#[cfg(not(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android",
+        target_os = "emscripten",
+        target_os = "redox"
+    ))
+)))]
+fn configure_desktop_startup(_event_loop: &ActiveEventLoop, attrs: WindowAttributes) -> WindowAttributes {
+    attrs
 }
 
 /// Whether `window` is backed by X11 (Xlib or XCB).
@@ -441,5 +526,97 @@ mod tests {
                 assert_eq!(m.physical_size.height, layout.1 * m.scale);
             }
         }
+    }
+
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "android",
+            target_os = "emscripten",
+            target_os = "redox"
+        ))
+    ))]
+    #[test]
+    fn take_startup_token_returns_non_empty_token_and_resets() {
+        use winit::window::ActivationToken;
+
+        let mut resets = 0;
+        let tok =
+            take_startup_token(|| Some(ActivationToken::from_raw("abc-123".to_owned())), || resets += 1);
+        assert_eq!(tok.map(ActivationToken::into_raw).as_deref(), Some("abc-123"));
+        assert_eq!(resets, 1);
+
+        let mut empty_resets = 0;
+        let empty =
+            take_startup_token(|| Some(ActivationToken::from_raw(String::new())), || empty_resets += 1);
+        assert_eq!(empty, None);
+        assert_eq!(empty_resets, 1);
+
+        let mut none_resets = 0;
+        let none = take_startup_token(|| None, || none_resets += 1);
+        assert_eq!(none, None);
+        assert_eq!(none_resets, 1);
+    }
+
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "android",
+            target_os = "emscripten",
+            target_os = "redox"
+        ))
+    ))]
+    #[test]
+    fn reset_activation_token_env_clears_both_vars() {
+        let exe = std::env::current_exe();
+        assert!(exe.is_ok(), "current_exe failed: {exe:?}");
+        if let Ok(exe) = exe {
+            let status = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "window::tests::reset_activation_token_env_clears_both_vars_child",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env("DSDAMP_TEST_STARTUP_TOKEN_CHILD", "1")
+                .env("XDG_ACTIVATION_TOKEN", "test-wayland-token")
+                .env("DESKTOP_STARTUP_ID", "test-x11-id")
+                .status();
+            assert!(matches!(status, Ok(s) if s.success()), "child test failed: {status:?}");
+        }
+    }
+
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "android",
+            target_os = "emscripten",
+            target_os = "redox"
+        ))
+    ))]
+    #[test]
+    fn reset_activation_token_env_clears_both_vars_child() {
+        use winit::platform::startup_notify;
+        use winit::window::ActivationToken;
+
+        if std::env::var_os("DSDAMP_TEST_STARTUP_TOKEN_CHILD").is_none() {
+            return;
+        }
+        assert_eq!(std::env::var("XDG_ACTIVATION_TOKEN").as_deref(), Ok("test-wayland-token"));
+        assert_eq!(std::env::var("DESKTOP_STARTUP_ID").as_deref(), Ok("test-x11-id"));
+
+        let tok = take_startup_token(
+            || std::env::var("XDG_ACTIVATION_TOKEN").ok().map(ActivationToken::from_raw),
+            startup_notify::reset_activation_token_env,
+        );
+        assert_eq!(tok.map(ActivationToken::into_raw).as_deref(), Some("test-wayland-token"));
+        assert_eq!(std::env::var_os("XDG_ACTIVATION_TOKEN"), None);
+        assert_eq!(std::env::var_os("DESKTOP_STARTUP_ID"), None);
     }
 }

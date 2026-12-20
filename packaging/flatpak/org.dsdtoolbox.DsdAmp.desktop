@@ -8,3 +8,4 @@ Icon=org.dsdtoolbox.DsdAmp
 Terminal=false
 Categories=AudioVideo;Audio;
 StartupNotify=true
+StartupWMClass=org.dsdtoolbox.DsdAmp
