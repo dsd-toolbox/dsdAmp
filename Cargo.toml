@@ -20,7 +20,7 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0-beta.1"
 edition = "2024"
 rust-version = "1.85"
 # Nothing is published before release 0.1 (after M3); each crate opts in then.

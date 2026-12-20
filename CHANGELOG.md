@@ -8,7 +8,7 @@ every change to output is listed here with its measured effect.
 Entries for changes not yet released are fragments in [changelog.d/](changelog.d/README.md)
 until the release pull request folds them in.
 
-## Unreleased
+## [0.1.0-beta.1] - 2026-12-20
 
 ### Added
 
@@ -19,53 +19,6 @@ until the release pull request folds them in.
   A winget manifest template is in `packaging/winget` and is not submitted.
   No audio output changes.
 
-### Fixed
-
-- An unreachable output stops the queue once (#94). The player reports that and stays
-  on the current track, instead of failing every later entry. A file that cannot be
-  read is still skipped. No audio output changes.
-- Sonos and Cast check that the speaker can be reached before encoding a track (#94).
-  A failed connection, TLS handshake or timeout stops the queue once. A speaker that
-  answers and then refuses the track, or sends a reply the player does not accept,
-  fails that track only. No audio output changes.
-- Sinc resampler THD (#111): the windowed-sinc backend builds its coefficients and accumulates the 256-tap kernel in `f64`, then stores `f32`. The window (squared Blackman-Harris), the length and the cubic phase-table interpolation are unchanged. dsd-measure 0.1.3, gate profile, 44,100 Hz to 48,000 Hz. Before: THD -151.298 dB (FFT -156.715 dB, +5.418 dB, repeatability 1.5 dB). After: THD -158.913 dB (-2.197 dB against the FFT). SINAD 133.840 dB to 137.251 dB, A-weighted THD+N -136.005 dB to -138.952 dB, peak SINAD 128.350 dB to 129.072 dB. Dynamic range, both noise figures, gain error and the lowest level stay on the FFT figures. The worst alias image stays at -165.7 dB. Gapless and seek are unchanged.
-- Seeking while the output callback is slow or stalled no longer discards the audio decoded
-  after the seek. The callback drops only samples committed before the seek (atomics, no lock
-  or allocation on the callback) and keeps samples pushed after that mark. The seek still waits
-  at most 250 ms for a prompt callback, then continues. When the callback runs within that
-  wait, the played audio is unchanged.
-- Cast (#95): when the receiver app quits (idle timeout, another sender), its transport id and
-  media session are dropped, so the next track launches the app again instead of loading to
-  the dead session and timing out.
-- Sonos (#99): a speaker's zone group reply is followed only to a coordinator that discovery
-  found (same UUID and address); otherwise commands go to the speaker itself.
-
-### Changed
-
-- Dependabot also updates the hash-pinned zizmor requirement. AGENTS.md lists the pins
-  it cannot bump (container image digests, cargo-deny, rustup-init, `RUST_STABLE`) and
-  says to move each version with its checksum.
-- NOTICE names the copied zizmor requirements file, `rust-setup.sh` and
-  `fuzz-smoke.sh`, matching PROVENANCE.md.
-- The allowed crate licences live in `.github/scripts/crate-policies.py`. The licence
-  check, cargo-deny and the MSRV job read it, and it checks that each crate's licence
-  files match the root texts for its SPDX expression.
-- `docs/design.md` links the development plan and records that conversion stays
-  CPU-only. The open question about reopening GPU offload is removed.
-- Each crate directory carries the licence text it will be published with:
-  `LICENSE-MIT` and `LICENSE-APACHE` for the MIT OR Apache-2.0 crates, `COPYING` for
-  the GPL-3.0-or-later crates. The copies match the texts at the repository root.
-- Playback keys (#92): one keymap table (`crates/dsdamp-cli/keymap.toml`) drives the command
-  line and the help text, and lists the terminal UI and the skin window for when they are
-  built. The command line keeps `b` previous, `s` stop and `f`/`r` seek 10 s, and gains `z`
-  previous, `v` stop, `x` play and `c` pause. `R` cycles repeat and `S` toggles shuffle.
-  Space then Enter toggles pause. No audio output changes.
-- Network outputs (Sonos, Cast): hardened input handling. Device text is bounded and has control
-  characters removed; description and coordinator URLs are checked; discovery runs in parallel
-  under one deadline; the media server limits head time and connections per peer; track files
-  live in a private per-run directory. No audio output changes.
-
-### Added
 
 - Control API version 2 (#114): equalizer (on, preamp, ten bands, five built-in presets) and a
   visualiser tap. Both are PCM and conversion only; native DSD pass-through and network
@@ -167,3 +120,142 @@ until the release pull request folds them in.
   name, commit trailer, release, hand-over and stale claims) in AGENTS.md and CONTRIBUTING.md.
 - Documentation-only pull requests skip the build, test, MSRV, cargo-deny and CodeQL work; the
   required checks still report.
+- Simulated DAC matrix: PCM up to 768 kHz, DoP from DSD64 to DSD256, and native DSD where the
+  ALSA loopback accepts the format, checked byte for byte against capture. A rate change,
+  gapless playback and a seek are part of the same stand-in. A real DAC listen is still open,
+  so this is not a bit-perfect claim.
+- DSD packers (#9): `DSD_U8`, `DSD_U16_LE/BE`, `DSD_U32_LE/BE`, DoP and ASIO `Int8` LSB1/MSB1.
+  The oldest sample is the most significant bit of a wire byte. DSF bytes are reversed onto that
+  wire and split out of 4,096-byte channel blocks. DoP keeps the marker (`0x05`, then `0xFA`) in
+  the top byte of a little-endian 32-bit sample. A capture sink records the packed bytes and a
+  null sink counts them. The driver `Sink` trait and a clock-paced null are not in this change.
+- `dsdamp-cli tui` is a full-screen terminal UI: transport, playlist, format readout and
+  visualiser levels. It sends control API commands only. Keys come from the keymap. The mouse
+  clicks the transport, drags the progress bar and scrolls the playlist (#12).
+- `dsdamp-skin` (#14): classic Winamp 2.x skins, forked from g-amp's MIT `gamp-skin` and
+  `gamp-ui` crates. Loads `.wsz` skins within size limits through a bounded zip reader of its
+  own, draws and hit-tests the main, equalizer, playlist and generic windows headless, and
+  draws its built-in skin from code. A new fuzz target (`wsz_skin`) and golden renders cover
+  it. New dependencies: image, skrifa, ab_glyph_rasterizer, miniz_oxide and serde
+  (docs/crates.md). No audio output changes.
+- The skinned window (`dsdamp`, part of #15): the main, equalizer and playlist windows drawn
+  with `dsdamp-skin` in a winit window through softbuffer, a client of the control API. It
+  handles transport, seeking, drag-and-drop, the window shade and EQ/PL toggles, and `--skin`.
+  No audio output changes.
+- The skinned window now drives the whole control API (part of #15 and #56): volume and
+  balance sliders, shuffle and repeat, the equalizer (on, preamp, ten bands, the presets), the
+  main window's spectrum analyser and oscilloscope from the core's visualiser, and the
+  playlist's double-click to play, drag to reorder, Shift and Ctrl selection, Delete, the
+  Remove and Select menus. Winamp's keys work (Z X C V B, arrows for volume and seeking, M to
+  mute). Files dropped on the playlist are added; elsewhere they replace the queue. The kbps
+  figure shows high rates as `1M4` or `45M`, and the title names a DSD or 100 kHz+ rate.
+- Another app can drive the player with a subset of the MPD text protocol. `dsdamp-cli mpd`
+  listens on the loopback interface. `add` and `lsinfo` stay inside one library directory.
+  Loopback tests on the null output stand in for that app and do not play to a DAC; a real
+  DAC is still the hardware check (#7). An OpenHome renderer is not in this version.
+- docs: add the tracker read and vetting note for `ndsd-asio-sys` 0.2.5 to `docs/crates.md`
+  (spike only; do not adopt as a production dependency).
+- Linux package recipes (#40): a Fedora source RPM that vendors its crates and builds
+  offline, Flatpak bundles for the GUI (`org.dsdtoolbox.DsdAmp`) and the terminal program
+  (`org.dsdtoolbox.DsdAmp.Tui`) from `make flatpak`, and a .deb recipe. CI builds each
+  package. Publishing is left for a later issue. No audio output changes.
+- docs: draft an upstream proposal for native DSD mode in `cpal`'s ASIO host in
+  `docs/upstream/cpal-asio-dsd.md` (not filed upstream; waits for the owner).
+- Release 1.0 test plan (#64): `docs/release-1.0.md` and `scripts/release-1.0.sh`. The script runs the null-sink and capture-file checks that stand in for the H1 listen. A nightly job runs it. The real-DAC steps are listed and are not run (#7). Attestations, checksums and the tagged-commit run stay open.
+- DSD2048 as `DSD_U32` (2,822,400 frames per second) is checked through the in-memory capture.
+  The stored bytes match the vector, a silence pad is not stored, a gapless join is the
+  concatenation and a seek is the tail. A real device and a two-hour live conversion stay open.
+- The null sink stands in for system output, Bluetooth included. A DSD64 track played
+  through it is labelled converted to PCM, the output is PCM, and the label does not claim
+  bit-perfect playback. A listen on a real Bluetooth route is still open. DSD128 and above
+  stay refused until a newer dsd2pcm is published (0.2.1 converts DSD64 only).
+- UPnP AV MediaRenderer output (`--output upnp --device NAME`, listed by `dsdamp-cli speakers`): discovers renderers via SSDP, serves the original FLAC, WAV, DSF or DFF file directly over HTTP when listed in `GetProtocolInfo` (bit-perfect, echoing the renderer's MIME token) or falls back to 24-bit FLAC up to 192 kHz, supports play, pause, stop, next and `RenderingControl` volume/mute, and shares UPnP discovery, TCP reachability, clock and DIDL-Lite helpers with Sonos (#171).
+- Bit-perfect mode (#175, control API version 3): `SetBitPerfect(true)` bypasses volume,
+  balance, mute and the equalizer while keeping their settings, and a track the output can't
+  take at its own rate fails instead of being resampled. `State.bit_perfect` reports it.
+- A local stream whose rate or channel count differs from the one before starts with 200 ms
+  of silence, so a DAC that relocks doesn't click or swallow the first notes. The position
+  counts from the end of the silence.
+- M3U, M3U8 and PLS playlists (part of #180): `Open` and `Enqueue` expand a playlist into the
+  files it lists, so every front end gets them. Relative entries resolve against the
+  playlist's folder, `file://` URLs are decoded, and a `.m3u` that isn't UTF-8 is read as
+  Windows-1252. Reading is bounded (1 MiB, 10 000 entries) and has a fuzz target,
+  `playlist_file`.
+- Release workflow: a `v*` tag checks that the tag matches the workspace version and that the
+  changelog fragments are folded, builds the RPM (with the source RPM), the `.deb`, both
+  Flatpak bundles and the unsigned Windows MSI and zip, and creates a draft GitHub Release with
+  them and `SHA256SUMS` (a pre-release for a tag such as `v0.1.0-beta.1`). The Linux packaging
+  workflow now keeps its packages as artifacts. The Windows build accepts a pre-release version
+  and uses its numeric part as the MSI version.
+
+### Changed
+
+- Dependabot also updates the hash-pinned zizmor requirement. AGENTS.md lists the pins
+  it cannot bump (container image digests, cargo-deny, rustup-init, `RUST_STABLE`) and
+  says to move each version with its checksum.
+- NOTICE names the copied zizmor requirements file, `rust-setup.sh` and
+  `fuzz-smoke.sh`, matching PROVENANCE.md.
+- The allowed crate licences live in `.github/scripts/crate-policies.py`. The licence
+  check, cargo-deny and the MSRV job read it, and it checks that each crate's licence
+  files match the root texts for its SPDX expression.
+- `docs/design.md` links the development plan and records that conversion stays
+  CPU-only. The open question about reopening GPU offload is removed.
+- Each crate directory carries the licence text it will be published with:
+  `LICENSE-MIT` and `LICENSE-APACHE` for the MIT OR Apache-2.0 crates, `COPYING` for
+  the GPL-3.0-or-later crates. The copies match the texts at the repository root.
+- Playback keys (#92): one keymap table (`crates/dsdamp-cli/keymap.toml`) drives the command
+  line and the help text, and lists the terminal UI and the skin window for when they are
+  built. The command line keeps `b` previous, `s` stop and `f`/`r` seek 10 s, and gains `z`
+  previous, `v` stop, `x` play and `c` pause. `R` cycles repeat and `S` toggles shuffle.
+  Space then Enter toggles pause. No audio output changes.
+- Network outputs (Sonos, Cast): hardened input handling. Device text is bounded and has control
+  characters removed; description and coordinator URLs are checked; discovery runs in parallel
+  under one deadline; the media server limits head time and connections per peer; track files
+  live in a private per-run directory. No audio output changes.
+- Contributors: closing an issue removes its `status:` label, so a status search lists only
+  open work. A merged pull request that finishes an issue is named in the closing comment.
+  An issue that stays open says what remains, and its status is `blocked` or `fixed on main`
+  rather than `ready`.
+- Contributors: changelog entries are now fragments in `changelog.d/` (one file per entry,
+  `<issue>.<section>.md`), folded into `CHANGELOG.md` by the release pull request, so pull
+  requests no longer conflict on `CHANGELOG.md`. CI checks that a code change adds one.
+- Sonos and Cast start a track once its first two seconds are encoded, instead of after the
+  whole track (#129). The rest streams to the speaker while it is encoded; a request for part
+  of the file waits until it is complete. An encoder failure after the start ends the track
+  with an error, and skipping cancels the encode.
+- The played formats are unchanged: DSF and DFF at DSD64, WAV and FLAC. An SACD image is not opened. Other formats surveyed on 20 December 2026 stay out until a decoder passes the crate notes.
+- CI: the workflows behind the required checks (`ci`, `msrv`, `cargo-deny`, `zizmor`,
+  `codeql`) also run for the merge queue (`merge_group`), so a queue can replace the rule that
+  every branch be up to date with `main`. AGENTS.md says how to merge through the queue.
+- CI: the macOS and Windows test jobs run in the merge queue and on `main`, not on every pull
+  request push; on a pull request a stand-in job reports their check names as passed. The
+  organisation's macOS and Windows runners are few.
+
+### Fixed
+
+- An unreachable output stops the queue once (#94). The player reports that and stays
+  on the current track, instead of failing every later entry. A file that cannot be
+  read is still skipped. No audio output changes.
+- Sonos and Cast check that the speaker can be reached before encoding a track (#94).
+  A failed connection, TLS handshake or timeout stops the queue once. A speaker that
+  answers and then refuses the track, or sends a reply the player does not accept,
+  fails that track only. No audio output changes.
+- Sinc resampler THD (#111): the windowed-sinc backend builds its coefficients and accumulates the 256-tap kernel in `f64`, then stores `f32`. The window (squared Blackman-Harris), the length and the cubic phase-table interpolation are unchanged. dsd-measure 0.1.3, gate profile, 44,100 Hz to 48,000 Hz. Before: THD -151.298 dB (FFT -156.715 dB, +5.418 dB, repeatability 1.5 dB). After: THD -158.913 dB (-2.197 dB against the FFT). SINAD 133.840 dB to 137.251 dB, A-weighted THD+N -136.005 dB to -138.952 dB, peak SINAD 128.350 dB to 129.072 dB. Dynamic range, both noise figures, gain error and the lowest level stay on the FFT figures. The worst alias image stays at -165.7 dB. Gapless and seek are unchanged.
+- Seeking while the output callback is slow or stalled no longer discards the audio decoded
+  after the seek. The callback drops only samples committed before the seek (atomics, no lock
+  or allocation on the callback) and keeps samples pushed after that mark. The seek still waits
+  at most 250 ms for a prompt callback, then continues. When the callback runs within that
+  wait, the played audio is unchanged.
+- Cast (#95): when the receiver app quits (idle timeout, another sender), its transport id and
+  media session are dropped, so the next track launches the app again instead of loading to
+  the dead session and timing out.
+- Sonos (#99): a speaker's zone group reply is followed only to a coordinator that discovery
+  found (same UUID and address); otherwise commands go to the speaker itself.
+- PCM source length bound (#100): `PcmSource::read` stops at `TrackInfo::frames` so a FLAC file
+  holding audio frames past its STREAMINFO sample count stops at the header's stated length
+  instead of running past its reported duration, and `fuzz/fuzz_targets/source_read.rs` asserts
+  this bound. Files whose STREAMINFO states 0 (unknown length) still play to the end because
+  `dsd2pcm` counts their frames on open. Valid files are unaffected.
+- The `resampler_rate` fuzz target builds again: it widened a `usize` to `u128` with
+  `u128::from`, which does not exist. It now widens the frame count's original `u8`.
+

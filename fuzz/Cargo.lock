@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "dsdamp-control"
-version = "0.0.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "dsdamp-engine",
  "dsdamp-sink",
@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "dsdamp-engine"
-version = "0.0.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "audioadapter-buffers",
  "dsd2pcm",
@@ -182,7 +182,7 @@ dependencies = [
 
 [[package]]
 name = "dsdamp-net"
-version = "0.0.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "rtrb",
  "thiserror",
@@ -190,9 +190,10 @@ dependencies = [
 
 [[package]]
 name = "dsdamp-netout"
-version = "0.0.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "dsdamp-engine",
+ "dsdamp-sink",
  "libflac-sys",
  "mdns-sd",
  "rustls",
@@ -202,7 +203,7 @@ dependencies = [
 
 [[package]]
 name = "dsdamp-sink"
-version = "0.0.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "rtrb",
  "thiserror",
@@ -210,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "dsdamp-skin"
-version = "0.0.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "ab_glyph_rasterizer",
  "image",
