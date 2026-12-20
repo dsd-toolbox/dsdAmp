@@ -86,22 +86,57 @@ The main window's kHz figure is the source rate (`encoding`), its channel figure
 
 ## Version 2
 
-The equalizer and the visualiser are the next version. They are not in version 1.
+Version 2 adds the equalizer and the visualiser. Version 1 commands and fields keep their
+meaning.
 
-The equalizer will be on or off, a preamp, ten bands (60, 170, 310, 600, 1 000, 3 000,
-6 000, 12 000, 14 000 and 16 000 Hz) and built-in presets. Gains are decibels, clamped, and
-smoothed the same way as volume. Off, or every gain at zero, skips the filters. The same
-`gain_applied` rule as volume: PCM and conversion only. The callback will clip to full scale
-when a boost would pass it. Presets are not files.
+### Equalizer
 
-The visualiser will not be a `State` field. The callback will append a decimated, fixed-size
-rolling window (about 50 ms, allocated when the stream opens) and publish it with atomics.
-No lock and no allocation on that path. A front end will poll `Session::visualiser` at its
-own frame rate and receive the latest samples plus band levels computed on the caller
-thread. Native DSD will publish no frames.
+| Command | Effect |
+|---|---|
+| `SetEqEnabled(bool)` | On or off. The gains are kept while it is off. |
+| `SetPreamp(f32)` | Decibels, clamped to `-12..=12`. Not a number is ignored. |
+| `SetEqBand { band, db }` | One band. `band` `0` is 60 Hz, then 170, 310, 600, 1 000, 3 000, 6 000, 12 000, 14 000 and 16 000 Hz. An unknown band is ignored. The same clamp as the preamp. |
+| `SetEqPreset(Preset)` | `Flat`, `Rock`, `Pop`, `Jazz` or `Classical`. Sets the ten bands and turns the equalizer on. The preamp is unchanged. |
 
-A second opinion on this split disagreed with an unsmoothed callback gain, with a volume
-floor that never reaches silence, with deriving bit rate from the file size, and with
-calling one version finished before the equalizer exists. Version 1 follows that: the ramp
-snaps to the target, mute is separate from the floor, bit rate comes from the encoding, and
-version 2 is the equalizer and the visualiser.
+`State.equalizer` is `on`, `preamp_db` and `bands_db`. The default is off and every gain at
+0 dB.
+
+The curves, in decibels from the lowest band, are dsdamp's own:
+
+| Preset | Bands |
+|---|---|
+| Flat | 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 |
+| Rock | 4, 3, 1, −1, −1, 1, 3, 4, 4, 3 |
+| Pop | 3, 2, 0, 0, 1, 2, 3, 2, 1, 0 |
+| Jazz | 2, 1, 1, 0, 0, 0, 1, 2, 2, 1 |
+| Classical | 1, 0, 0, 0, 0, 0, 1, 2, 3, 3 |
+
+Off, or every gain at 0 dB including the preamp, skips the filters and does not clip. That
+path stays bit-exact at unity volume. Any other gain is smoothed over about 20 ms and then
+snaps, the same idea as volume. A band at 0 dB is skipped exactly. The preamp is a gain in
+front of the filters; 0 dB is not multiplied. The callback clips to full scale only on
+frames it actually filters or boosts.
+
+Availability is `gain_applied`, the same flag as volume: PCM and conversion only. Native
+DSD pass-through and a network speaker keep the settings and do not apply them. The first
+two channels are filtered. Any further channel follows volume only. There is no boost past
++12 dB per band and +12 dB of preamp.
+
+### Visualiser
+
+The visualiser is not a `State` field. `Session::visualiser` returns the latest samples and
+16 log-spaced band levels. The callback writes a fixed window of 2 048 decimated frames,
+about 50 ms, into storage allocated when the stream is created. It uses atomics. It does not
+allocate and it does not lock. Levels are computed on the caller thread when the front end
+polls, at the front end's own rate. Each level is the louder channel at that band, so a
+left and right signal that would cancel if summed still shows. Native DSD publishes no
+frames, so the result is empty.
+A stopped player is empty too.
+
+A second opinion on the earlier split disagreed with an unsmoothed callback gain, with a
+volume floor that never reaches silence, with deriving bit rate from the file size, and with
+calling one version finished before the equalizer exists. The ramp snaps to the target, mute
+is separate from the floor, bit rate comes from the encoding, and the equalizer and the
+visualiser are this version. Equalizer gains ramp and then snap, and the callback clips
+only while it is shaping, because a one-pole smoother never gets back to a bit-exact bypass
+and an unsmoothed coefficient swap can ring.

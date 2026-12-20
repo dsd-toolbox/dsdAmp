@@ -4,9 +4,11 @@
 //! The engine asks a [`PcmSink`] for a stream with [`PcmSink::open`]. The sink answers with
 //! the rate and channel count it will really play ([`StreamInfo`]); the engine converts to
 //! that and pushes samples into [`PcmStream::producer`]. The output side only copies whole
-//! frames out of the ring with [`fill`]: no allocation, no locks, no I/O. At unity gain it does
-//! not multiply. Any other gain multiplies in place, still with no allocation and no locks. It counts the
-//! frames it played and the callbacks the ring ran dry in, and outputs silence while paused.
+//! frames out of the ring with [`fill`]: no allocation, no locks, no I/O. At unity gain, with
+//! the equalizer off or every band at 0 dB, it does not multiply. Any other gain multiplies in
+//! place, still with no allocation and no locks. A decimated visualiser window is stored the
+//! same way. It counts the frames it played and the callbacks the ring ran dry in, and outputs
+//! silence while paused.
 //! A seek marks the samples already committed; [`fill`] drops only that prefix, so samples
 //! pushed after the mark stay even when the callback runs late.
 
@@ -15,7 +17,11 @@ use rtrb::{Consumer, Producer, RingBuffer};
 #[cfg(test)]
 use std::cell::Cell;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
+
+mod eqvis;
+
+pub use eqvis::{EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB, EqSettings, LEVEL_BANDS, Visualiser};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -112,6 +118,26 @@ pub struct Shared {
     enabled: AtomicBool,
     /// Even while the gain words are stable, odd while a gain write is in progress.
     generation: AtomicU64,
+    /// Equalizer decibel step per frame.
+    eq_step: AtomicU32,
+    target_preamp: AtomicU32,
+    current_preamp: AtomicU32,
+    target_band: [AtomicU32; eqvis::EQ_BANDS],
+    current_band: [AtomicU32; eqvis::EQ_BANDS],
+    cos_w: [AtomicU32; eqvis::EQ_BANDS],
+    alpha: [AtomicU32; eqvis::EQ_BANDS],
+    band_ok: AtomicU16,
+    z1: [AtomicU32; eqvis::EQ_BANDS * 2],
+    z2: [AtomicU32; eqvis::EQ_BANDS * 2],
+    vis_on: AtomicBool,
+    vis_gen: AtomicU64,
+    vis_hop: AtomicU32,
+    vis_phase: AtomicU32,
+    vis_pos: AtomicU32,
+    vis_filled: AtomicU32,
+    vis_rate: AtomicU32,
+    vis_channels: AtomicU32,
+    vis: Vec<AtomicU32>,
 }
 
 impl Default for Shared {
@@ -134,6 +160,25 @@ impl Default for Shared {
             step: AtomicU32::new(one),
             enabled: AtomicBool::new(true),
             generation: AtomicU64::new(0),
+            eq_step: AtomicU32::new((eqvis::EQ_MAX_DB - eqvis::EQ_MIN_DB).to_bits()),
+            target_preamp: AtomicU32::new(0),
+            current_preamp: AtomicU32::new(0),
+            target_band: eqvis::blank_band_words(),
+            current_band: eqvis::blank_band_words(),
+            cos_w: eqvis::blank_band_words(),
+            alpha: eqvis::blank_band_words(),
+            band_ok: AtomicU16::new(0),
+            z1: eqvis::blank_delay_words(),
+            z2: eqvis::blank_delay_words(),
+            vis_on: AtomicBool::new(false),
+            vis_gen: AtomicU64::new(0),
+            vis_hop: AtomicU32::new(0),
+            vis_phase: AtomicU32::new(0),
+            vis_pos: AtomicU32::new(0),
+            vis_filled: AtomicU32::new(0),
+            vis_rate: AtomicU32::new(0),
+            vis_channels: AtomicU32::new(0),
+            vis: eqvis::blank_meter(),
         }
     }
 }
@@ -207,6 +252,27 @@ impl Shared {
     pub fn configure_ramp(&self, rate: u32) {
         let step = 1.0 / ((rate.max(1) as f32) * 0.020);
         self.step.store(step.to_bits(), Ordering::Relaxed);
+        eqvis::configure(self, rate);
+    }
+
+    /// Snaps the equalizer to `eq`. Zero decibels skips that stage.
+    pub fn install_eq(&self, eq: EqSettings) {
+        eqvis::write_eq(self, eq, true);
+    }
+
+    /// Aims the equalizer at `eq`. The callback ramps toward it.
+    pub fn retarget_eq(&self, eq: EqSettings) {
+        eqvis::write_eq(self, eq, false);
+    }
+
+    /// Publishes or hides the visualiser window. The storage stays allocated.
+    pub fn set_meter(&self, on: bool) {
+        self.vis_on.store(on, Ordering::Relaxed);
+    }
+
+    /// The latest visualiser window, with band levels computed here (not in the callback).
+    pub fn copy_visualiser(&self) -> Visualiser {
+        eqvis::read_visualiser(self)
     }
 
     /// Snaps the stream to `gain` now. A callback already inside [`fill`] will not write a
@@ -307,33 +373,51 @@ thread_local! {
     static SHAPED_CALLS: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Multiplies copied frames by the current gain. Unity returns without multiplying. No
-/// allocation and no locks.
+struct GainNow {
+    target_vol: f32,
+    target_left: f32,
+    target_right: f32,
+    current_vol: f32,
+    current_left: f32,
+    current_right: f32,
+    step: f32,
+}
+
+fn gain_idle(gain: &GainNow) -> bool {
+    unity_bits(gain.target_vol)
+        && unity_bits(gain.target_left)
+        && unity_bits(gain.target_right)
+        && unity_bits(gain.current_vol)
+        && unity_bits(gain.current_left)
+        && unity_bits(gain.current_right)
+}
+
+/// Multiplies copied frames by the current gain and, when a band or the preamp is away from
+/// 0 dB, the equalizer. Unity returns without multiplying. No allocation and no locks.
 fn shape(shared: &Shared, channels: usize, out: &mut [f32]) {
     if out.is_empty() || channels == 0 {
         return;
     }
     let mut spins = 0u8;
-    let (targets, mut current, step, generation) = loop {
+    let (mut gain, mut eq, generation) = loop {
         let generation = shared.generation.load(Ordering::Acquire);
         if generation % 2 == 0 {
-            let targets = (
-                f32::from_bits(shared.target_vol.load(Ordering::Relaxed)),
-                f32::from_bits(shared.target_left.load(Ordering::Relaxed)),
-                f32::from_bits(shared.target_right.load(Ordering::Relaxed)),
-            );
-            let current = (
-                f32::from_bits(shared.current_vol.load(Ordering::Relaxed)),
-                f32::from_bits(shared.current_left.load(Ordering::Relaxed)),
-                f32::from_bits(shared.current_right.load(Ordering::Relaxed)),
-            );
-            let step = f32::from_bits(shared.step.load(Ordering::Relaxed));
+            let gain = GainNow {
+                target_vol: f32::from_bits(shared.target_vol.load(Ordering::Relaxed)),
+                target_left: f32::from_bits(shared.target_left.load(Ordering::Relaxed)),
+                target_right: f32::from_bits(shared.target_right.load(Ordering::Relaxed)),
+                current_vol: f32::from_bits(shared.current_vol.load(Ordering::Relaxed)),
+                current_left: f32::from_bits(shared.current_left.load(Ordering::Relaxed)),
+                current_right: f32::from_bits(shared.current_right.load(Ordering::Relaxed)),
+                step: f32::from_bits(shared.step.load(Ordering::Relaxed)),
+            };
+            let eq = eqvis::load_eq(shared);
             let enabled = shared.enabled.load(Ordering::Relaxed);
             if shared.generation.load(Ordering::Acquire) == generation {
                 if !enabled {
                     return;
                 }
-                break (targets, current, step, generation);
+                break (gain, eq, generation);
             }
         }
         spins += 1;
@@ -342,37 +426,40 @@ fn shape(shared: &Shared, channels: usize, out: &mut [f32]) {
         }
         std::hint::spin_loop();
     };
-    if unity_bits(targets.0)
-        && unity_bits(targets.1)
-        && unity_bits(targets.2)
-        && unity_bits(current.0)
-        && unity_bits(current.1)
-        && unity_bits(current.2)
-    {
+    if gain_idle(&gain) && eqvis::eq_idle(&eq) {
         return;
     }
     #[cfg(test)]
     SHAPED_CALLS.with(|calls| calls.set(calls.get() + 1));
-    let frames = out.len() / channels;
-    for frame in 0..frames {
-        current.0 = approach(current.0, targets.0, step);
-        current.1 = approach(current.1, targets.1, step);
-        current.2 = approach(current.2, targets.2, step);
-        let base = frame * channels;
-        out[base] *= current.1;
-        if channels > 1 {
-            out[base + 1] *= current.2;
-        }
-        if channels > 2 && !unity_bits(current.0) {
-            for sample in &mut out[base + 2..base + channels] {
-                *sample *= current.0;
-            }
-        }
+    if !eqvis::eq_idle(&eq) {
+        eqvis::apply_eq(shared, generation, &mut eq, channels, out);
+    }
+    if !gain_idle(&gain) {
+        apply_volume(&mut gain, channels, out);
     }
     if shared.generation.load(Ordering::Acquire) == generation {
-        shared.current_vol.store(current.0.to_bits(), Ordering::Relaxed);
-        shared.current_left.store(current.1.to_bits(), Ordering::Relaxed);
-        shared.current_right.store(current.2.to_bits(), Ordering::Relaxed);
+        shared.current_vol.store(gain.current_vol.to_bits(), Ordering::Relaxed);
+        shared.current_left.store(gain.current_left.to_bits(), Ordering::Relaxed);
+        shared.current_right.store(gain.current_right.to_bits(), Ordering::Relaxed);
+    }
+}
+
+fn apply_volume(gain: &mut GainNow, channels: usize, out: &mut [f32]) {
+    let frames = out.len() / channels;
+    for frame in 0..frames {
+        gain.current_vol = approach(gain.current_vol, gain.target_vol, gain.step);
+        gain.current_left = approach(gain.current_left, gain.target_left, gain.step);
+        gain.current_right = approach(gain.current_right, gain.target_right, gain.step);
+        let base = frame * channels;
+        out[base] *= gain.current_left;
+        if channels > 1 {
+            out[base + 1] *= gain.current_right;
+        }
+        if channels > 2 && !unity_bits(gain.current_vol) {
+            for sample in &mut out[base + 2..base + channels] {
+                *sample *= gain.current_vol;
+            }
+        }
     }
 }
 
@@ -402,6 +489,7 @@ pub fn fill(ring: &mut Consumer<f32>, shared: &Shared, channels: usize, out: &mu
             chunk.commit_all();
             shared.consumed.fetch_add(samples as u64, Ordering::Release);
             shape(shared, channels, &mut out[..samples]);
+            eqvis::tap(shared, channels, &out[..samples]);
         }
     }
     out[samples..].fill(0.0);

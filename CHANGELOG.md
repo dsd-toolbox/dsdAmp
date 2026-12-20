@@ -48,6 +48,17 @@ every change to output is listed here with its measured effect.
 
 ### Added
 
+- Control API version 2 (#114): equalizer (on, preamp, ten bands, five built-in presets) and a
+  visualiser tap. Both are PCM and conversion only; native DSD pass-through and network
+  speakers keep the settings and do not apply them. Off, or every equalizer gain at 0 dB,
+  skips the filters, so the default path (equalizer off, 0 dB, centre, mute off) still copies
+  samples without multiplying and the resampler quality gate was not re-run. Any other
+  equalizer gain ramps for about 20 ms, then snaps, and the callback clips to full scale only
+  on frames it shapes. The visualiser is not part of `State`: the callback stores a decimated
+  window of 2 048 frames (about 50 ms, allocated when the stream opens) with atomics and
+  without allocating or locking, and `Session::visualiser` computes 16 band levels on the
+  caller thread. The contract is `docs/control-api.md`.
+
 - Control API version 1 (#114): `PlayIndex`, `Enqueue`, `Remove` and `Move` edit the queue
   without restarting the current entry. `SetVolume` (−80 to 0 dB), `SetBalance`, `SetMute`,
   shuffle and repeat. `TrackInfo` gains `bit_depth` and `bit_rate_bps`. `State` reports

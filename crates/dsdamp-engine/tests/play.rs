@@ -4,7 +4,9 @@
 use dsd2pcm::dsf::DsfWriter;
 use dsd2pcm::io::DsdWrite as _;
 use dsd2pcm::wav::{WavFormat, WavWriter};
-use dsdamp_engine::player::{Command, Event, Player, Repeat, Status, VOLUME_MAX_DB, VOLUME_MIN_DB};
+use dsdamp_engine::player::{
+    Command, EQ_MAX_DB, EQ_MIN_DB, Event, Player, Preset, Repeat, Status, VOLUME_MAX_DB, VOLUME_MIN_DB,
+};
 use dsdamp_engine::renderer::{Delivery, LocalRenderer, MixerResampling, OutputInfo, Renderer};
 use dsdamp_engine::source::{self, Container, Encoding, Source};
 use dsdamp_sink::pcm::{NullSink, Pace, PcmSink, PcmStream, Shared, StreamInfo, StreamSpec, fill, ring_for};
@@ -989,4 +991,91 @@ impl Renderer for DsdDelivery {
     fn set_gain(&mut self, gain: dsdamp_sink::pcm::Gain, snap: bool) {
         self.inner.set_gain(gain, snap);
     }
+}
+
+#[test]
+fn equalizer_commands_round_trip_and_a_zero_curve_is_bit_exact() {
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::RealTime)))).unwrap();
+    let events = player.subscribe();
+    assert!(!player.state().equalizer.on);
+    assert_eq!(player.state().equalizer.preamp_db, 0.0);
+    player.send(Command::SetPreamp(f32::NAN)).unwrap();
+    player.send(Command::SetPreamp(40.0)).unwrap();
+    wait_status(&events, |s| s.equalizer.preamp_db == EQ_MAX_DB);
+    player.send(Command::SetEqBand { band: 2, db: -40.0 }).unwrap();
+    wait_status(&events, |s| s.equalizer.bands_db[2] == EQ_MIN_DB);
+    player.send(Command::SetEqBand { band: 30, db: 3.0 }).unwrap();
+    player.send(Command::SetEqEnabled(false)).unwrap();
+    wait_status(&events, |s| !s.equalizer.on && s.equalizer.bands_db[2] == EQ_MIN_DB);
+    assert_eq!(player.state().equalizer.bands_db.iter().filter(|db| **db != 0.0).count(), 1);
+    player.send(Command::SetEqPreset(Preset::Rock)).unwrap();
+    wait_status(&events, |s| s.equalizer.on && s.equalizer.bands_db == Preset::Rock.bands());
+    assert_eq!(player.state().equalizer.preamp_db, EQ_MAX_DB);
+    player.send(Command::SetEqPreset(Preset::Flat)).unwrap();
+    wait_status(&events, |s| s.equalizer.on && s.equalizer.bands_db.iter().all(|db| *db == 0.0));
+    assert_eq!(player.state().equalizer.preamp_db, EQ_MAX_DB);
+    drop(player);
+
+    let dir = scratch("eq");
+    let wav = dir.join("sine.wav");
+    write_wav_sine(&wav, 44_100, 440.0, 0, 4_000);
+    let unity = capture(&wav, |_| {});
+    let flat = capture(&wav, |player| {
+        player.send(Command::SetEqEnabled(true)).unwrap();
+    });
+    assert_eq!(unity, flat);
+    let quiet = capture(&wav, |player| {
+        player.send(Command::SetEqEnabled(true)).unwrap();
+        player.send(Command::SetPreamp(-6.0)).unwrap();
+    });
+    let scale = 10f32.powf(-6.0 / 20.0);
+    let mut compared = 0;
+    for (full, scaled) in unity.iter().zip(quiet.iter()) {
+        if full.abs() > 1e-3 {
+            assert!((scaled / full - scale).abs() < 1e-3, "{scaled} / {full}");
+            compared += 1;
+        }
+    }
+    assert!(compared > 100, "only compared {compared} samples");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn visualiser_follows_pcm_and_dsd_publishes_nothing() {
+    let dir = scratch("vis");
+    let wav = dir.join("sine.wav");
+    write_wav_sine(&wav, 44_100, 440.0, 0, 88_200);
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::RealTime)))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![wav.clone()])).unwrap();
+    wait_status(&events, |s| s.status == Status::Playing && s.gain_applied);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut vis = player.visualiser();
+    while Instant::now() < deadline {
+        vis = player.visualiser();
+        if vis.levels.iter().any(|level| *level > 0.01) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!vis.samples.is_empty(), "no visualiser frames");
+    assert!(vis.levels.iter().any(|level| *level > 0.01), "{:?}", vis.levels);
+    assert!(vis.rate > 0);
+    drop(player);
+
+    let player =
+        Player::spawn(Box::new(DsdDelivery { inner: LocalRenderer::new(NullSink::new(Pace::RealTime)) }))
+            .unwrap();
+    let events = player.subscribe();
+    player.send(Command::SetPreamp(6.0)).unwrap();
+    player.send(Command::SetEqPreset(Preset::Classical)).unwrap();
+    player.send(Command::Open(vec![wav])).unwrap();
+    wait_status(&events, |s| s.status == Status::Playing && !s.gain_applied);
+    std::thread::sleep(Duration::from_millis(200));
+    let state = player.state();
+    assert!(state.equalizer.on);
+    assert_eq!(state.equalizer.preamp_db, 6.0);
+    assert_eq!(state.equalizer.bands_db, Preset::Classical.bands());
+    assert!(player.visualiser().samples.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
 }
