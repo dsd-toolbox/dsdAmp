@@ -3,6 +3,7 @@
 //! equal to the GUI: it holds no playback logic, it sends commands and draws state.
 
 mod keys;
+mod mpd_cmd;
 mod tui;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -57,6 +58,22 @@ enum Cmd {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
+    /// Listen for another app that speaks the MPD text protocol.
+    /// The default bind is the loopback interface. `--root` is the only directory it can add.
+    Mpd {
+        /// Where this machine plays. The other app does not open a device of its own.
+        #[arg(long, short, value_enum, default_value_t = Output::Null)]
+        output: Output,
+        /// The room or device name, for `--output sonos` or `--output cast`.
+        #[arg(long, short)]
+        device: Option<String>,
+        /// `host:port`. Default `127.0.0.1:6600`.
+        #[arg(long, default_value = "127.0.0.1:6600")]
+        bind: String,
+        /// The library directory. `add` and `lsinfo` cannot leave it.
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -80,6 +97,7 @@ fn main() -> ExitCode {
         Cmd::Tui { output, device, files } => tui_session(output, device.as_deref(), files),
         Cmd::Speakers => speakers(),
         Cmd::Info { files } => info(&files),
+        Cmd::Mpd { output, device, bind, root } => mpd(output, device.as_deref(), &bind, root.as_deref()),
     };
     match r {
         Ok(code) => code,
@@ -134,6 +152,16 @@ fn speakers() -> Result<ExitCode, Box<dyn std::error::Error>> {
         writeln!(out, "upnp\t{}\t{}\t{}", d.name, d.model, d.authority)?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn mpd(
+    output: Output,
+    device: Option<&str>,
+    bind: &str,
+    root: Option<&std::path::Path>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let session = Session::start(renderer(output, device)?)?;
+    mpd_cmd::serve(session, bind, root)
 }
 
 fn play(
