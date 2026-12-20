@@ -178,7 +178,9 @@ and no checksum.
 **Verdict: hold.** Do not add 0.6.1. WAV and FLAC stay on dsd2pcm. A later release is in range
 only once it fixes the known panics on hostile input and the unbounded Vorbis allocation
 ([630](https://github.com/pdeljanov/Symphonia/issues/630)). Checking a size before decode does
-not stop one allocation large enough to abort the process.
+not stop one allocation large enough to abort the process. Checked again on 20 December 2026:
+the issues below are still open, the crate is still not a dependency, and the feature verdicts
+are in the format survey that follows this note.
 
 **Licence.** MPL-2.0, already allowed by `deny.toml`. [crates.io](https://crates.io/crates/symphonia/0.6.1).
 
@@ -238,6 +240,54 @@ ISO MP4 are off by default.
 
 **Evidence.** [Repository](https://github.com/pdeljanov/Symphonia) ·
 [0.6.1](https://crates.io/crates/symphonia/0.6.1)
+
+## Formats surveyed on 20 December 2026
+
+**Verdict: add nothing.** Playback stays DSF, DFF at DSD64 (converted to PCM by dsd2pcm), WAV
+and FLAC. The decision and the follow-up issues are
+[issue 134](https://github.com/dsd-toolbox/dsdAmp/issues/134). A second opinion agreed, including
+not taking `ape-decoder` 0.3.2: denying `unsafe` and shipping fuzz targets does not prove a bound
+on allocation.
+
+Symphonia 0.6.1 is still the latest release (13 August 2026). Confirmed still open that day:
+Vorbis allocation of about 18 GB ([630](https://github.com/pdeljanov/Symphonia/issues/630)),
+Vorbis panics ([659](https://github.com/pdeljanov/Symphonia/issues/659),
+[658](https://github.com/pdeljanov/Symphonia/issues/658),
+[622](https://github.com/pdeljanov/Symphonia/issues/622)), RIFF overflows
+([650](https://github.com/pdeljanov/Symphonia/issues/650),
+[657](https://github.com/pdeljanov/Symphonia/issues/657)), ADPCM out of bounds
+([674](https://github.com/pdeljanov/Symphonia/issues/674)), CAF overflow
+([676](https://github.com/pdeljanov/Symphonia/issues/676)), MKV `FlagDefault`
+([678](https://github.com/pdeljanov/Symphonia/issues/678)), MP3 without Xing, Info or VBRI cut
+short ([638](https://github.com/pdeljanov/Symphonia/issues/638)). Fuzzing is still
+[149](https://github.com/pdeljanov/Symphonia/issues/149). Licence MPL-2.0, no `unsafe` in the
+published sources, MSRV 1.85. The hold is the panics and the allocation, not the licence.
+
+| Format | Crate | Verdict | Why |
+|---|---|---|---|
+| AAC-LC | symphonia `aac` | later | Perceptual-noise fix is on main, not in 0.6.1. iTunSMPB is not implemented. [135](https://github.com/dsd-toolbox/dsdAmp/issues/135) |
+| ALAC | symphonia `alac` | later | Same release hold. ISO MP4 does not do gapless. [136](https://github.com/dsd-toolbox/dsdAmp/issues/136) |
+| MP1, MP2, MP3 | symphonia `mp1` `mp2` `mp3` | later | [638](https://github.com/pdeljanov/Symphonia/issues/638) is open data loss. [137](https://github.com/dsd-toolbox/dsdAmp/issues/137) |
+| Vorbis | symphonia `vorbis` | later | [630](https://github.com/pdeljanov/Symphonia/issues/630) and the panics above. `lewton` 0.10.2 was last updated January 2021 and is not a replacement. [138](https://github.com/dsd-toolbox/dsdAmp/issues/138) |
+| ADPCM | symphonia `adpcm` | later | [674](https://github.com/pdeljanov/Symphonia/issues/674). [139](https://github.com/dsd-toolbox/dsdAmp/issues/139) |
+| A-law, mu-law, other PCM | symphonia `pcm` | later | Integer and float WAV stay on dsd2pcm. The rest share the RIFF panics. [140](https://github.com/dsd-toolbox/dsdAmp/issues/140) |
+| MP4 / M4A | symphonia `isomp4` | later | No gapless. Needs AAC or ALAC. [141](https://github.com/dsd-toolbox/dsdAmp/issues/141) |
+| CAF | symphonia `caf` | later | [676](https://github.com/pdeljanov/Symphonia/issues/676). [142](https://github.com/dsd-toolbox/dsdAmp/issues/142) |
+| MKV / WebM | symphonia `mkv` | later | [678](https://github.com/pdeljanov/Symphonia/issues/678). No Opus codec ([8](https://github.com/pdeljanov/Symphonia/issues/8)). [143](https://github.com/dsd-toolbox/dsdAmp/issues/143) |
+| Ogg | symphonia `ogg` | later | Vorbis panics; Opus is [8](https://github.com/pdeljanov/Symphonia/issues/8). The `ogg` crate 0.9.2 does not decode. [144](https://github.com/dsd-toolbox/dsdAmp/issues/144) |
+| AIFF | symphonia `aiff` | later | Same RIFF panics. Not opened today. [145](https://github.com/dsd-toolbox/dsdAmp/issues/145) |
+| WAV | dsd2pcm | already | Do not switch while [650](https://github.com/pdeljanov/Symphonia/issues/650) and [657](https://github.com/pdeljanov/Symphonia/issues/657) are open. |
+| Wave64 | symphonia `wav` | later | Not opened. Same RIFF panics. [146](https://github.com/dsd-toolbox/dsdAmp/issues/146) |
+| Opus | `opus_rs` 0.1.42, `ropus` 0.13.0, `opus-decoder` 0.1.1 | later | `opus_rs` fails RFC 8251 test vector 07 ([restsend/opus-rs#120](https://github.com/restsend/opus-rs/issues/120), no reply since 27 November 2026) and has an open rewrite cleanup. `ropus` (released 19 December 2026) declares Rust 1.88 and uses `unsafe`. `opus-decoder` panics ([TadeuszWolfGang/Rusopus#9](https://github.com/TadeuszWolfGang/Rusopus/issues/9)) and was last published March 2026. All three decode packets, not files. [147](https://github.com/dsd-toolbox/dsdAmp/issues/147) |
+| WavPack, including DSD | `wavicle` 0.2.0, `oxideav-wavpack` 0.0.6 | later | `wavicle` is MPL-2.0, forbids `unsafe`, is fuzzed and bit-exact for PCM, and declares Rust 1.97. It rejects DSD. `oxideav-wavpack` declares Rust 1.95. [148](https://github.com/dsd-toolbox/dsdAmp/issues/148) |
+| Monkey's Audio | `ape-decoder` 0.3.2, `oxideav-ape` 0.0.6 | later | `ape-decoder` is MIT OR Apache-2.0, Rust 1.70, denies `unsafe`, and has fuzz targets. Last release commit 18 March 2026, no issue-response record. `oxideav-ape` declares Rust 1.95 and overflows on a hostile header ([OxideAV/oxideav-ape#8](https://github.com/OxideAV/oxideav-ape/issues/8)). [149](https://github.com/dsd-toolbox/dsdAmp/issues/149) |
+| TTA | `oxideav-tta` 0.0.5 | later | Only pure-Rust TTA crate found. MIT, Rust 1.95, 0.0.x. [150](https://github.com/dsd-toolbox/dsdAmp/issues/150) |
+| SACD ISO | none | not this round | Named in the engine overview and not opened. `scarletbook` is not a dependency. Not one of the candidates above. |
+
+C library bindings were not added. Opus via `opus` 0.4.0 and `opusic-sys` 0.7.9 (November 2026)
+needs a C toolchain and `unsafe` FFI. `audiopus` was last updated April 2021. WavPack via
+`wavpack` 0.4.0 was last published November 2023 and its notes call the binding under-tested.
+`minimp3` and `fdk-aac` have the same kind of cost and do not fix the demuxer panics.
 
 ## ratatui 0.30.2
 
