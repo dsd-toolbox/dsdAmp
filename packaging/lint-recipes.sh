@@ -36,6 +36,11 @@ grep -q 'command: dsdamp-cli' "$tui"
 grep -q 'org.dsdtoolbox.DsdAmp' packaging/flatpak/org.dsdtoolbox.DsdAmp.metainfo.xml
 grep -q 'org.dsdtoolbox.DsdAmp.Tui' packaging/flatpak/org.dsdtoolbox.DsdAmp.Tui.metainfo.xml
 grep -q 'podman run' packaging/flatpak/build.sh
+grep -q 'vol_suffix=' packaging/flatpak/build.sh
+if grep -n 'vol=:' packaging/flatpak/build.sh; then
+    echo "an empty volume option is invalid" >&2
+    exit 1
+fi
 grep -q 'flatpak build "' packaging/flatpak/inside.sh
 grep -q '^flatpak:' Makefile
 if grep -n -- '--user' packaging/flatpak/build.sh packaging/flatpak/inside.sh; then

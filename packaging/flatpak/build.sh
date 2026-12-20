@@ -36,18 +36,19 @@ tar -C "$root" \
 # flatpak-builder runs bubblewrap, which needs mounts a normal container cannot
 # make, so this container is privileged. The host does not need flatpak.
 # :z and label=disable are for SELinux. Podman rejects them when SELinux is off.
+# The suffix stays empty in that case: a trailing colon is an empty option.
 selinux=()
-vol=:
+vol_suffix=
 if command -v getenforce >/dev/null 2>&1 && [[ $(getenforce) != Disabled ]]; then
     selinux=(--security-opt label=disable)
-    vol=:z
+    vol_suffix=:z
 fi
 nice -n 15 podman run --rm \
     --privileged \
     --network host \
     "${selinux[@]}" \
-    -v "$src:/src${vol}" \
-    -v "$out:/out${vol}" \
+    -v "$src:/src${vol_suffix}" \
+    -v "$out:/out${vol_suffix}" \
     "$image" \
     bash /src/packaging/flatpak/inside.sh
 
