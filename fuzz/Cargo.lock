@@ -165,6 +165,7 @@ dependencies = [
  "dsdamp-engine",
  "dsdamp-net",
  "dsdamp-netout",
+ "dsdamp-sink",
  "dsdamp-skin",
  "image",
  "libfuzzer-sys",
