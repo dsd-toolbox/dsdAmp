@@ -8,6 +8,10 @@ every change to output is listed here with its measured effect.
 
 ## Unreleased
 
+### Added
+
+- Network endpoint (#68): `dsdamp-net` (MIT OR Apache-2.0) and `dsdamp-endpoint` (GPL-3.0-or-later). The player sends packed DSD over TCP; the endpoint writes an ALSA device or a capture file and reports buffer underruns and clock underruns separately. Loopback tests compare the capture file with the source. The two-hour stereo DSD256 gigabit run on aarch64 hardware is `scripts/endpoint-soak.sh` and is not part of this change. Protocol version 1 (`docs/net-protocol.md`) is the software contract the tests check; the hardware run can still change it.
+
 ### Fixed
 
 - Seeking while the output callback is slow or stalled no longer discards the audio decoded

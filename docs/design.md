@@ -31,7 +31,8 @@ tests.
 | `dsdamp` | program: the skinned GUI (winit + softbuffer + tiny-skia) | GPL-3.0-or-later | M6a |
 | `dsdamp-skin` | library: `.wsz` skins, pixel-exact drawing and hit-testing (fork of g-amp's `gamp-skin` and `gamp-ui`), size-limited and fuzzed | MIT | M6a, added then |
 | `dsdamp-asio` | library: the ASIO backend, native DSD on Windows | GPL-3.0-or-later | M6b, added then |
-| `dsdamp-net`, `dsdamp-endpoint` | library and program: the network endpoint | MIT OR Apache-2.0; GPL-3.0-or-later | after 1.0 |
+| `dsdamp-net` | library: the endpoint protocol, both roles | MIT OR Apache-2.0 | now; hardware soak still open |
+| `dsdamp-endpoint` | program: ALSA or capture-file endpoint | GPL-3.0-or-later | now; hardware soak still open |
 
 The crates that M0 creates are placeholders, so the CI, the lints and both licence policies
 apply from the first line of code.
@@ -40,6 +41,7 @@ apply from the first line of code.
 
 | Date | Decision | Why |
 |---|---|---|
+| 2026-12-20 | `dsdamp-net` and `dsdamp-endpoint` speak version 1 of the endpoint protocol (`docs/net-protocol.md`). The player sends packed DSD over TCP only within granted credit. The endpoint writes ALSA or a capture file and counts buffer underruns and clock underruns apart. A capture file is the audio taken from the ring; silence (`0x69`) stays on the device. Byte-identical also requires both underrun counts to be zero. Sequence numbers are message indexes (`u64`), not byte offsets. The payload cap is 65536 and the audio in one `Data` message is rounded down to a stride. `ServerHello` carries the capability masks even on reject. `Caps` answers before hello. `Abort` drops the tail and is not a gapless seek. A peer that stays quiet for 5 seconds is closed, including during the preamble. The default listen address is `127.0.0.1:57055`, with no authentication in this version. A review of the first draft disagreed with freezing it before the hardware run; those points are the changes above. The two-hour stereo DSD256 gigabit run on aarch64 hardware is still open (`scripts/endpoint-soak.sh`) and can still move the version number. This version does not wire the protocol into `dsdamp-engine` | The endpoint owns the sink, so its clock is the only clock. The capture file is what CI can compare. The hardware run needs two machines and is not a CI job. |
 | 2026-12-19 | A new repository, `dsd-toolbox/dsdamp`, public, not the empty `dsd-toolbox-app` | The owner decided. dsdamp is its own product; every toolbox repository is public, and CodeQL, Scorecard and rulesets need a public repository on the organisation's plan. |
 | 2026-12-19 | The name is `dsdamp`; the GUI and the CLI/TUI are equal front ends developed side by side over one core | The owner decided, from the lesson of the dsdbox project: one shared core driving every front end is what keeps them at feature parity. |
 | 2026-12-19 | Licence split: libraries MIT OR Apache-2.0; the programs and the ASIO backend GPL-3.0-or-later; enforced by two cargo-deny policies | The owner confirmed. It is the toolbox's own pattern (permissive libraries, GPL sacdfs). Since late 2025 the ASIO SDK is GPL-3.0-or-later or proprietary, so the code built on it must be GPL; keeping it in its own crate leaves every library permissive. The GPL keeps the programs and their derivatives open, while DAC makers and other projects can reuse the libraries. Apache-2.0 is compatible with GPL-3.0 but not GPL-2.0, so the programs take version 3. AGPL is not needed. |
@@ -85,6 +87,7 @@ apply from the first line of code.
 
 ## Open
 
+- The two-hour stereo DSD256 gigabit run of `dsdamp-endpoint` on aarch64 hardware (`scripts/endpoint-soak.sh`) is not done. Version 1 of the protocol can still change after that run.
 - Which DAC and OS pair the S1 feasibility spike uses: no DAC is on hand yet (19 December 2026).
 - The binary name of the terminal front end (`dsdamp-cli` for now).
 - Resampler: CPU of the FFT backend against the sinc backend at 44.1 to 48 kHz. Quality is measured; the sinc THD gap is a failing check.

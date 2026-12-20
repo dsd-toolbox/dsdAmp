@@ -19,7 +19,7 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   then each front end exposes it.
 - **Licence boundary.** Library crates are MIT OR Apache-2.0, except `dsdamp-skin`, which is MIT
   only and keeps g-amp's notice (it is forked from g-amp's MIT crates); the programs (`dsdamp`,
-  `dsdamp-cli`, `dsdamp-quality`, later `dsdamp-endpoint`) and the ASIO backend (`dsdamp-asio`) are
+  `dsdamp-cli`, `dsdamp-quality`, `dsdamp-endpoint`) and the ASIO backend (`dsdamp-asio`) are
   GPL-3.0-or-later. No GPL or LGPL code, tables or coefficients in a library, and no library
   depends on a GPL crate (`deny.toml` enforces it; `deny-programs.toml` checks the GPL crates).
   Which licence is allowed, which config it uses and which texts the crate directory must
