@@ -1,5 +1,5 @@
 #!/bin/bash
-# Binary .deb of dsdamp-cli. Needs Rust >= 1.85, gcc, g++, cmake, make,
+# Binary .deb of dsdamp and dsdamp-cli. Needs Rust >= 1.85, gcc, g++, cmake, make,
 # pkg-config, ALSA headers and dpkg-deb. Ubuntu 24.04's rustc package is older
 # than 1.85, so install a newer Rust first. This is not a Debian archive
 # source package. Writes packaging/dist/dsdamp_<version>-1_<arch>.deb.
@@ -63,26 +63,37 @@ else
     td=$src/target
 fi
 unset CARGO_TARGET_DIR || true
-(cd "$src" && nice -n 15 cargo build --release --offline --locked -p dsdamp-cli --target-dir "$td")
-bin=$td/release/dsdamp-cli
-[[ -x $bin ]] || { echo "deb/build.sh: missing $bin" >&2; exit 1; }
-"$bin" --version | grep -qx "dsdamp-cli $version"
+(cd "$src" && nice -n 15 cargo build --release --offline --locked -p dsdamp-cli -p dsdamp --target-dir "$td")
+gui_bin=$td/release/dsdamp
+cli_bin=$td/release/dsdamp-cli
+[[ -x $gui_bin ]] || { echo "deb/build.sh: missing $gui_bin" >&2; exit 1; }
+[[ -x $cli_bin ]] || { echo "deb/build.sh: missing $cli_bin" >&2; exit 1; }
+"$gui_bin" --version | grep -qx "dsdamp $version"
+"$cli_bin" --version | grep -qx "dsdamp-cli $version"
 if command -v strip >/dev/null; then
-    strip --strip-unneeded "$bin"
+    strip --strip-unneeded "$gui_bin" "$cli_bin"
 fi
 
 depends='libasound2t64 | libasound2'
 if command -v dpkg-shlibdeps >/dev/null; then
-    if dep_line=$(dpkg-shlibdeps -O "$bin" 2>/dev/null); then
+    if dep_line=$(dpkg-shlibdeps -O "$gui_bin" "$cli_bin" 2>/dev/null); then
         depends=${dep_line#shlibs:Depends=}
     fi
 fi
 
 pkg=$work/pkg
-mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/man/man1" \
+mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/applications" \
+    "$pkg/usr/share/icons/hicolor/scalable/apps" "$pkg/usr/share/man/man1" \
     "$pkg/usr/share/metainfo" "$pkg/usr/share/doc/dsdamp"
-install -m 0755 "$bin" "$pkg/usr/bin/dsdamp-cli"
+install -m 0755 "$gui_bin" "$pkg/usr/bin/dsdamp"
+install -m 0755 "$cli_bin" "$pkg/usr/bin/dsdamp-cli"
 gzip -n -9 -c "$root/packaging/dsdamp-cli.1" > "$pkg/usr/share/man/man1/dsdamp-cli.1.gz"
+install -m 0644 "$root/packaging/flatpak/org.dsdtoolbox.DsdAmp.desktop" \
+    "$pkg/usr/share/applications/org.dsdtoolbox.DsdAmp.desktop"
+install -m 0644 "$root/packaging/flatpak/org.dsdtoolbox.DsdAmp.svg" \
+    "$pkg/usr/share/icons/hicolor/scalable/apps/org.dsdtoolbox.DsdAmp.svg"
+install -m 0644 "$root/packaging/flatpak/org.dsdtoolbox.DsdAmp.metainfo.xml" \
+    "$pkg/usr/share/metainfo/org.dsdtoolbox.DsdAmp.metainfo.xml"
 install -m 0644 "$root/packaging/flatpak/org.dsdtoolbox.DsdAmp.Tui.metainfo.xml" \
     "$pkg/usr/share/metainfo/org.dsdtoolbox.DsdAmp.Tui.metainfo.xml"
 install -m 0644 "$root/README.md" "$root/CHANGELOG.md" "$root/COPYING" "$pkg/usr/share/doc/dsdamp/"
@@ -94,13 +105,17 @@ Source: https://github.com/dsd-toolbox/dsdamp
 Files: *
 Copyright: 2026 dsdamp contributors
 License: GPL-3.0-or-later
- The program dsdamp-cli is GPL-3.0-or-later. A copy is installed as
- /usr/share/doc/dsdamp/COPYING.
- The binary is statically linked with crates under their own permissive
+ The programs dsdamp and dsdamp-cli are GPL-3.0-or-later. A copy is
+ installed as /usr/share/doc/dsdamp/COPYING.
+ The binaries are statically linked with crates under their own permissive
  licences, listed in the source tree's Cargo.lock.
 EOF
 
+if command -v desktop-file-validate >/dev/null; then
+    desktop-file-validate "$pkg/usr/share/applications/org.dsdtoolbox.DsdAmp.desktop"
+fi
 if command -v appstream-util >/dev/null; then
+    appstream-util validate-relax --nonet "$pkg/usr/share/metainfo/org.dsdtoolbox.DsdAmp.metainfo.xml"
     appstream-util validate-relax --nonet "$pkg/usr/share/metainfo/org.dsdtoolbox.DsdAmp.Tui.metainfo.xml"
 fi
 
@@ -114,11 +129,13 @@ Section: sound
 Priority: optional
 Installed-Size: ${size}
 Depends: ${depends}
+Recommends: hicolor-icon-theme, libwayland-client0, libxkbcommon0, libx11-6, libxcb1, libx11-xcb1, libxkbcommon-x11-0
 Homepage: https://github.com/dsd-toolbox/dsdamp
-Description: Play DSD and PCM files from the terminal
- The command is dsdamp-cli. It plays DSF, DFF, WAV and FLAC files through
- the system output or a network speaker. DSD is converted to PCM for these
- outputs, and the program says so. This is a pre-release package.
+Description: Play DSD and PCM files in a skinned window or from the terminal
+ Provides the skinned window (dsdamp) and the terminal program (dsdamp-cli).
+ Plays DSF, DFF, WAV and FLAC files through the system output or a network
+ speaker. DSD is converted to PCM for these outputs, and the programs say so.
+ This is a pre-release package.
 EOF
 
 (cd "$pkg" && find usr -type f -print0 | sort -z | xargs -0 md5sum) > "$pkg/DEBIAN/md5sums"
@@ -126,5 +143,12 @@ mkdir -p "$root/packaging/dist"
 out=$root/packaging/dist/dsdamp_${debversion}-1_${arch}.deb
 dpkg-deb --root-owner-group -Zxz --build "$pkg" "$out"
 dpkg-deb -I "$out"
-dpkg-deb -c "$out"
+contents=$(dpkg-deb -c "$out")
+printf '%s\n' "$contents"
+printf '%s\n' "$contents" | grep -q ' \./usr/bin/dsdamp$'
+printf '%s\n' "$contents" | grep -q ' \./usr/bin/dsdamp-cli$'
+printf '%s\n' "$contents" | grep -q ' \./usr/share/applications/org\.dsdtoolbox\.DsdAmp\.desktop$'
+printf '%s\n' "$contents" | grep -q ' \./usr/share/icons/hicolor/scalable/apps/org\.dsdtoolbox\.DsdAmp\.svg$'
+printf '%s\n' "$contents" | grep -q ' \./usr/share/metainfo/org\.dsdtoolbox\.DsdAmp\.metainfo\.xml$'
+printf '%s\n' "$contents" | grep -q ' \./usr/share/metainfo/org\.dsdtoolbox\.DsdAmp\.Tui\.metainfo\.xml$'
 ls -l "$out"

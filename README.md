@@ -9,13 +9,14 @@ dsdamp is a bit-perfect audio player for native DSD up to DSD1024, with real-tim
 and DSD-to-DSD conversion, built on the DSD Toolbox libraries. It has two equal front ends over
 one shared core: a Winamp 2.x-style skinned GUI and a command line with a full-screen terminal UI.
 
-**Status: listenable prototype (milestone L1), in progress.** The command line plays DSF and DFF
-(DSD64, converted to PCM), WAV and FLAC files through the shared core, on the system output
-(Bluetooth included), a Sonos speaker or a Chromecast. Converted audio is labelled
-as converted; nothing here is bit-perfect yet. DSF and DFF above DSD64 are refused, and
-SACD ISO images are not opened. AAC, ALAC, MP1, MP2, MP3, Vorbis, ADPCM, Opus, WavPack,
-Monkey's Audio, TTA, AIFF, CAF, MP4, Ogg, Matroska, Wave64, A-law and mu-law were surveyed
-on 20 December 2026 and are not played. Each verdict is in
+**Status: listenable prototype (milestone L1), in progress.** The command line plays DSF, DFF and
+SACD ISO images (plain DSD and DST-compressed, via `scarletbook`, streamed on the fly through
+the same DSD path as DSF and DFF; stereo by default, `--area multichannel` when the disc carries
+one; converted to PCM only on PCM outputs), WAV and FLAC files through the shared core, on the
+system output (Bluetooth included), a Sonos speaker or a Chromecast. Converted audio is labelled
+as converted; nothing here is bit-perfect yet. DSF and DFF above DSD64 are refused. AAC, ALAC,
+MP1, MP2, MP3, Vorbis, ADPCM, Opus, WavPack, Monkey's Audio, TTA, AIFF, CAF, MP4, Ogg, Matroska,
+Wave64, A-law and mu-law were surveyed on 20 December 2026 and are not played. Each verdict is in
 [the crate notes](docs/crates.md#formats-surveyed-on-20-december-2026) and
 [issue 134](https://github.com/dsd-toolbox/dsdAmp/issues/134).
 
@@ -25,7 +26,7 @@ on 20 December 2026 and are not played. Each verdict is in
 |---|---|---|
 | Linux, macOS, Windows | Built and tested in CI from source; no release yet (0.1 is planned after milestone M3) | [design](docs/design.md) |
 | Linux packages | Fedora RPM, two Flatpaks and a .deb, built in CI, not published | [packaging](docs/packaging.md) |
-| Windows packages | Unsigned MSI and a portable `dsdamp-cli` zip, built nightly, on tags and when started by hand. Not a release, and not signed | [Windows packaging](docs/packaging-windows.md) |
+| Windows packages | Unsigned MSI and a portable zip (`dsdamp.exe` and `dsdamp-cli.exe`), built nightly, on tags and when started by hand. Not a release, and not signed | [Windows packaging](docs/packaging-windows.md) |
 | macOS PCM | Nightly build of `dsdamp-cli` on macos-latest (CoreAudio). Not a release and not a DAC. DoP frames are not in this build yet | [design](docs/design.md) |
 
 Native DSD output will be claimed only for DAC and OS pairs tested on real hardware.
@@ -185,8 +186,9 @@ and down for volume, left and right to seek, M to mute. Volume and the equalizer
 output only. Click the visualiser to switch between the spectrum, the oscilloscope and off.
 The title bar moves the window, and the EQ and PL buttons and the shade buttons open, close
 and roll up the windows. `--skin` loads a classic `.wsz` skin, and `--zoom` sets the
-size (2, Winamp's double size, by default). Playlist text uses the system's Liberation Sans,
-Arial or DejaVu Sans. On Linux it runs on Wayland or X11, loading their libraries at run time.
+size (2, Winamp's double size, by default). Playlist text uses a bundled Liberation Sans font
+(SIL OFL 1.1; `LICENSES/OFL-1.1-LiberationSans.txt`) with system fallback for scripts it lacks.
+On Linux it runs on Wayland or X11, loading their libraries at run time.
 
 ## Documentation
 

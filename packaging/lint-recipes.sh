@@ -16,8 +16,24 @@ grep -q '@RPMVERSION@' packaging/dsdamp.spec
 grep -q '@DATE@' packaging/dsdamp.spec
 grep -q 'dpkg-deb' packaging/deb/build.sh
 grep -q 'make-srpm.sh' .copr/Makefile
+grep -q -- '-p dsdamp-cli -p dsdamp' packaging/dsdamp.spec
+grep -q -- '-p dsdamp-cli -p dsdamp' packaging/deb/build.sh
+grep -q 'org.dsdtoolbox.DsdAmp.desktop' packaging/dsdamp.spec
+grep -q 'org.dsdtoolbox.DsdAmp.desktop' packaging/deb/build.sh
+grep -q 'org.dsdtoolbox.DsdAmp.svg' packaging/dsdamp.spec
+grep -q 'org.dsdtoolbox.DsdAmp.svg' packaging/deb/build.sh
+grep -q 'org.dsdtoolbox.DsdAmp.metainfo.xml' packaging/dsdamp.spec
+grep -q 'org.dsdtoolbox.DsdAmp.metainfo.xml' packaging/deb/build.sh
 grep -q 'org.dsdtoolbox.DsdAmp.Tui.metainfo.xml' packaging/dsdamp.spec
 grep -q 'org.dsdtoolbox.DsdAmp.Tui.metainfo.xml' packaging/deb/build.sh
+grep -q 'desktop-file-validate' packaging/dsdamp.spec
+grep -q 'desktop-file-validate' packaging/deb/build.sh
+grep -q 'hicolor-icon-theme' packaging/dsdamp.spec
+grep -q 'hicolor-icon-theme' packaging/deb/build.sh
+grep -q -- '-p dsdamp-cli -p dsdamp' packaging/windows/build.ps1
+grep -q 'DsdampGui' packaging/windows/dsdamp.wxs
+grep -q 'ProgramMenuFolder' packaging/windows/dsdamp.wxs
+grep -q 'check-release-assets.sh' .github/workflows/release.yml
 
 gui=packaging/flatpak/org.dsdtoolbox.DsdAmp.yml
 tui=packaging/flatpak/org.dsdtoolbox.DsdAmp.Tui.yml
@@ -71,8 +87,14 @@ if grep -n -E 'home\.arpa|/home/|192\.168\.|forgejo' \
     packaging/flatpak/org.dsdtoolbox.DsdAmp.desktop \
     packaging/dsdamp-cli.1 \
     packaging/cargo-offline.toml \
+    packaging/windows/build.ps1 \
+    packaging/windows/dsdamp.wxs \
     docs/packaging.md \
+    docs/packaging-windows.md \
     .github/workflows/packaging.yml \
+    .github/workflows/windows-packaging.yml \
+    .github/workflows/release.yml \
+    .github/scripts/check-release-assets.sh \
     .copr/Makefile; then
     echo "packaging text names a private path or host" >&2
     exit 1
