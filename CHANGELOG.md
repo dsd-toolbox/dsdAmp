@@ -12,6 +12,13 @@ until the release pull request folds them in.
 
 ### Added
 
+- AirPlay 1 (RAOP) output in `dsdamp-netout` (`outputs::airplay` and `dsdamp-cli --output airplay`): discovers `_raop._tcp` receivers over mDNS (sharing the browse helper with Cast), plays 16-bit/44.1 kHz stereo verbatim ALAC frames over RTP/UDP with optional RSA-OAEP-SHA1 and AES-128-CBC (`et=1`) or unencrypted (`et=0`) setup, supports pause (`FLUSH`), resume (`RECORD`), stop (`TEARDOWN`), volume (`SET_PARAMETER`), NTP timing replies, RTCP sync and UDP resend requests, and reports resampling in `OutputInfo`. Receivers requiring passwords or AirPlay 2 / FairPlay pairing are rejected with a clear error. Adds `fuzz/fuzz_targets/airplay_reply.rs`.
+- Headroom, fixed volume and an overload counter (part of #176, control API version 3):
+  `SetHeadroom(db)` lowers DSP paths only (resampled, converted from DSD, or equalized) by up to
+  12 dB. `SetFixedVolume(true)` holds volume and balance at unity for an external preamp, and
+  keeps mute, headroom and the equalizer. The shaped path now clips overs, such as resampler
+  inter-sample peaks, to full scale and counts them. `Session::clipped_samples()` reports the
+  count.
 - Network endpoint (#68): `dsdamp-net` (MIT OR Apache-2.0) and `dsdamp-endpoint` (GPL-3.0-or-later). The player sends packed DSD over TCP; the endpoint writes an ALSA device or a capture file and reports buffer underruns and clock underruns separately. Loopback tests compare the capture file with the source. The two-hour stereo DSD256 gigabit run on aarch64 hardware is `scripts/endpoint-soak.sh` and is not part of this change. Protocol version 1 (`docs/net-protocol.md`) is the software contract the tests check; the hardware run can still change it.
 - Windows packaging (#63): an unsigned per-user MSI and a portable zip of
   `dsdamp-cli`, built on Windows nightly, on `vMAJOR.MINOR.PATCH` tags and
