@@ -23,6 +23,7 @@ as converted; nothing here is bit-perfect yet.
 | Windows packages | Unsigned MSI and a portable `dsdamp-cli` zip, built nightly, on tags and when started by hand. Not a release, and not signed | [Windows packaging](docs/packaging-windows.md) |
 
 Native DSD output will be claimed only for DAC and OS pairs tested on real hardware.
+The pairs, and the software stand-ins that run until then, are the [DAC matrix](docs/dac-matrix.md).
 
 ## Quick start
 
@@ -92,6 +93,7 @@ is Linux only.
 ## Documentation
 
 - [Design and decisions](docs/design.md): the crates, the architecture and each decision with its reason
+- [DAC matrix](docs/dac-matrix.md): which DAC and OS pairs are checked, and what a real DAC still has to show
 - [Network endpoint protocol](docs/net-protocol.md)
 - [Linux packaging](docs/packaging.md): Fedora RPM, Flatpak bundles and a .deb
 - [Windows packaging](docs/packaging-windows.md): unsigned installer and portable zip
