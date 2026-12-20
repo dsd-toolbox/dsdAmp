@@ -1,6 +1,9 @@
 //! Network outputs of [dsdamp](https://github.com/dsd-toolbox/dsdamp): speakers that pull
-//! audio over HTTP while dsdamp controls them.
+//! audio over HTTP while dsdamp controls them, and AirPlay 1 (RAOP) push receivers.
 //!
+//! - [`airplay`]: AirPlay 1 (RAOP) receivers (ALAC 16-bit/44.1 kHz over RTP/UDP with RTSP
+//!   control), as an engine [`Renderer`](dsdamp_engine::renderer::Renderer).
+//! - [`cast`]: Chromecast and other Cast devices, as an engine [`Renderer`](dsdamp_engine::renderer::Renderer).
 //! - [`encode`]: a track to 24-bit FLAC (libFLAC) at a rate the target takes, through the
 //!   engine's source and resampler.
 //! - [`http`]: a small media server for the local network (GET, HEAD, byte ranges, CORS)
@@ -15,11 +18,13 @@
 //! Everything a device sends is untrusted input: size-limited, never panicking, fuzzed
 //! (`fuzz/`).
 
+pub mod airplay;
 pub mod cast;
 pub mod encode;
 pub mod error;
 pub mod flac;
 pub mod http;
+mod mdns;
 pub mod sonos;
 pub mod stream;
 pub mod upnp;

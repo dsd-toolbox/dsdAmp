@@ -29,15 +29,16 @@ enum Cmd {
         /// Where to play.
         #[arg(long, short, value_enum, default_value_t = Output::System)]
         output: Output,
-        /// The device name for `--output sonos`, `--output cast` or `--output upnp`
-        /// (needed when there are several; `dsdamp-cli speakers` lists them).
+        /// The device name for `--output sonos`, `--output cast`, `--output upnp` or
+        /// `--output airplay` (needed when there are several; `dsdamp-cli speakers` lists them).
         #[arg(long, short)]
         device: Option<String>,
         /// DSF, DFF, WAV or FLAC files.
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
-    /// List the Sonos speakers, Cast devices and UPnP renderers on the local network.
+    /// List the Sonos speakers, Cast devices, UPnP renderers and AirPlay receivers on the
+    /// local network.
     Speakers,
     /// Full-screen controls: transport, playlist, format and levels.
     /// Keys are the terminal rows of the keymap. The mouse clicks the transport,
@@ -46,7 +47,8 @@ enum Cmd {
         /// Where to play.
         #[arg(long, short, value_enum, default_value_t = Output::System)]
         output: Output,
-        /// The device name for `--output sonos`, `--output cast` or `--output upnp`.
+        /// The device name for `--output sonos`, `--output cast`, `--output upnp` or
+        /// `--output airplay`.
         #[arg(long, short)]
         device: Option<String>,
         /// DSF, DFF, WAV or FLAC files. Omit them to open an empty queue.
@@ -86,6 +88,8 @@ enum Output {
     Cast,
     /// A UPnP AV MediaRenderer on the local network (`--device` names it).
     Upnp,
+    /// An AirPlay 1 (RAOP) receiver on the local network (`--device` names it).
+    Airplay,
     /// Play into nothing (for testing).
     Null,
 }
@@ -132,12 +136,14 @@ enum Input {
 fn speakers() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let cast = std::thread::spawn(outputs::cast_devices);
     let upnp = std::thread::spawn(outputs::upnp_renderers);
+    let airplay = std::thread::spawn(outputs::airplay_devices);
     let sonos = outputs::sonos_speakers()?;
     let cast = cast.join().map_err(|_| "Cast discovery failed")??;
     let upnp = upnp.join().map_err(|_| "UPnP discovery failed")??;
-    if sonos.is_empty() && cast.is_empty() && upnp.is_empty() {
+    let airplay = airplay.join().map_err(|_| "AirPlay discovery failed")??;
+    if sonos.is_empty() && cast.is_empty() && upnp.is_empty() && airplay.is_empty() {
         eprintln!(
-            "no Sonos speaker, Cast device or UPnP renderer answered (same network? multicast allowed?)"
+            "no Sonos speaker, Cast device, UPnP renderer or AirPlay receiver answered (same network? multicast allowed?)"
         );
         return Ok(ExitCode::FAILURE);
     }
@@ -150,6 +156,9 @@ fn speakers() -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
     for d in upnp {
         writeln!(out, "upnp\t{}\t{}\t{}", d.name, d.model, d.authority)?;
+    }
+    for d in airplay {
+        writeln!(out, "airplay\t{}\t{}\t{}", d.name, d.model, d.addr)?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -247,6 +256,10 @@ fn renderer(output: Output, device: Option<&str>) -> Result<Box<dyn Renderer>, B
         Output::Upnp => {
             eprintln!("looking for UPnP renderers...");
             outputs::upnp(device)?
+        }
+        Output::Airplay => {
+            eprintln!("looking for AirPlay receivers...");
+            outputs::airplay(device)?
         }
         Output::Null => outputs::null(),
     })
