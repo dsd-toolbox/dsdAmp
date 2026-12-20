@@ -21,6 +21,7 @@ as converted; nothing here is bit-perfect yet.
 | Linux, macOS, Windows | Built and tested in CI from source; no release yet (0.1 is planned after milestone M3) | [design](docs/design.md) |
 | Linux packages | Fedora RPM, two Flatpaks and a .deb, built in CI, not published | [packaging](docs/packaging.md) |
 | Windows packages | Unsigned MSI and a portable `dsdamp-cli` zip, built nightly, on tags and when started by hand. Not a release, and not signed | [Windows packaging](docs/packaging-windows.md) |
+| Windows simulated output | Nightly and when started by hand: FlexASIO on a virtual render endpoint, and a DoP capture. Stands in for a DAC. A real DAC is issue #7 | [windows-sim](docs/windows-sim.md) |
 
 Native DSD output will be claimed only for DAC and OS pairs tested on real hardware.
 
@@ -95,6 +96,7 @@ is Linux only.
 - [Network endpoint protocol](docs/net-protocol.md)
 - [Linux packaging](docs/packaging.md): Fedora RPM, Flatpak bundles and a .deb
 - [Windows packaging](docs/packaging-windows.md): unsigned installer and portable zip
+- [Simulated Windows output](docs/windows-sim.md): FlexASIO on a virtual endpoint, not a DAC
 - [Crate notes](docs/crates.md): licence, maintenance, advisories and the issues that matter for
   cpal, symphonia, ratatui and rtrb, and the skin crates
 - [Rules for contributors and agents](AGENTS.md)

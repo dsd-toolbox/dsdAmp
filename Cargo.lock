@@ -365,6 +365,7 @@ dependencies = [
  "cpal",
  "rtrb",
  "thiserror 2.0.21",
+ "windows",
 ]
 
 [[package]]

@@ -9,12 +9,16 @@
 //!
 //! What exists now is the PCM path of the listenable prototype (milestone L1): [`pcm`], an
 //! interleaved `f32` stream fed through a lock-free ring, and [`pcm::NullSink`], which plays
-//! into nothing for tests and headless runs.
+//! into nothing for tests and headless runs. [`dop`] packs DoP frames into a capture, which is
+//! the software stand-in for a DAC. On Windows, `wasapi_exclusive` tries exclusive mode.
 
+pub mod dop;
 pub mod error;
 pub mod pcm;
 #[cfg(feature = "cpal")]
 pub mod system;
+#[cfg(windows)]
+pub mod wasapi_exclusive;
 
 pub use error::{Error, Result};
 pub use rtrb;

@@ -17,7 +17,8 @@ members = [
     "crates/dsdamp",
 ]
 # Fuzz targets build with nightly and cargo-fuzz on their own (fuzz/Cargo.toml).
-exclude = ["fuzz"]
+# Throwaway spikes are workspaces of their own (spikes/s1, docs/spikes/s1.md).
+exclude = ["fuzz", "spikes"]
 
 [workspace.package]
 version = "0.0.0"
@@ -40,6 +41,8 @@ dsdamp-net = { path = "crates/dsdamp-net" }
 dsd2pcm = { version = "=0.2.1", default-features = false, features = ["flac"] }
 rtrb = "0.4.1"
 cpal = { version = "0.18.2", default-features = false }
+# Already in the tree through cpal. Named here for the WASAPI exclusive probe.
+windows = "0.62.2"
 rubato = "=4.0.0"
 audioadapter-buffers = "=4.0.0"
 thiserror = "2"
