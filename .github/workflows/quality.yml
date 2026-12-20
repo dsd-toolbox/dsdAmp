@@ -70,6 +70,10 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/dsd-measure-venv"
           "$RUNNER_TEMP/dsd-measure-venv/bin/python" -m pip install --quiet --disable-pip-version-check ./dsd-measure
           echo "$RUNNER_TEMP/dsd-measure-venv/bin" >> "$GITHUB_PATH"
+      - name: ALSA build dependencies
+        if: needs.changes.outputs.code == 'true'
+        # dsdamp-sink links alsa-sys on Linux, and dsdamp-quality builds the engine, which uses it.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
       - name: Rust
         if: needs.changes.outputs.code == 'true'
         run: |

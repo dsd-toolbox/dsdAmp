@@ -196,6 +196,7 @@ pub(super) fn apply_eq(shared: &Shared, seen: u64, eq: &mut EqNow, channels: usi
     let mut z1 = load_delays(&shared.z1);
     let mut z2 = load_delays(&shared.z2);
     let mut coeff = [Coeff { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0, db: f32::NAN }; EQ_BANDS];
+    let mut clipped = 0u64;
     for frame in 0..frames {
         eq.current_preamp = super::approach(eq.current_preamp, eq.target_preamp, eq.step);
         for band in 0..EQ_BANDS {
@@ -208,10 +209,14 @@ pub(super) fn apply_eq(shared: &Shared, seen: u64, eq: &mut EqNow, channels: usi
         shaped |= apply_bands(slot, eq, &mut coeff, &mut z1, &mut z2);
         if shaped {
             for sample in slot {
-                *sample = sample.clamp(-1.0, 1.0);
+                if sample.abs() > 1.0 {
+                    *sample = sample.clamp(-1.0, 1.0);
+                    clipped += 1;
+                }
             }
         }
     }
+    shared.count_clipped(clipped);
     if shared.generation.load(Ordering::Acquire) == seen {
         store_f32(&shared.current_preamp, eq.current_preamp);
         for (word, db) in shared.current_band.iter().zip(eq.current_band) {

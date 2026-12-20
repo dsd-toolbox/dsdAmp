@@ -7,6 +7,9 @@
 
 use dsdamp_netout::sonos::{coordinator_in, parse_clock, parse_description};
 use dsdamp_netout::upnp::{attribute, element_text, parse_ssdp, tags, unescape};
+use dsdamp_netout::upnp_renderer::{
+    parse_description as parse_renderer_description, parse_protocol_info, resolve_control_url,
+};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -20,6 +23,9 @@ fuzz_target!(|data: &[u8]| {
         let _ = attribute(tag, "UUID");
     }
     let _ = parse_description(s, "h:1");
+    let _ = parse_renderer_description(s, "h:1");
+    let _ = parse_protocol_info(s);
+    let _ = resolve_control_url(s, "h:1", "/base");
     let _ = coordinator_in(s, "RINCON_X", &[]);
     let _ = parse_clock(s);
 });
