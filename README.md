@@ -37,6 +37,15 @@ cargo run --release -p dsdamp-cli -- play "01 - Track.dsf" "02 - Track.flac"
 
 While it plays, type a key and Enter: `p` or `Space` pause or resume, `c` pause, `x` play, `s` or `v` stop, `n` next, `b` or `z` previous, `f` forward 10 s, `r` back 10 s, `R` repeat, `S` shuffle, `q` quit, `Enter` show the position.
 
+The full-screen terminal UI is the same player:
+
+<!-- docs-run: skip="needs a terminal" -->
+```sh
+cargo run --release -p dsdamp-cli -- tui "01 - Track.dsf" "02 - Track.flac"
+```
+
+It shows the transport, the playlist, the format and a level meter, and it only sends control API commands. Keys are the terminal rows of the keymap (`?` lists them). The mouse clicks the transport buttons, drags the progress bar and scrolls the playlist. `--output` is the same as `play`, including `--output null`. It needs a terminal. Quit while audio is playing asks first; F10 quits immediately.
+
 `play` uses the system's default output (`--output system`): speakers, headphones, or Bluetooth
 earbuds once the system routes them. The operating system's mixer handles the stream, so this
 path is never bit-perfect, and DSD is converted to PCM first (the output line says so, along
