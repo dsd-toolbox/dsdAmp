@@ -1,0 +1,76 @@
+# Unsigned Windows installer and portable zip (#63). Windows 11 is first-class.
+# The MSI is WiX 4.0.5, the same command sacdfs uses. WiX 6 and later binary
+# releases add a maintenance-fee EULA, so this job stays on 4.0.5.
+# Not on pull requests: a Windows release build is too heavy to add to every
+# change. Nightly, version tags and a manual run upload the artifacts. Nothing
+# is signed and nothing is published as a release. Names end in -unsigned.
+name: windows-packaging
+
+on:
+  schedule:
+    - cron: "11 2 * * *" # nightly, 02:11 UTC
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+# One Windows release build at a time. Do not cancel a tag build for a nightly.
+concurrency:
+  group: windows-packaging
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The pinned stable toolchain for CI and releases (bumped by a pull request).
+  RUST_STABLE: 1.100.0
+  # NuGet tool `wix` 4.0.5 (MS-RL, net6.0). Same pin as sacdfs.
+  WIX_VERSION: "4.0.5"
+
+jobs:
+  package:
+    name: unsigned MSI and portable zip (x86_64)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install $env:RUST_STABLE --profile minimal
+          rustup default $env:RUST_STABLE
+          rustc -vV
+      # Read the shared cache only. This job also runs on tags, so it must not write the cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          lookup-only: true
+      - name: .NET 6 runtime for WiX 4.0.5
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 6.0.x
+      - name: WiX 4.0.5
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tools = Join-Path $env:USERPROFILE ".dotnet\tools"
+          if (-not ((Get-Command wix -ErrorAction SilentlyContinue) -and ((wix --version) -like "$env:WIX_VERSION*"))) {
+            dotnet tool update --global wix --version $env:WIX_VERSION
+          }
+          # The user-tool directory is not on PATH for the next step until it is recorded here.
+          Add-Content -Path $env:GITHUB_PATH -Value $tools
+          $env:PATH = "$tools;" + $env:PATH
+          wix --version
+          if (-not ((wix --version) -like "$env:WIX_VERSION*")) { throw "wix $env:WIX_VERSION was not installed" }
+      - name: Build the unsigned MSI and the portable zip
+        run: pwsh -NoProfile -File packaging/windows/build.ps1 -OutDir dist -WixVersion "$env:WIX_VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsdamp-x86_64-windows-unsigned
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
