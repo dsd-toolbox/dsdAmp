@@ -162,3 +162,10 @@ the idle report: local, no stalls, and the same target and cap.
 The slow-source tests that exercise this buffer stand in for a long play from a NAS and for
 a DAC. They do not open a share and they do not play to hardware. A real soak, and a listen
 on a real DAC, are still open.
+
+## Terminal UI
+
+`dsdamp-cli tui` is a client of this API. It sends the commands above and draws `State`, plus the
+levels from `Session::visualiser`. It does not play audio itself. Choosing an output, editing
+the queue and seeking are commands. Which row is selected, which rows are marked and whether
+help is open stay in the terminal. The local socket transport is not part of this client.
