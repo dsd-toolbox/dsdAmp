@@ -1,0 +1,104 @@
+# Two-hour stereo DSD256 endpoint soak on one aarch64 runner (#68).
+# Nightly and manual dispatch only. Not on pull requests: the run is two hours
+# and the shared runner pool is small.
+#
+# Software stand-in. One machine, 127.0.0.1, the sleep clock, capture compared
+# through a pipe and not stored. A real DAC adds the device clock, USB bit
+# order, channel mapping and a second machine on gigabit (#7). A late wake is
+# reported and does not fail the job. A buffer underrun or a byte mismatch does.
+name: endpoint-soak
+
+on:
+  schedule:
+    - cron: "17 4 * * *" # nightly, 04:17 UTC
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds of stereo DSD256. The nightly run uses 7200.
+        required: false
+        default: "7200"
+
+# One soak at a time. Do not cancel a two-hour run for a later start.
+concurrency:
+  group: endpoint-soak
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # The pinned stable toolchain for CI and releases (bumped by a pull request). Same as ci.yml.
+  RUST_STABLE: 1.100.0
+
+jobs:
+  soak:
+    name: stereo DSD256 soak (aarch64 stand-in)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: ALSA library (the endpoint links it on Linux)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_STABLE" --profile minimal
+          rustup default "$RUST_STABLE"
+          rustc -vV
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          prefix-key: v0-rust-ubuntu-arm-soak
+      - name: Build dsdamp-endpoint
+        run: cargo build --release --locked -p dsdamp-endpoint
+      - name: Soak
+        id: soak
+        env:
+          ENDPOINT: target/release/dsdamp-endpoint
+          # Empty on a schedule, so the script uses 7200. Validated in the script.
+          SOAK_SECONDS: ${{ github.event.inputs.seconds }}
+        run: scripts/endpoint-soak.sh pair
+      - name: Job summary
+        if: always()
+        run: |
+          if [[ -f soak-result.md ]]; then
+            cat soak-result.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The soak did not write a result." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Post the result on issue 68
+        if: always()
+        env:
+          SOAK_OUTCOME: ${{ steps.soak.outcome }}
+        run: |
+          if [[ ! -f soak-result.md ]]; then
+            printf '%s\n' "## Endpoint soak (software stand-in)" "" "The soak did not write a result. Outcome: ${SOAK_OUTCOME}." > soak-result.md
+          fi
+          {
+            cat soak-result.md
+            printf '\nRun: %s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+          } > soak-comment.md
+          python3 - <<'PY'
+          import json, os, urllib.request
+          body = open("soak-comment.md", encoding="utf-8").read()
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GITHUB_TOKEN"]
+          data = json.dumps({"body": body}).encode()
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{repo}/issues/68/comments",
+              data=data,
+              headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "User-Agent": "dsdamp-endpoint-soak",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(req) as resp:
+              print(f"comment status {resp.status}")
+          PY
