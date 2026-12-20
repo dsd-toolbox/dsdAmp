@@ -49,21 +49,21 @@ printf '%s\n' "$CARGO_TARGET_DIR" > .packaged-target-dir
 %check
 td=$(cat .packaged-target-dir)
 "$td/release/dsdamp-cli" --version | grep -qx "dsdamp-cli %{upstream_version}"
-appstream-util validate-relax --nonet packaging/flatpak/org.dsdtoolbox.DsdAmp.metainfo.xml
+appstream-util validate-relax --nonet packaging/flatpak/org.dsdtoolbox.DsdAmp.Tui.metainfo.xml
 
 %install
 td=$(cat .packaged-target-dir)
 install -Dpm 0755 "$td/release/dsdamp-cli" %{buildroot}%{_bindir}/dsdamp-cli
 install -Dpm 0644 packaging/dsdamp-cli.1 %{buildroot}%{_mandir}/man1/dsdamp-cli.1
-install -Dpm 0644 packaging/flatpak/org.dsdtoolbox.DsdAmp.metainfo.xml \
-    %{buildroot}%{_metainfodir}/org.dsdtoolbox.DsdAmp.metainfo.xml
+install -Dpm 0644 packaging/flatpak/org.dsdtoolbox.DsdAmp.Tui.metainfo.xml \
+    %{buildroot}%{_metainfodir}/org.dsdtoolbox.DsdAmp.Tui.metainfo.xml
 
 %files
 %license COPYING
 %doc README.md CHANGELOG.md
 %{_bindir}/dsdamp-cli
 %{_mandir}/man1/dsdamp-cli.1*
-%{_metainfodir}/org.dsdtoolbox.DsdAmp.metainfo.xml
+%{_metainfodir}/org.dsdtoolbox.DsdAmp.Tui.metainfo.xml
 
 %changelog
 * @DATE@ aclater <105859+aclater@users.noreply.github.com> - @RPMVERSION@-1

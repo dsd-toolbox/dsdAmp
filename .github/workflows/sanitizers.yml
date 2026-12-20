@@ -1,8 +1,9 @@
 # Checks for unsafe and threaded code, on Linux x86_64 with a pinned nightly:
-# - miri: the sink's ring, fill and null-sink tests (pure Rust: undefined behaviour, data
-#   races between the threads Miri runs, leaks at exit);
-# - tsan: the sink, the engine (player thread, output thread, seek and flush) and the network
-#   outputs (HTTP server, discovery and control threads) under ThreadSanitizer, with std
+# - miri: the sink's ring, fill and null-sink tests, and the engine's queue logic (pure Rust:
+#   undefined behaviour, data races between the threads Miri runs, leaks at exit);
+# - tsan: the sink, the engine (player thread, output thread, seek and flush), the network
+#   outputs (HTTP server, discovery and control threads) and the endpoint protocol (socket
+#   thread and sink thread) under ThreadSanitizer, with std
 #   rebuilt instrumented (-Zbuild-std);
 # - asan: the network outputs' unit tests under AddressSanitizer, for the libFLAC FFI in
 #   crates/dsdamp-netout/src/flac.rs (Miri cannot call C).
@@ -52,6 +53,8 @@ jobs:
         run: cargo miri setup
       - name: Sink (ring, fill, null sink)
         run: cargo miri test --locked -p dsdamp-sink
+      - name: Engine queue
+        run: "cargo miri test --locked -p dsdamp-engine --lib queue::"
 
   sanitizer:
     name: ${{ matrix.sanitizer }}
@@ -61,7 +64,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {sanitizer: tsan, flag: thread, packages: "-p dsdamp-sink -p dsdamp-engine -p dsdamp-netout", tests: ""}
+          - {sanitizer: tsan, flag: thread, packages: "-p dsdamp-sink -p dsdamp-engine -p dsdamp-netout -p dsdamp-net", tests: ""}
           - {sanitizer: asan, flag: address, packages: "-p dsdamp-netout", tests: "--lib"}
     container:
       # Fedora 44, pinned by digest, as in ci.yml: alsa-lib-devel for cpal, cmake and gcc-c++

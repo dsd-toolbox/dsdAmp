@@ -8,6 +8,9 @@
 //! The first slice (milestone L1) is in-process: start a [`Session`] on a renderer, send it
 //! [`Command`]s, read its [`State`] and subscribe to its [`Event`]s.
 //!
+//! Version 1 adds queue editing, volume, balance, mute, shuffle, repeat and format fields.
+//! Version 2 adds the equalizer and the visualiser. The contract is docs/control-api.md.
+//!
 //! ```
 //! use dsdamp_control::{Command, Session, Status, outputs};
 //!
@@ -17,17 +20,21 @@
 //! # Ok::<(), dsdamp_control::Error>(())
 //! ```
 
-pub use dsdamp_engine::player::{Command, Event, State, Status};
-pub use dsdamp_engine::renderer::{MixerResampling, OutputInfo, Renderer};
+pub use dsdamp_engine::player::{
+    Command, EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB, Equalizer, Event, Preset, Repeat, State,
+    Status, VOLUME_MAX_DB, VOLUME_MIN_DB,
+};
+pub use dsdamp_engine::renderer::{Delivery, MixerResampling, OutputInfo, Renderer};
 pub use dsdamp_engine::source::{Container, Encoding, TrackInfo};
 pub use dsdamp_engine::{Error, Result};
+pub use dsdamp_sink::pcm::Visualiser;
 
 use dsdamp_engine::player::Player;
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 
 /// The version of this API. It changes when a command, state field or event changes meaning.
-pub const API_VERSION: u32 = 0;
+pub const API_VERSION: u32 = 2;
 
 /// A running core: a player on one renderer.
 #[derive(Debug)]
@@ -54,6 +61,12 @@ impl Session {
     /// Events from now on.
     pub fn subscribe(&self) -> Receiver<Event> {
         self.player.subscribe()
+    }
+
+    /// The latest visualiser window and its band levels. Empty when playback is stopped or
+    /// the output is not PCM. Levels are computed on this thread.
+    pub fn visualiser(&self) -> Visualiser {
+        self.player.visualiser()
     }
 }
 
@@ -100,8 +113,9 @@ pub mod outputs {
     /// HTTP. Never bit-perfect.
     #[cfg(feature = "network")]
     pub fn sonos(name: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
-        let device = dsdamp_netout::sonos::find(name, DISCOVERY)?;
-        Ok(Box::new(dsdamp_netout::sonos::SonosRenderer::new(device)))
+        let all = dsdamp_netout::sonos::discover(DISCOVERY)?;
+        let device = dsdamp_netout::sonos::find_among(&all, name)?;
+        Ok(Box::new(dsdamp_netout::sonos::SonosRenderer::with_speakers(device, &all)))
     }
 
     /// A Chromecast or other Cast device on the network.

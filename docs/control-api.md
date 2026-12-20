@@ -1,0 +1,142 @@
+[dsdamp](../README.md) › Control API
+
+# Control API
+
+`dsdamp-control` is the versioned API every front end uses. [`API_VERSION`](../crates/dsdamp-control/src/lib.rs)
+changes when a command or a state field changes meaning. Old commands keep their meaning.
+`Command`, `State`, `Event`, `Repeat` and `Delivery` are `#[non_exhaustive]`.
+
+## Version 1
+
+Version 0 is play, pause, stop, next, previous, seek and `Open`. Version 1 adds the queue,
+volume, shuffle, repeat and the format fields below.
+
+### Commands
+
+| Command | Effect |
+|---|---|
+| `PlayIndex(usize)` | Play that queue entry from the start, including when it is already current. An index past the end does nothing. |
+| `Enqueue(Vec<PathBuf>)` | Append files. Does not start playback and does not interrupt the current entry. |
+| `Remove(Vec<usize>)` | Remove those entries. Unknown indexes are ignored. If the current entry remains, it keeps playing from the same position and the index is adjusted. If it is removed, the next remaining entry plays, or playback stops when none remain. |
+| `Move { from, to }` | Move one entry. `to` is the index after the entry is taken out. The current entry keeps playing and its index follows it. |
+| `SetVolume(f32)` | Decibels, clamped to `-80..=0`. `0` is unity. Not a number is ignored. |
+| `SetBalance(f32)` | `-1` (left) through `0` (centre) to `1` (right). Not a number is ignored. |
+| `SetMute(bool)` | Silence. The decibel value is kept and returns when mute is cleared. |
+| `SetShuffle(bool)` | On or off. Turning it on starts a round: the current entry first, then each other entry once. |
+| `ToggleShuffle` | Flip shuffle. |
+| `SetRepeat(Repeat)` | `Off`, `All` or `One`. |
+| `CycleRepeat` | `Off` → `All` → `One` → `Off`. |
+
+`Open` still replaces the queue and plays the first file.
+
+### Queue, shuffle and repeat
+
+The queue in `State` is file order. Shuffle does not reorder that list. It is a play order
+in which each entry is used once per round. `Next` follows the round. `Previous` walks back
+through the entries actually played, and the next `Next` retraces that path before taking a
+new entry. A jump with `PlayIndex` starts a new branch from there.
+
+`Repeat::One` plays the current entry again when it ends. `Next` and `Previous` still move.
+`Repeat::All` starts another round after the last entry (a shuffled round does not open on
+the entry that just finished when another entry exists). `Repeat::Off` stops at the end of
+the round. `Next` on the last entry, while it is still playing, does nothing. While playback
+is stopped, `Next` and `Previous` only move the current index.
+
+Editing the queue does not restart the current entry. If the entry that would play next
+changes, the one already opened for gapless playback is dropped and the new one is opened.
+Samples of the current entry that are already in the output ring stay. The gapless entry is
+not mixed into that ring until the current entry ends, so dropping it does not cut what is
+audible. A round that wraps, and `Repeat::One`, start the next pass with a fresh open.
+
+### Volume and balance
+
+`State.volume_db`, `State.balance`, `State.muted` and `State.gain_applied` are the values
+the front end draws.
+
+The engine applies them only on a local PCM stream, including PCM converted from DSD.
+`gain_applied` is false when `OutputInfo.delivery` is `Delivery::Dsd` (native DSD
+pass-through; no such output exists yet) and when the renderer owns volume itself (a
+network speaker). The stored decibels and mute flag stay, and they apply again on a later
+PCM stream.
+
+`0` dB, centre balance and mute off leave the samples untouched: the output callback copies
+them and does not multiply. Any other setting multiplies in the callback. A linear ramp of
+about 20 ms reaches the new gain, then snaps to it, so a change does not click. Mute ramps
+to silence. Balance only turns the louder side down; it never raises a channel above the
+volume gain. Centre is exactly unity. The first channel follows the left gain, the second
+the right gain, and any further channel follows the volume alone. The loudest gain is
+`0` dB (no boost). That is the start-up cap: playback cannot amplify.
+
+The callback does this with atomics. It does not allocate and it does not lock. At unity
+it does not multiply.
+
+### Format fields
+
+`TrackInfo` already carries channels, the source encoding (DSD or PCM rate) and the PCM
+rate that playback delivers. Version 1 adds:
+
+- `bit_depth`: `Some(1)` for DSD. For WAV and FLAC, the bits the file header declares, when
+  the reader can say. `None` when it cannot.
+- `bit_rate_bps`: `sample_rate * channels * bit_depth` for that encoding. DSD uses the DSD
+  rate. PCM uses the uncompressed rate, so a cover image does not change it. `None` when
+  the depth is unknown.
+
+The main window's kHz figure is the source rate (`encoding`), its channel figure is
+`channels`, and its kbps figure is `bit_rate_bps / 1000`.
+
+## Version 2
+
+Version 2 adds the equalizer and the visualiser. Version 1 commands and fields keep their
+meaning.
+
+### Equalizer
+
+| Command | Effect |
+|---|---|
+| `SetEqEnabled(bool)` | On or off. The gains are kept while it is off. |
+| `SetPreamp(f32)` | Decibels, clamped to `-12..=12`. Not a number is ignored. |
+| `SetEqBand { band, db }` | One band. `band` `0` is 60 Hz, then 170, 310, 600, 1 000, 3 000, 6 000, 12 000, 14 000 and 16 000 Hz. An unknown band is ignored. The same clamp as the preamp. |
+| `SetEqPreset(Preset)` | `Flat`, `Rock`, `Pop`, `Jazz` or `Classical`. Sets the ten bands and turns the equalizer on. The preamp is unchanged. |
+
+`State.equalizer` is `on`, `preamp_db` and `bands_db`. The default is off and every gain at
+0 dB.
+
+The curves, in decibels from the lowest band, are dsdamp's own:
+
+| Preset | Bands |
+|---|---|
+| Flat | 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 |
+| Rock | 4, 3, 1, −1, −1, 1, 3, 4, 4, 3 |
+| Pop | 3, 2, 0, 0, 1, 2, 3, 2, 1, 0 |
+| Jazz | 2, 1, 1, 0, 0, 0, 1, 2, 2, 1 |
+| Classical | 1, 0, 0, 0, 0, 0, 1, 2, 3, 3 |
+
+Off, or every gain at 0 dB including the preamp, skips the filters and does not clip. That
+path stays bit-exact at unity volume. Any other gain is smoothed over about 20 ms and then
+snaps, the same idea as volume. A band at 0 dB is skipped exactly. The preamp is a gain in
+front of the filters; 0 dB is not multiplied. The callback clips to full scale only on
+frames it actually filters or boosts.
+
+Availability is `gain_applied`, the same flag as volume: PCM and conversion only. Native
+DSD pass-through and a network speaker keep the settings and do not apply them. The first
+two channels are filtered. Any further channel follows volume only. There is no boost past
++12 dB per band and +12 dB of preamp.
+
+### Visualiser
+
+The visualiser is not a `State` field. `Session::visualiser` returns the latest samples and
+16 log-spaced band levels. The callback writes a fixed window of 2 048 decimated frames,
+about 50 ms, into storage allocated when the stream is created. It uses atomics. It does not
+allocate and it does not lock. Levels are computed on the caller thread when the front end
+polls, at the front end's own rate. Each level is the louder channel at that band, so a
+left and right signal that would cancel if summed still shows. Native DSD publishes no
+frames, so the result is empty.
+A stopped player is empty too.
+
+A second opinion on the earlier split disagreed with an unsmoothed callback gain, with a
+volume floor that never reaches silence, with deriving bit rate from the file size, and with
+calling one version finished before the equalizer exists. The ramp snaps to the target, mute
+is separate from the floor, bit rate comes from the encoding, and the equalizer and the
+visualiser are this version. Equalizer gains ramp and then snap, and the callback clips
+only while it is shaping, because a one-pole smoother never gets back to a bit-exact bypass
+and an unsmoothed coefficient swap can ring.

@@ -83,8 +83,8 @@ mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/man/man1" \
     "$pkg/usr/share/metainfo" "$pkg/usr/share/doc/dsdamp"
 install -m 0755 "$bin" "$pkg/usr/bin/dsdamp-cli"
 gzip -n -9 -c "$root/packaging/dsdamp-cli.1" > "$pkg/usr/share/man/man1/dsdamp-cli.1.gz"
-install -m 0644 "$root/packaging/flatpak/org.dsdtoolbox.DsdAmp.metainfo.xml" \
-    "$pkg/usr/share/metainfo/org.dsdtoolbox.DsdAmp.metainfo.xml"
+install -m 0644 "$root/packaging/flatpak/org.dsdtoolbox.DsdAmp.Tui.metainfo.xml" \
+    "$pkg/usr/share/metainfo/org.dsdtoolbox.DsdAmp.Tui.metainfo.xml"
 install -m 0644 "$root/README.md" "$root/CHANGELOG.md" "$root/COPYING" "$pkg/usr/share/doc/dsdamp/"
 cat > "$pkg/usr/share/doc/dsdamp/copyright" <<EOF
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
@@ -101,7 +101,7 @@ License: GPL-3.0-or-later
 EOF
 
 if command -v appstream-util >/dev/null; then
-    appstream-util validate-relax --nonet "$pkg/usr/share/metainfo/org.dsdtoolbox.DsdAmp.metainfo.xml"
+    appstream-util validate-relax --nonet "$pkg/usr/share/metainfo/org.dsdtoolbox.DsdAmp.Tui.metainfo.xml"
 fi
 
 size=$(du -sk "$pkg/usr" | cut -f1)

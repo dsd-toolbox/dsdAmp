@@ -1,5 +1,8 @@
-# Keeps the commit-SHA pins in .github/workflows and the Cargo dependencies current.
-# Actions are pinned by SHA rather than tag so a moved tag can't change what runs in CI.
+# Keeps the commit-SHA pins in .github/workflows, the Cargo dependencies and the
+# hash-pinned zizmor requirement current. Actions are pinned by SHA rather than tag
+# so a moved tag can't change what runs in CI. Image digests, cargo-deny's version
+# and checksum, rustup-init's checksum and RUST_STABLE are not ecosystems Dependabot
+# can bump; AGENTS.md lists them.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -25,3 +28,16 @@ updates:
         patterns: ["*"]
     commit-message:
       prefix: deps
+  # .github/requirements/zizmor.txt is a hash-pinned pip requirement. Dependabot
+  # updates any .txt requirements file in this directory, hashes included.
+  - package-ecosystem: pip
+    directory: /.github/requirements
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
+    groups:
+      pip:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci

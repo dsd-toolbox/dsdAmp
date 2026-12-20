@@ -1,5 +1,6 @@
 /target
 /vendor/
+/out/
 /packaging/dist/
 .flatpak-builder/
 __pycache__/

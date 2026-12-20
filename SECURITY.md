@@ -15,9 +15,9 @@ published version or tag is never changed.
 
 ## Scope
 
-- The library crates (`dsdamp-sink`, `dsdamp-engine`, `dsdamp-control`, later `dsdamp-skin` and
-  `dsdamp-net`) and the programs (`dsdamp`, `dsdamp-cli`, later `dsdamp-endpoint`).
-- The control API and, later, its network transport and the endpoint protocol.
+- The library crates (`dsdamp-sink`, `dsdamp-engine`, `dsdamp-control`, `dsdamp-net`, later
+  `dsdamp-skin`) and the programs (`dsdamp`, `dsdamp-cli`, `dsdamp-quality`, `dsdamp-endpoint`).
+- The control API, the endpoint protocol and, later, the control API's network transport.
 - The release artefacts and the CI and release workflows under `.github/`.
 
 Out of scope: bugs in dependencies that do not affect dsdamp (report those upstream).

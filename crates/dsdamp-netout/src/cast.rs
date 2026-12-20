@@ -5,8 +5,10 @@
 //!
 //! Cast devices present self-signed certificates that only Google's device authentication
 //! can check, so the TLS connection is encrypted but the device is not authenticated: the
-//! same trust as the local network it is found on. What the device sends is untrusted: frames
-//! are capped at [`MAX_FRAME`], the protobuf and JSON readers never panic and are fuzzed.
+//! same trust as the local network it is found on. The TLS session is opened before the
+//! track is encoded. A failed connection, handshake or timeout stops the queue. What the
+//! device sends is untrusted: frames are capped at [`MAX_FRAME`], the protobuf and JSON
+//! readers never panic and are fuzzed.
 
 use crate::encode::encode;
 use crate::error::{Error, Result};
@@ -257,7 +259,7 @@ impl ServerCertVerifier for AnyCert {
 }
 
 fn tls_error(e: rustls::Error) -> Error {
-    Error::Protocol(format!("TLS: {e}"))
+    Error::OutputUnavailable(format!("TLS: {e}"))
 }
 
 /// The byte stream to a device: TLS in use, plain TCP in tests.
@@ -268,11 +270,30 @@ impl<T: Read + Write + Send> Stream for T {}
 type Connector = fn(SocketAddr) -> Result<Box<dyn Stream>>;
 
 fn tcp(addr: SocketAddr) -> Result<TcpStream> {
-    let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
+    let tcp =
+        TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(crate::error::unreachable_io)?;
     tcp.set_read_timeout(Some(Duration::from_millis(100)))?;
     tcp.set_write_timeout(Some(Duration::from_secs(5)))?;
     tcp.set_nodelay(true)?;
     Ok(tcp)
+}
+
+/// Completes the TLS handshake before the caller encodes. A timeout here is the device
+/// not answering, not a protocol fault.
+fn finish_handshake(conn: &mut ClientConnection, tcp: &mut TcpStream) -> Result<()> {
+    tcp.set_read_timeout(Some(Duration::from_secs(5)))?;
+    tcp.set_write_timeout(Some(Duration::from_secs(5)))?;
+    while conn.is_handshaking() {
+        match conn.complete_io(tcp) {
+            Ok((0, 0)) => {
+                return Err(Error::OutputUnavailable("TLS: the device closed the connection".to_owned()));
+            }
+            Ok(_) => {}
+            Err(e) => return Err(Error::OutputUnavailable(format!("TLS: {e}"))),
+        }
+    }
+    tcp.set_read_timeout(Some(Duration::from_millis(100)))?;
+    Ok(())
 }
 
 fn connect(addr: SocketAddr) -> Result<Box<dyn Stream>> {
@@ -287,9 +308,11 @@ fn connect(addr: SocketAddr) -> Result<Box<dyn Stream>> {
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(AnyCert(provider)))
         .with_no_client_auth();
-    let conn = ClientConnection::new(Arc::new(config), ServerName::IpAddress(addr.ip().into()))
+    let mut tcp = tcp(addr)?;
+    let mut conn = ClientConnection::new(Arc::new(config), ServerName::IpAddress(addr.ip().into()))
         .map_err(tls_error)?;
-    Ok(Box::new(StreamOwned::new(conn, tcp(addr)?)))
+    finish_handshake(&mut conn, &mut tcp)?;
+    Ok(Box::new(StreamOwned::new(conn, tcp)))
 }
 
 /// A request to the session thread.
@@ -377,9 +400,9 @@ impl Conn {
         };
         let body = encode_message(&m);
         let len = u32::try_from(body.len()).map_err(|_| Error::Protocol("message too long".to_owned()))?;
-        self.tls.write_all(&len.to_be_bytes())?;
-        self.tls.write_all(&body)?;
-        self.tls.flush()?;
+        self.tls.write_all(&len.to_be_bytes()).map_err(crate::error::unreachable_io)?;
+        self.tls.write_all(&body).map_err(crate::error::unreachable_io)?;
+        self.tls.flush().map_err(crate::error::unreachable_io)?;
         Ok(())
     }
 
@@ -396,7 +419,7 @@ impl Conn {
             Ok(0) => return Err(Error::Protocol("the device closed the connection".to_owned())),
             Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
             Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(crate::error::unreachable_io(e)),
         }
         let mut answered = Vec::new();
         while let Some(m) = take_frame(&mut self.buf)? {
@@ -407,7 +430,13 @@ impl Conn {
                 NS_RECEIVER => {
                     if let Some(t) = app_transport(&m.payload, DEFAULT_RECEIVER) {
                         if t.is_none() && self.transport.is_some() {
-                            self.set(|v| v.taken_over = true);
+                            // The app has quit (idle timeout, another sender): its transport
+                            // and media session are gone, so the next load launches it again.
+                            self.transport = None;
+                            self.set(|v| {
+                                v.taken_over = true;
+                                v.session = None;
+                            });
                         }
                         if t.is_some() {
                             self.transport = t;
@@ -444,7 +473,7 @@ impl Conn {
                 return Ok(());
             }
         }
-        Err(Error::Protocol("the device did not answer".to_owned()))
+        Err(Error::OutputUnavailable("the device did not answer".to_owned()))
     }
 
     fn load(&mut self, url: &str, title: &str) -> Result<()> {
@@ -626,6 +655,7 @@ impl CastRenderer {
     }
 
     fn begin(&mut self, mut source: Box<dyn Source>) -> Result<OutputInfo> {
+        self.session()?;
         if self.dir.is_none() {
             self.dir = Some(WorkDir::create("cast")?);
         }
@@ -652,7 +682,7 @@ impl CastRenderer {
         self.session()?.send(Req::Load { url, title, reply })?;
         answer
             .recv_timeout(TIMEOUT * 2)
-            .map_err(|_| Error::Protocol("the device did not load the track".to_owned()))??;
+            .map_err(|_| Error::OutputUnavailable("the device did not load the track".to_owned()))??;
         Ok(OutputInfo::new(
             format!("Cast {}", self.device.name),
             format!("FLAC 24-bit {}, {} ch", khz(enc.rate), enc.channels),
@@ -679,6 +709,10 @@ impl Drop for CastRenderer {
 impl Renderer for CastRenderer {
     fn name(&self) -> String {
         format!("Cast {}", self.device.name)
+    }
+
+    fn engine_gain(&self) -> bool {
+        false
     }
 
     fn start(&mut self, source: Box<dyn Source>) -> dsdamp_engine::Result<OutputInfo> {
@@ -837,14 +871,18 @@ mod tests {
     }
 
     /// A fake device: answers LAUNCH, LOAD and GET_STATUS, pings once, and ends the track
-    /// after a few status requests. Returns what it saw.
-    fn fake_device(listener: std::net::TcpListener, seen: Arc<Mutex<Vec<String>>>) {
+    /// after a few status requests. With `app_quits`, the receiver app quits as each track
+    /// ends, as it does after its idle timeout, and a later LOAD to its old transport id is
+    /// never answered. Returns what it saw.
+    fn fake_device(listener: std::net::TcpListener, seen: Arc<Mutex<Vec<String>>>, app_quits: bool) {
         let (mut conn, _) = listener.accept().unwrap();
         conn.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         write_frame(&mut conn, NS_HEARTBEAT, &json!({"type": "PING"}));
         let mut buf = Vec::new();
         let mut chunk = [0u8; 4096];
         let mut statuses = 0;
+        let mut transport: Option<String> = None;
+        let mut launches = 0;
         loop {
             let n = match conn.read(&mut chunk) {
                 Ok(0) | Err(_) => return,
@@ -857,13 +895,22 @@ mod tests {
                 let id = v["requestId"].as_i64().unwrap_or(0);
                 seen.lock().unwrap().push(kind.clone());
                 match kind.as_str() {
-                    "LAUNCH" => write_frame(
-                        &mut conn,
-                        NS_RECEIVER,
-                        &json!({"type": "RECEIVER_STATUS", "requestId": id,
-                                "status": {"applications": [{"appId": DEFAULT_RECEIVER, "transportId": "web-1"}]}}),
-                    ),
+                    "LAUNCH" => {
+                        launches += 1;
+                        let t = format!("web-{launches}");
+                        write_frame(
+                            &mut conn,
+                            NS_RECEIVER,
+                            &json!({"type": "RECEIVER_STATUS", "requestId": id,
+                                    "status": {"applications": [{"appId": DEFAULT_RECEIVER, "transportId": t}]}}),
+                        );
+                        transport = Some(t);
+                    }
+                    "LOAD" if transport.as_deref() != Some(m.destination.as_str()) => {
+                        seen.lock().unwrap().push(format!("LOAD to dead {}", m.destination));
+                    }
                     "LOAD" => {
+                        statuses = 0;
                         assert_eq!(v["media"]["metadata"]["title"], "sine");
                         let rate = fetched_rate(v["media"]["contentId"].as_str().unwrap());
                         seen.lock().unwrap().push(format!("rate {rate}"));
@@ -877,6 +924,13 @@ mod tests {
                     "GET_STATUS" => {
                         statuses += 1;
                         let st = if statuses > 2 {
+                            if app_quits && transport.take().is_some() {
+                                write_frame(
+                                    &mut conn,
+                                    NS_RECEIVER,
+                                    &json!({"type": "RECEIVER_STATUS", "status": {"applications": []}}),
+                                );
+                            }
                             json!({"mediaSessionId": 1, "playerState": "IDLE", "idleReason": "FINISHED"})
                         } else {
                             json!({"mediaSessionId": 1, "playerState": "PLAYING", "currentTime": 0.5})
@@ -928,7 +982,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         {
             let seen = Arc::clone(&seen);
-            std::thread::spawn(move || fake_device(listener, seen));
+            std::thread::spawn(move || fake_device(listener, seen, false));
         }
         let device = CastDevice { name: "Test".to_owned(), model: "Fake".to_owned(), addr };
         let mut renderer = CastRenderer::new(device);
@@ -953,6 +1007,164 @@ mod tests {
         assert!(seen.contains(&"PONG".to_owned()), "{seen:?}");
         let flow: Vec<&str> = seen.iter().map(String::as_str).filter(|k| *k != "PONG").take(5).collect();
         assert_eq!(flow, ["CONNECT", "LAUNCH", "CONNECT", "LOAD", "rate 88200"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The receiver app quits between two tracks: the second track launches it again instead
+    /// of loading to the old transport id (#95).
+    #[test]
+    fn a_track_after_the_app_quit_launches_it_again() {
+        use dsdamp_engine::player::{Command, Event, Player};
+        let dir = std::env::temp_dir().join(format!("dsdamp-netout-cast-quit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dsf = dir.join("sine.dsf");
+        write_dsf(&dsf);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        {
+            let seen = Arc::clone(&seen);
+            std::thread::spawn(move || fake_device(listener, seen, true));
+        }
+        let device = CastDevice { name: "Test".to_owned(), model: "Fake".to_owned(), addr };
+        let mut renderer = CastRenderer::new(device);
+        renderer.connector = plain;
+        let player = Player::spawn(Box::new(renderer)).unwrap();
+        let events = player.subscribe();
+        player.send(Command::Open(vec![dsf.clone(), dsf])).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            assert!(Instant::now() < deadline, "timed out; device saw {:?}", seen.lock().unwrap());
+            match events.recv_timeout(Duration::from_millis(100)) {
+                Ok(Event::QueueEnded) => break,
+                Ok(Event::TrackFailed { error, .. }) => {
+                    panic!("track failed: {error}; device saw {:?}", seen.lock().unwrap())
+                }
+                _ => {}
+            }
+        }
+        let seen = seen.lock().unwrap().clone();
+        assert!(!seen.iter().any(|k| k.starts_with("LOAD to dead")), "{seen:?}");
+        assert_eq!(seen.iter().filter(|k| *k == "LAUNCH").count(), 2, "{seen:?}");
+        assert_eq!(seen.iter().filter(|k| *k == "LOAD").count(), 2, "{seen:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn tiny_wav(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("dsdamp-netout-cast-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.wav");
+        let data = [0u8; 4];
+        let data_len = data.len() as u32;
+        let mut body = Vec::new();
+        body.extend(b"RIFF");
+        body.extend((36 + data_len).to_le_bytes());
+        body.extend(b"WAVEfmt ");
+        body.extend(16u32.to_le_bytes());
+        body.extend(1u16.to_le_bytes());
+        body.extend(2u16.to_le_bytes());
+        body.extend(44_100u32.to_le_bytes());
+        body.extend((44_100u32 * 4).to_le_bytes());
+        body.extend(4u16.to_le_bytes());
+        body.extend(16u16.to_le_bytes());
+        body.extend(b"data");
+        body.extend(data_len.to_le_bytes());
+        body.extend(data);
+        std::fs::write(&path, body).unwrap();
+        (dir, path)
+    }
+
+    fn device() -> CastDevice {
+        CastDevice { name: "Test".to_owned(), model: "Fake".to_owned(), addr: "127.0.0.1:9".parse().unwrap() }
+    }
+
+    fn refused(_: SocketAddr) -> Result<Box<dyn Stream>> {
+        Err(Error::OutputUnavailable("connection refused".to_owned()))
+    }
+
+    fn timed_out(_: SocketAddr) -> Result<Box<dyn Stream>> {
+        Err(Error::OutputUnavailable("timed out".to_owned()))
+    }
+
+    fn tls_failed(_: SocketAddr) -> Result<Box<dyn Stream>> {
+        Err(Error::OutputUnavailable("TLS: handshake failed".to_owned()))
+    }
+
+    #[test]
+    fn a_device_that_cannot_be_reached_is_not_encoded() {
+        let (dir, path) = tiny_wav("down");
+        for connector in [refused, timed_out, tls_failed] {
+            let src = dsdamp_engine::source::open(&path).unwrap();
+            let mut renderer = CastRenderer::new(device());
+            renderer.connector = connector;
+            let err = renderer.start(src).unwrap_err();
+            assert!(err.is_output_level(), "{err}");
+            assert_eq!(renderer.tracks, 0, "the track was encoded");
+            assert!(renderer.dir.is_none());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A plain listener is not a Cast device: the handshake fails before any audio is read.
+    #[test]
+    fn a_port_that_is_not_tls_is_unavailable() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut c, _)) = listener.accept() {
+                let mut b = [0u8; 128];
+                let _ = c.read(&mut b);
+            }
+        });
+        let err = match connect(addr) {
+            Err(e) => e,
+            Ok(_) => panic!("a plain port completed TLS"),
+        };
+        assert!(matches!(err, Error::OutputUnavailable(ref m) if m.starts_with("TLS:")), "{err}");
+    }
+
+    /// The device accepts the session and then refuses the track.
+    #[test]
+    fn a_device_that_answers_and_refuses_stays_a_track_error() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = match conn.read(&mut chunk) {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => n,
+                };
+                buf.extend_from_slice(&chunk[..n]);
+                while let Some(m) = take_frame(&mut buf).unwrap() {
+                    let v: Value = serde_json::from_str(&m.payload).unwrap_or(json!({}));
+                    let kind = v["type"].as_str().unwrap_or("");
+                    let id = v["requestId"].as_i64().unwrap_or(0);
+                    if kind == "LAUNCH" {
+                        write_frame(
+                            &mut conn,
+                            NS_RECEIVER,
+                            &json!({"type": "RECEIVER_STATUS", "requestId": id,
+                                    "status": {"applications": [{"appId": DEFAULT_RECEIVER, "transportId": "web-1"}]}}),
+                        );
+                    } else if kind == "LOAD" {
+                        write_frame(&mut conn, NS_MEDIA, &json!({"type": "LOAD_FAILED", "requestId": id}));
+                    }
+                }
+            }
+        });
+        let (dir, path) = tiny_wav("refuse");
+        let src = dsdamp_engine::source::open(&path).unwrap();
+        let mut renderer =
+            CastRenderer::new(CastDevice { name: "Test".to_owned(), model: "Fake".to_owned(), addr });
+        renderer.connector = plain;
+        let err = renderer.start(src).unwrap_err();
+        assert!(!err.is_output_level(), "{err}");
+        assert!(err.to_string().contains("refused"), "{err}");
+        assert!(renderer.tracks > 0, "the reachable device was not encoded");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

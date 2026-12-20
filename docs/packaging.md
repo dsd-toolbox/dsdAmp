@@ -1,13 +1,17 @@
 # Packaging
 
-The packages install the terminal program, `dsdamp-cli`. The graphical program is still a
-placeholder and is not packaged. The package name is `dsdamp`; the command is `dsdamp-cli`,
-so that name stays free for the graphical program.
+The Fedora RPM and the `.deb` install the terminal program, `dsdamp-cli`. The package name is
+`dsdamp`. `make flatpak` builds two bundles that install side by side:
 
-These recipes produce a Fedora source RPM, a Flatpak and a `.deb`. Nothing is published.
+| App id | Binary | What it is |
+|---|---|---|
+| `org.dsdtoolbox.DsdAmp` | `dsdamp` | Graphical program. This build prints its name and version, then exits. The window is not in the tree yet; the same manifest builds it when it is. |
+| `org.dsdtoolbox.DsdAmp.Tui` | `dsdamp-cli` | Terminal program |
+
+These recipes produce a Fedora source RPM, the two Flatpaks and a `.deb`. Nothing is published.
 COPR, Flathub and an apt repository are a later issue: they need accounts, and a Flathub
 build also needs an offline list of Cargo sources. `.github/workflows/packaging.yml` only
-builds the three packages, on x86_64, with no secrets. Cargo is capped at 16 jobs.
+builds the packages, on x86_64, with no secrets. Cargo is capped at 16 jobs.
 
 The version is the workspace version in `Cargo.toml` (0.0.0 until the first release).
 
@@ -33,37 +37,47 @@ Give `rpmbuild` an absolute top directory (`$PWD/...`); a relative one is not th
 
 ## Flatpak
 
-The manifest is `packaging/flatpak/org.dsdtoolbox.DsdAmp.yml`. It uses
+`make flatpak` needs podman on the host and nothing else. It copies a clean tree into a
+Fedora container (the same Fedora 44 digest the CI workflows pin) and runs flatpak-builder
+there. The container installs flatpak, flatpak-builder and the public Flathub remote, so the
+host is not assumed to have them. The container is privileged because flatpak-builder's
+sandbox needs mounts a normal container cannot make. The bundles are
+`out/flatpak/org.dsdtoolbox.DsdAmp.flatpak` and
+`out/flatpak/org.dsdtoolbox.DsdAmp.Tui.flatpak`.
+
+```sh
+make flatpak
+```
+
+The manifests are `packaging/flatpak/org.dsdtoolbox.DsdAmp.yml` and
+`packaging/flatpak/org.dsdtoolbox.DsdAmp.Tui.yml`. Both use
 `org.freedesktop.Platform//26.08` and the `org.freedesktop.Sdk.Extension.rust-stable`
-extension. Cargo fetches crates while the module builds. That network step is fine for
+extension. Cargo fetches crates while each module builds. That network step is fine for
 this recipe and for CI; a published Flathub build should vendor its sources instead.
+Each module sets `no-debuginfo` and strips its binary in the SDK. flatpak-builder would
+otherwise split debug info with `eu-strip` on the host, which a normal install does not
+provide.
 
-Install `flatpak` and `flatpak-builder`, and add the public Flathub remote if you have
-not already. Then:
-
-```sh
-packaging/flatpak/build.sh
-```
-
-The bundle is `packaging/dist/org.dsdtoolbox.DsdAmp.flatpak`. The module sets
-`no-debuginfo` and strips `dsdamp-cli` in the build. flatpak-builder would
-otherwise split debug info with `eu-strip` on the host, which a normal install
-does not provide. To try the bundle:
+To try a bundle:
 
 ```sh
-flatpak install --user packaging/dist/org.dsdtoolbox.DsdAmp.flatpak
-flatpak run org.dsdtoolbox.DsdAmp --version
+flatpak install --user out/flatpak/org.dsdtoolbox.DsdAmp.Tui.flatpak
+flatpak run org.dsdtoolbox.DsdAmp.Tui --version
+flatpak install --user out/flatpak/org.dsdtoolbox.DsdAmp.flatpak
+flatpak run org.dsdtoolbox.DsdAmp
 ```
 
-Finish arguments:
+Finish arguments, and why each one is there:
 
-| Argument | Why |
-|---|---|
-| `--device=all` | Direct ALSA device nodes |
-| `--socket=pulseaudio` | The default ALSA device reaches the host sound server (PulseAudio or PipeWire) |
-| `--share=network` | Discovery, and network speakers fetching audio from this program |
-| `home`, `xdg-music`, `xdg-download`, `/run/media`, `/mnt` | Files the user names. Other paths need a local `flatpak override` |
-| `--own-name=org.freedesktop.ReserveDevice1.*` | Reservation names such as `org.freedesktop.ReserveDevice1.Audio0`. Owning the name includes talking to the current owner |
+| Argument | Bundles | Why |
+|---|---|---|
+| `--device=all` | both | Direct ALSA device nodes, including for native DSD. This is every device node, not only the sound devices. The packaging issue requires it. |
+| `--device=dri` | GUI | The GPU node for the window. `--device=all` already includes it; the manifest names it so the reason is next to the window sockets. |
+| `--socket=pulseaudio` | both | The default ALSA device reaches the host sound server (PulseAudio or PipeWire) |
+| `--socket=wayland`, `--socket=fallback-x11`, `--share=ipc` | GUI | The window on Wayland, and on X11 when Wayland is not there |
+| `--share=network` | both | Discovery, and network speakers fetching audio from this program. Discovery sends its own SSDP and mDNS packets, so a session bus name is not required. |
+| `home`, `xdg-music`, `xdg-download`, `/run/media`, `/mnt` | both | Files the user names. `home` covers the usual music and downloads folders; the `xdg` paths cover those folders when they sit outside the home directory. Other paths need a local `flatpak override`. |
+| `--own-name=org.freedesktop.ReserveDevice1.*` | both | Reservation names such as `org.freedesktop.ReserveDevice1.Audio0`. Owning the name includes talking to the current owner. |
 
 ## Debian package
 
@@ -85,7 +99,7 @@ see the ALSA library it sets the dependency; otherwise the package depends on
 On a pull request that changes more than documentation, the packaging workflow:
 
 1. builds the source RPM and the binary RPM in a Fedora container;
-2. builds the Flatpak bundle;
+2. runs `make flatpak` on the runner (podman; flatpak-builder runs in the Fedora container) and checks both bundles;
 3. builds the `.deb` on Ubuntu with Rust 1.100.
 
 A failure of any of the three fails the workflow. The built files are not uploaded and

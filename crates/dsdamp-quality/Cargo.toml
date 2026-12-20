@@ -1,0 +1,21 @@
+[package]
+name = "dsdamp-quality"
+description = "Feeds generated signals through the resampler paths for the dsd-measure gate"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[[bin]]
+name = "dsdamp-quality"
+path = "src/main.rs"
+
+[dependencies]
+dsdamp-engine.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

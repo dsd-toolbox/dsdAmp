@@ -33,18 +33,17 @@ doc_no_warnings() {
 
 scripts_parse() {
     local f
-    for f in .github/scripts/*.sh; do bash -n "$f" || return 1; done
+    for f in .github/scripts/*.sh scripts/*.sh; do
+        [[ -f "$f" ]] || continue
+        bash -n "$f" || return 1
+    done
 }
 
-# Each crate states one of the allowed licences (AGENTS.md, "Licence boundary").
+# Allowed licences, deny configs and per-crate licence texts: one list
+# (.github/scripts/crate-policies.py). Stdout is the member table; a bad licence
+# or a drifted licence file fails the script.
 licences() {
-    cargo metadata --format-version 1 --no-deps --locked | python3 -I -c '
-import json, sys
-bad = [p["name"] for p in json.load(sys.stdin)["packages"]
-       if p["license"] not in ("MIT OR Apache-2.0", "MIT", "GPL-3.0-or-later")]
-if bad:
-    sys.exit("crates with another licence: " + ", ".join(bad))
-'
+    python3 -I .github/scripts/crate-policies.py >/dev/null
 }
 
 step "cargo fmt"           cargo fmt --all --check
@@ -52,6 +51,7 @@ step "cargo clippy"        cargo clippy --workspace --all-targets --locked -- -D
 step "cargo doc"           doc_no_warnings
 step "crate licences"      licences
 step "shell scripts parse" scripts_parse
+step "changelog fragments" python3 -I .github/scripts/changelog.py lint
 step "packaging recipes"   packaging/lint-recipes.sh
 step "unit tests"          cargo test --workspace --lib --bins --locked
 

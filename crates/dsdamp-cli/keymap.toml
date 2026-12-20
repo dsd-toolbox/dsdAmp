@@ -1,0 +1,786 @@
+# dsdamp keymap. The command line dispatches this table, and every help string is
+# rendered from it. The terminal UI and the skin window are not built yet; their
+# rows are the contract for when they are.
+#
+# Family contract: https://github.com/dsd-toolbox/dsd-toolbox/blob/main/docs/keybindings.md
+#
+# `ctrl` means Ctrl on Linux and Windows, and Cmd on macOS.
+# Match the focused context first, then `window` (no text field), then `any`.
+# `letters` is `on` (single-key shortcuts on), `off`, or `any` (either way).
+# Single-key shortcuts default to on.
+
+cli_note = "The command line uses b for previous and s for stop."
+single_key_shortcuts = true
+
+# --- Command line (type a key, then Enter) ---
+# b stays previous and s stays stop. f and r stay the 10 s seek keys.
+# R cycles repeat and S toggles shuffle.
+
+[[binding]]
+front = "cli"
+keys = ["p", "space"]
+action = "toggle-pause"
+help = "pause or resume"
+
+[[binding]]
+front = "cli"
+keys = ["c"]
+action = "pause"
+help = "pause"
+
+[[binding]]
+front = "cli"
+keys = ["x"]
+action = "play"
+help = "play"
+
+[[binding]]
+front = "cli"
+keys = ["s", "v"]
+action = "stop"
+help = "stop"
+
+[[binding]]
+front = "cli"
+keys = ["n"]
+action = "next"
+help = "next"
+
+[[binding]]
+front = "cli"
+keys = ["b", "z"]
+action = "previous"
+help = "previous"
+
+[[binding]]
+front = "cli"
+keys = ["f"]
+action = "seek-forward"
+help = "forward"
+seek_secs = 10
+
+[[binding]]
+front = "cli"
+keys = ["r"]
+action = "seek-backward"
+help = "back"
+seek_secs = 10
+
+[[binding]]
+front = "cli"
+keys = ["R"]
+action = "repeat"
+help = "repeat"
+
+[[binding]]
+front = "cli"
+keys = ["S"]
+action = "shuffle"
+help = "shuffle"
+
+[[binding]]
+front = "cli"
+keys = ["q"]
+action = "quit"
+help = "quit"
+
+[[binding]]
+front = "cli"
+keys = ["enter"]
+action = "position"
+help = "show the position"
+
+# --- Terminal UI ---
+# Bare letters are on only while single-key shortcuts are on.
+# Ctrl+Space marks here. On the skin it toggles pause.
+
+[[binding]]
+front = "tui"
+context = "window"
+letters = "on"
+keys = ["z"]
+action = "previous"
+help = "previous"
+
+[[binding]]
+front = "tui"
+context = "window"
+letters = "on"
+keys = ["x"]
+action = "play"
+help = "play"
+
+[[binding]]
+front = "tui"
+context = "window"
+letters = "on"
+keys = ["c"]
+action = "pause"
+help = "pause"
+
+[[binding]]
+front = "tui"
+context = "window"
+letters = "on"
+keys = ["v"]
+action = "stop"
+help = "stop"
+
+[[binding]]
+front = "tui"
+context = "window"
+letters = "on"
+keys = ["b"]
+action = "next"
+help = "next"
+
+[[binding]]
+front = "tui"
+context = "window"
+letters = "on"
+keys = ["space", "p"]
+action = "toggle-pause"
+help = "pause or resume"
+
+[[binding]]
+front = "tui"
+context = "window"
+letters = "on"
+keys = ["r"]
+action = "repeat"
+help = "repeat"
+
+[[binding]]
+front = "tui"
+context = "window"
+letters = "on"
+keys = ["s"]
+action = "shuffle"
+help = "shuffle"
+
+[[binding]]
+front = "tui"
+context = "window"
+keys = ["ctrl+shift+z"]
+action = "previous"
+help = "previous"
+
+[[binding]]
+front = "tui"
+context = "window"
+keys = ["ctrl+shift+x"]
+action = "play"
+help = "play"
+
+[[binding]]
+front = "tui"
+context = "window"
+keys = ["ctrl+shift+c"]
+action = "pause"
+help = "pause"
+
+[[binding]]
+front = "tui"
+context = "window"
+keys = ["ctrl+shift+v"]
+action = "stop"
+help = "stop"
+
+[[binding]]
+front = "tui"
+context = "window"
+keys = ["ctrl+shift+b"]
+action = "next"
+help = "next"
+
+[[binding]]
+front = "tui"
+context = "window"
+keys = ["ctrl+left"]
+action = "seek-backward"
+help = "seek backward"
+
+[[binding]]
+front = "tui"
+context = "window"
+keys = ["ctrl+right"]
+action = "seek-forward"
+help = "seek forward"
+
+[[binding]]
+front = "tui"
+context = "window"
+keys = ["ctrl+up"]
+action = "volume-up"
+help = "volume up"
+
+[[binding]]
+front = "tui"
+context = "window"
+keys = ["ctrl+down"]
+action = "volume-down"
+help = "volume down"
+
+[[binding]]
+front = "tui"
+context = "main"
+letters = "on"
+keys = ["q"]
+action = "quit"
+help = "quit"
+confirm = "if-playing"
+
+[[binding]]
+front = "tui"
+context = "dialog"
+keys = ["q", "esc"]
+action = "close"
+help = "close the dialog"
+
+[[binding]]
+front = "tui"
+context = "help"
+keys = ["esc", "?", "f1", "q"]
+action = "close-help"
+help = "close help"
+
+[[binding]]
+front = "tui"
+context = "text"
+keys = ["q"]
+action = "character"
+help = "typed into the field"
+
+[[binding]]
+front = "tui"
+keys = ["f10", "ctrl+c"]
+action = "quit"
+help = "quit now"
+
+[[binding]]
+front = "tui"
+context = "window"
+letters = "on"
+keys = ["?"]
+action = "help"
+help = "help"
+
+[[binding]]
+front = "tui"
+keys = ["f1"]
+action = "help"
+help = "help"
+
+[[binding]]
+front = "tui"
+context = "window"
+letters = "on"
+keys = ["/"]
+action = "find"
+help = "find"
+
+[[binding]]
+front = "tui"
+context = "window"
+letters = "on"
+keys = ["o"]
+action = "add-files"
+help = "add files"
+
+[[binding]]
+front = "tui"
+context = "window"
+letters = "on"
+keys = ["shift+l"]
+action = "add-directory"
+help = "add a directory"
+
+[[binding]]
+front = "tui"
+context = "window"
+keys = ["f2"]
+action = "preferences"
+help = "preferences"
+
+[[binding]]
+front = "tui"
+context = "window"
+keys = ["f3"]
+action = "file-info"
+help = "file info"
+
+[[binding]]
+front = "tui"
+context = "window"
+keys = ["f9"]
+action = "menu"
+help = "menu"
+
+[[binding]]
+front = "tui"
+context = "window"
+keys = ["delete", "f8"]
+action = "remove"
+help = "remove"
+
+[[binding]]
+front = "tui"
+context = "window"
+keys = ["insert", "ctrl+space"]
+action = "mark"
+help = "mark"
+
+[[binding]]
+front = "tui"
+context = "window"
+keys = ["ctrl+a"]
+action = "select-all"
+help = "select all"
+
+[[binding]]
+front = "tui"
+context = "window"
+keys = ["ctrl+u"]
+action = "clear-marks"
+help = "clear marks"
+
+[[binding]]
+front = "tui"
+context = "window"
+keys = ["left", "right", "up", "down"]
+action = "move"
+help = "move"
+
+[[binding]]
+front = "tui"
+context = "window"
+letters = "on"
+keys = ["h", "j", "k", "l"]
+action = "move"
+help = "move"
+
+[[binding]]
+front = "tui"
+context = "window"
+keys = ["enter"]
+action = "play-selected"
+help = "play the selected row"
+
+# --- Skin window ---
+# Classic letter keys apply while the window is focused, no text field is
+# focused, and single-key shortcuts are on. F5, F6 and F7 are not bound.
+# Ctrl+N is a new playlist. Clear is Ctrl+Shift+Delete.
+
+[[binding]]
+front = "skin"
+context = "window"
+letters = "on"
+keys = ["z"]
+action = "previous"
+help = "previous"
+
+[[binding]]
+front = "skin"
+context = "window"
+letters = "on"
+keys = ["x"]
+action = "play"
+help = "play"
+
+[[binding]]
+front = "skin"
+context = "window"
+letters = "on"
+keys = ["c"]
+action = "pause"
+help = "pause"
+
+[[binding]]
+front = "skin"
+context = "window"
+letters = "on"
+keys = ["v"]
+action = "stop"
+help = "stop"
+
+[[binding]]
+front = "skin"
+context = "window"
+letters = "on"
+keys = ["b"]
+action = "next"
+help = "next"
+
+[[binding]]
+front = "skin"
+context = "window"
+letters = "on"
+keys = ["r"]
+action = "repeat"
+help = "repeat"
+
+[[binding]]
+front = "skin"
+context = "window"
+letters = "on"
+keys = ["s"]
+action = "shuffle"
+help = "shuffle"
+
+[[binding]]
+front = "skin"
+context = "window"
+letters = "on"
+keys = ["space"]
+action = "toggle-pause"
+help = "pause or resume"
+
+[[binding]]
+front = "skin"
+context = "window"
+letters = "on"
+keys = ["l"]
+action = "add-file"
+help = "add a file"
+
+[[binding]]
+front = "skin"
+context = "window"
+letters = "on"
+keys = ["shift+l"]
+action = "add-directory"
+help = "add a directory"
+
+[[binding]]
+front = "skin"
+context = "window"
+letters = "on"
+keys = ["shift+v"]
+action = "fade-out"
+help = "stop with a fade"
+
+[[binding]]
+front = "skin"
+context = "window"
+letters = "on"
+keys = ["alt+up"]
+action = "move-rows-up"
+help = "move the selected rows up"
+
+[[binding]]
+front = "skin"
+context = "window"
+letters = "on"
+keys = ["alt+down"]
+action = "move-rows-down"
+help = "move the selected rows down"
+
+[[binding]]
+front = "skin"
+context = "window"
+letters = "on"
+keys = ["alt+3"]
+action = "file-info"
+help = "file info"
+
+[[binding]]
+front = "skin"
+context = "main"
+letters = "on"
+keys = ["left"]
+action = "seek-backward"
+help = "seek backward"
+
+[[binding]]
+front = "skin"
+context = "main"
+letters = "on"
+keys = ["right"]
+action = "seek-forward"
+help = "seek forward"
+
+[[binding]]
+front = "skin"
+context = "main"
+letters = "on"
+keys = ["up"]
+action = "volume-up"
+help = "volume up"
+
+[[binding]]
+front = "skin"
+context = "main"
+letters = "on"
+keys = ["down"]
+action = "volume-down"
+help = "volume down"
+
+[[binding]]
+front = "skin"
+context = "main"
+letters = "off"
+keys = ["left", "right", "up", "down"]
+action = "move-focus"
+help = "move focus"
+
+[[binding]]
+front = "skin"
+context = "playlist"
+keys = ["left", "right", "up", "down"]
+action = "move"
+help = "move"
+
+[[binding]]
+front = "skin"
+context = "playlist"
+keys = ["insert"]
+action = "add-directory"
+help = "add a directory"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+l"]
+action = "add-location"
+help = "add a location"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+o"]
+action = "add-files"
+help = "add files"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+shift+o"]
+action = "open-playlist"
+help = "open a playlist"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+n"]
+action = "new-playlist"
+help = "new playlist"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+s"]
+action = "save-playlist"
+help = "save playlist"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+v"]
+action = "paste"
+help = "paste"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+shift+."]
+action = "stop-after"
+help = "stop after the current track"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+a"]
+action = "select-all"
+help = "select all"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+i"]
+action = "invert-selection"
+help = "invert the selection"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["enter"]
+action = "play-selected"
+help = "play the selected row"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+shift+up"]
+action = "move-rows-up"
+help = "move the selected rows up"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+shift+down"]
+action = "move-rows-down"
+help = "move the selected rows down"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+space"]
+action = "toggle-pause"
+help = "pause or resume"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+shift+z"]
+action = "previous"
+help = "previous"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+shift+x"]
+action = "play"
+help = "play"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+shift+c"]
+action = "pause"
+help = "pause"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+shift+v"]
+action = "stop"
+help = "stop"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+shift+b"]
+action = "next"
+help = "next"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+left"]
+action = "seek-backward"
+help = "seek backward"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+right"]
+action = "seek-forward"
+help = "seek forward"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+up"]
+action = "volume-up"
+help = "volume up"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+down"]
+action = "volume-down"
+help = "volume down"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["delete"]
+action = "remove"
+help = "remove"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+delete"]
+action = "crop"
+help = "crop to the selection"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+shift+delete"]
+action = "clear-playlist"
+help = "clear the playlist"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["f3"]
+action = "file-info"
+help = "file info"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["alt+return"]
+action = "file-info"
+help = "file info"
+
+[[binding]]
+front = "skin"
+keys = ["f1"]
+action = "help"
+help = "help"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+?"]
+action = "shortcut-list"
+help = "shortcut list"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+,"]
+action = "preferences"
+help = "preferences"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["ctrl+f"]
+action = "jump-to-file"
+help = "jump to file"
+
+[[binding]]
+front = "skin"
+context = "window"
+keys = ["f9"]
+action = "side-pane"
+help = "side pane or playlist"
+
+[[binding]]
+front = "skin"
+keys = ["f10"]
+action = "menu"
+help = "menu"
+
+[[binding]]
+front = "skin"
+keys = ["ctrl+q"]
+action = "quit"
+help = "quit"
+
+[[binding]]
+front = "skin"
+keys = ["ctrl+w"]
+action = "close"
+help = "close this window"
+
+[[binding]]
+front = "skin"
+context = "dialog"
+keys = ["esc"]
+action = "close"
+help = "close the dialog"

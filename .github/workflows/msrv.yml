@@ -75,16 +75,12 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # PRs read main's cache, only main writes it
           prefix-key: v0-rust-fedora44-msrv
-      # The libraries are the crates licensed MIT OR Apache-2.0 or MIT (.github/scripts/deny.sh uses
-      # the same rule).
+      # The permissive crates (deny.toml). A GPL library is checked with the programs below,
+      # so this set can keep a lower MSRV. The list is .github/scripts/crate-policies.py.
       - name: The library crates alone
         run: |
-          libs=$(cargo metadata --format-version 1 --no-deps --locked | python3 -I -c '
-          import json, sys
-          for p in json.load(sys.stdin)["packages"]:
-              if p["license"] in ("MIT OR Apache-2.0", "MIT"):
-                  print("-p", p["name"])
-          ')
+          set -o pipefail
+          libs=$(python3 -I .github/scripts/crate-policies.py | awk -F '\t' '$3 == "deny.toml" { printf "-p %s ", $1 }')
           echo "$libs"
           # shellcheck disable=SC2086  # one word per argument
           cargo check --locked --all-features $libs

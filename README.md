@@ -19,7 +19,8 @@ as converted; nothing here is bit-perfect yet.
 | System | How | Guide |
 |---|---|---|
 | Linux, macOS, Windows | Built and tested in CI from source; no release yet (0.1 is planned after milestone M3) | [design](docs/design.md) |
-| Linux packages | Fedora RPM, Flatpak and .deb recipes, built in CI, not published | [packaging](docs/packaging.md) |
+| Linux packages | Fedora RPM, two Flatpaks and a .deb, built in CI, not published | [packaging](docs/packaging.md) |
+| Windows packages | Unsigned MSI and a portable `dsdamp-cli` zip, built nightly, on tags and when started by hand. Not a release, and not signed | [Windows packaging](docs/packaging-windows.md) |
 
 Native DSD output will be claimed only for DAC and OS pairs tested on real hardware.
 
@@ -35,8 +36,7 @@ cargo run --release -p dsdamp-cli -- info "01 - Track.dsf"
 cargo run --release -p dsdamp-cli -- play "01 - Track.dsf" "02 - Track.flac"
 ```
 
-While it plays, type a key and Enter: `p` pause or resume, `s` stop, `n` next, `b` previous,
-`f` forward 10 s, `r` back 10 s, `q` quit; Enter alone shows the position.
+While it plays, type a key and Enter: `p` or `Space` pause or resume, `c` pause, `x` play, `s` or `v` stop, `n` next, `b` or `z` previous, `f` forward 10 s, `r` back 10 s, `R` repeat, `S` shuffle, `q` quit, `Enter` show the position.
 
 `play` uses the system's default output (`--output system`): speakers, headphones, or Bluetooth
 earbuds once the system routes them. The operating system's mixer handles the stream, so this
@@ -45,9 +45,12 @@ with whether dsdamp resampled and what is known about OS-mixer resampling). Trac
 the device does not take are resampled (with a bounded FFT resampler for standard ratios and a
 windowed-sinc fallback for odd ratios); consecutive same-rate tracks play gaplessly through one
 resampler, seeking resets and pre-rolls the resampler, and a mid-track device or format change
-rebuilds the output at the new rate from the same position. A mono track plays on both channels
+rebuilds the output at the new rate from the same position. CI measures the sinc backend,
+gapless playback and seek against the FFT path with dsd-measure (the figures are in the changelog). A mono track plays on both channels
 of a stereo pair. Building needs the ALSA development files on Linux (`alsa-lib-devel` on Fedora
 and RHEL, `libasound2-dev` on Debian and Ubuntu). `--output null` plays into nothing, for tests.
+If the output cannot be reached, playback stops on the current track and reports that once;
+it does not fail the rest of the queue. A file that cannot be read is still skipped.
 
 To play on a Sonos speaker on the same network:
 
@@ -61,13 +64,37 @@ For a Chromecast or other Cast device, use `--output cast --device "Kitchen spea
 (`speakers` lists both kinds).
 
 Each track is converted to 24-bit FLAC (44.1 or 48 kHz for Sonos, up to 96 kHz for Cast), which
-the speaker fetches from dsdamp over HTTP, so it starts a few seconds after it is chosen; volume is the speaker's own. The
-firewall must let the speaker connect back to this computer. Building the network outputs
-needs cmake and a C and C++ compiler (libFLAC is built from source).
+the speaker fetches from dsdamp over HTTP, so it starts a few seconds after it is chosen; volume
+is the speaker's own. The player connects to the speaker before converting. If the connection,
+the TLS session or the timeout fails, playback stops on the current track. The firewall must let
+the speaker connect back to this computer. Building the network outputs needs cmake and a C and
+C++ compiler (libFLAC is built from source).
+
+## Network endpoint
+
+`dsdamp-endpoint` receives packed DSD over TCP and writes an ALSA playback device, or a capture
+file. The player sends audio only when the endpoint grants credit, so the output clock paces the
+stream. Buffer underruns and clock underruns are counted separately. The capture file matches
+the bytes the player sent when both counts are zero. The message layout is
+[the protocol note](docs/net-protocol.md).
+
+```sh
+cargo run --release -p dsdamp-endpoint -- listen --capture capture.raw
+cargo run --release -p dsdamp-endpoint -- send --connect 127.0.0.1:57055 --rate 11289600 --channels 2 --packing DSD_U8 --seconds 1
+cargo run --release -p dsdamp-endpoint -- check --capture capture.raw --rate 11289600 --channels 2 --packing DSD_U8 --seconds 1
+```
+
+The two-hour stereo DSD256 run over gigabit, on aarch64 hardware, is
+[scripts/endpoint-soak.sh](scripts/endpoint-soak.sh). CI does not run it. Loopback tests cover
+the capture path. `--alsa` needs the same ALSA development files as the system output, and it
+is Linux only.
 
 ## Documentation
 
 - [Design and decisions](docs/design.md): the crates, the architecture and each decision with its reason
+- [Network endpoint protocol](docs/net-protocol.md)
+- [Linux packaging](docs/packaging.md): Fedora RPM, Flatpak bundles and a .deb
+- [Windows packaging](docs/packaging-windows.md): unsigned installer and portable zip
 - [Crate notes](docs/crates.md): licence, maintenance, advisories and the issues that matter for
   cpal, symphonia, ratatui and rtrb
 - [Rules for contributors and agents](AGENTS.md)
@@ -75,10 +102,10 @@ needs cmake and a C and C++ compiler (libFLAC is built from source).
 
 ## Licence and credits
 
-The library crates (`dsdamp-sink`, `dsdamp-engine`, `dsdamp-control`) are licensed under either
+The library crates (`dsdamp-sink`, `dsdamp-engine`, `dsdamp-control`, `dsdamp-net`) are licensed under either
 of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option; `dsdamp-skin`, forked from
 g-amp, will be MIT only. The programs (`dsdamp`,
-`dsdamp-cli`) and, later, the ASIO backend `dsdamp-asio` are licensed under
+`dsdamp-cli`, `dsdamp-quality`, `dsdamp-endpoint`) and, later, the ASIO backend `dsdamp-asio` are licensed under
 [GPL-3.0-or-later](COPYING). The documentation is licensed under
 [CC BY 4.0](LICENSES/CC-BY-4.0.txt). [NOTICE](NOTICE) and [PROVENANCE.md](PROVENANCE.md) list
 what comes from elsewhere.
