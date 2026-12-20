@@ -1,8 +1,6 @@
 # Windows packaging
 
-This page is the Windows section of the packaging notes. `docs/packaging.md`
-is not on the default branch yet: the open Linux packaging pull request adds
-it. When that file lands, this section should move into it.
+This page covers the Windows packages; Linux packages are in [packaging.md](packaging.md).
 
 Windows 11 is a first-class platform. These packages contain both the skinned
 window (`dsdamp.exe`) and the terminal program (`dsdamp-cli.exe`). Nothing here
@@ -19,21 +17,22 @@ one artifact, `dsdamp-x86_64-windows-unsigned`, kept for 30 days:
 | `dsdamp-<id>-x86_64-windows-unsigned.zip` | Portable zip of the same programs |
 | `SHA256SUMS` | SHA-256 of those two files, GNU format (`hash` then two spaces then the name) |
 
-`<id>` is the tag version on a push of `vMAJOR.MINOR.PATCH`, and that version
+`<id>` is the tag version on a push of `vMAJOR.MINOR.PATCH[-PRERELEASE]`, and that version
 must match `Cargo.toml`. The job fails on any other tag shape, and it fails
 when the tag and `Cargo.toml` disagree. A nightly run and a manual run use
 `<Cargo.toml version>-g<the first 12 hex characters of the commit>`, for example
-`0.0.0-g0123456789ab`. The current version is `0.0.0`.
+`0.1.0-beta.1-g0123456789ab`. The current version is `0.1.0-beta.1`.
 
-The MSI product version is not `0.0.0`. Windows Installer does not upgrade a
-`0.0.0` product reliably, so while `Cargo.toml` is `0.0.0` the product version
-is `0.0.1`, and a tag `v0.0.0` fails. From `0.0.1` upward the product version
-matches `Cargo.toml`. A later build of the same product version replaces the
-installed copy. `SOURCE.txt` records the commit.
+The MSI product version uses the numeric `MAJOR.MINOR.PATCH` part of the
+version (`0.1.0` for `0.1.0-beta.1`), because Windows Installer accepts numbers
+only. (Before `0.0.1`, Windows Installer's `0.0.0` upgrade limit used `0.0.1`
+instead.) A later build of the same product version replaces the installed
+copy. `SOURCE.txt` records the commit.
 
 The job runs nightly (02:11 UTC), on those tags, and when started by hand
-(`workflow_dispatch`). It does not run on pull requests. It does not publish a
-GitHub release. `contents` is read-only.
+(`workflow_dispatch`). It does not run on pull requests. On its own it uploads
+artifacts with read-only `contents`; `.github/workflows/release.yml` attaches
+them to a draft GitHub Release on `v*` tags (`v0.1.0-beta.1` is published).
 
 ## Installer
 
@@ -56,8 +55,8 @@ creates a Start menu shortcut for `dsdamp.exe`:
 There is no installer UI, so a quiet install works:
 
 ```text
-msiexec /i dsdamp-0.0.0-g0123456789ab-x86_64-windows-unsigned.msi /qn
-msiexec /x dsdamp-0.0.0-g0123456789ab-x86_64-windows-unsigned.msi /qn
+msiexec /i dsdamp-0.1.0-beta.1-x86_64-windows-unsigned.msi /qn
+msiexec /x dsdamp-0.1.0-beta.1-x86_64-windows-unsigned.msi /qn
 ```
 
 The commands after install are `dsdamp` and `dsdamp-cli`. A rebuild of the same

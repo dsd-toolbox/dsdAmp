@@ -7,15 +7,16 @@ install side by side:
 
 | App id | Binary | What it is |
 |---|---|---|
-| `org.dsdtoolbox.DsdAmp` | `dsdamp` | Graphical program (skinned window) |
-| `org.dsdtoolbox.DsdAmp.Tui` | `dsdamp-cli` | Terminal program |
+| `org.dsdtoolbox.DsdAmp` | `dsdamp` | Graphical program (the classic skinned window) |
+| `org.dsdtoolbox.DsdAmp.Tui` | `dsdamp-cli` | Terminal program (CLI and TUI) |
 
-These recipes produce a Fedora source RPM, the two Flatpaks and a `.deb`. Nothing is published.
-COPR, Flathub and an apt repository are a later issue: they need accounts, and a Flathub
-build also needs an offline list of Cargo sources. `.github/workflows/packaging.yml` only
-builds the packages, on x86_64, with no secrets. Cargo is capped at 16 jobs.
+These recipes produce a Fedora source RPM, the two Flatpaks and a `.deb`. Tagged releases
+create a draft GitHub Release (`v0.1.0-beta.1` is published). COPR, Flathub and an apt
+repository are a later issue: they need accounts, and a Flathub build also needs an offline
+list of Cargo sources. `.github/workflows/packaging.yml` only builds the packages, on x86_64,
+with no secrets. Cargo is capped at 16 jobs.
 
-The version is the workspace version in `Cargo.toml` (0.0.0 until the first release).
+The version is the workspace version in `Cargo.toml` (currently `0.1.0-beta.1`).
 
 ## Fedora RPM
 
@@ -30,11 +31,11 @@ sudo dnf install cargo rust rpm-build gcc gcc-c++ make cmake pkgconf-pkg-config 
     alsa-lib-devel desktop-file-utils libappstream-glib git-core xz gzip
 packaging/make-srpm.sh HEAD "$PWD/packaging/dist"
 rpmbuild --define "_topdir $PWD/packaging/dist/rpm" \
-    --rebuild packaging/dist/dsdamp-0.0.0-1.src.rpm
+    --rebuild packaging/dist/dsdamp-0.1.0.beta.1-1.src.rpm
 ```
 
 `make-srpm.sh` takes a git commit. The binary RPM is under `packaging/dist/rpm/RPMS/`.
-The filename uses the workspace version; the example above is version 0.0.0.
+The filename uses the workspace version (RPM replaces `-` in pre-release suffixes with `.`).
 Give `rpmbuild` an absolute top directory (`$PWD/...`); a relative one is not the checkout.
 
 ## Flatpak
@@ -105,8 +106,8 @@ On a pull request that changes more than documentation, the packaging workflow:
 3. builds the `.deb` on Ubuntu with Rust 1.100.
 
 A failure of any of the three fails the workflow. The built files are kept as workflow
-artifacts for 30 days (`dsdamp-linux-rpm`, `dsdamp-linux-deb`, `dsdamp-linux-flatpak`) and
-are not published.
+artifacts for 30 days (`dsdamp-linux-rpm`, `dsdamp-linux-deb`, `dsdamp-linux-flatpak`). On a
+`v*` tag, `release.yml` attaches them to a draft GitHub Release.
 
 ## Releases
 

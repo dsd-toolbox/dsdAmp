@@ -10,7 +10,7 @@ reason. Major decisions also get a row in the DSD Toolbox's DECISIONS.md.
 ## Architecture: one core, thin front ends
 
 Every feature lives in the shared core: `dsdamp-engine`, behind the versioned control API in
-`dsdamp-control`. The command line and terminal UI (`dsdamp-cli`), the Winamp-style GUI
+`dsdamp-control`. The command line and terminal UI (`dsdamp-cli`), the classic skinned GUI
 (`dsdamp`) and later the Android remote are clients of that API and hold no playback, library,
 playlist, conversion or settings logic. Window chrome (positions, docking, shading, which
 windows are open) is the front end's own state and stays out of the control API, which carries
@@ -28,14 +28,14 @@ tests.
 | `dsdamp-control` | library: the versioned control API, its TCP transport, and an MPD-protocol listener | MIT OR Apache-2.0 | M2, M7, A1 |
 | `dsdamp-cli` | program: command line and TUI | GPL-3.0-or-later | M2, M4 |
 | `dsdamp-quality` | program: resampler paths for the dsd-measure gate | GPL-3.0-or-later | CI |
-| `dsdamp` | program: the skinned GUI (winit + softbuffer + tiny-skia) | GPL-3.0-or-later | M6a |
+| `dsdamp` | program: the skinned GUI (`winit` + `softbuffer`) | GPL-3.0-or-later | M6a |
 | `dsdamp-skin` | library: `.wsz` skins, pixel-exact drawing and hit-testing (fork of g-amp's `gamp-skin` and `gamp-ui`), size-limited and fuzzed | MIT | M6a, added then |
-| `dsdamp-asio` | library: the ASIO backend, native DSD on Windows | GPL-3.0-or-later | M6b, added then |
-| `dsdamp-net` | library: the endpoint protocol, both roles | MIT OR Apache-2.0 | now; hardware soak still open |
-| `dsdamp-endpoint` | program: ALSA or capture-file endpoint | GPL-3.0-or-later | now; hardware soak still open |
+| `dsdamp-asio` | library: the ASIO backend, native DSD on Windows (not in the tree yet) | GPL-3.0-or-later | M6b, planned |
+| `dsdamp-netout` | library: network renderers (Sonos, Cast, AirPlay 1, UPnP AV MediaRenderer part 1, SlimProto) | MIT OR Apache-2.0 | in tree; simulated endpoints only |
+| `dsdamp-net` | library: the endpoint protocol, both roles | MIT OR Apache-2.0 | in tree; hardware soak still open |
+| `dsdamp-endpoint` | program: ALSA or capture-file endpoint | GPL-3.0-or-later | in tree; hardware soak still open |
 
-The crates that M0 creates are placeholders, so the CI, the lints and both licence policies
-apply from the first line of code.
+All crates above except `dsdamp-asio` are implemented in the workspace.
 
 ## Decisions
 
@@ -109,7 +109,7 @@ apply from the first line of code.
 
 - The two-hour stereo DSD256 gigabit run of `dsdamp-endpoint` on aarch64 hardware (`scripts/endpoint-soak.sh`) is not done. Version 1 of the protocol can still change after that run.
 - The two-hour soak from sacdfs over SMB, with zero read-ahead stalls, is not done. The unit tests use a slow in-memory source and stand in for that soak and for a DAC.
-- Release 0.1 is not tagged. The checklist is `docs/release-0.1.md`. A real DAC listen is still open.
+- `v0.1.0-beta.1` is published as a pre-release; final `0.1.0` is not tagged. The checklist is `docs/release-0.1.md`. A real DAC listen is still open.
 - Which DAC and OS pair the S1 feasibility spike uses: no DAC is on hand yet (19 December 2026).
 - A listen on a real DAC. The pairs and the software stand-ins are `docs/dac-matrix.md`. The loopback and the in-memory capture do not show bit order, channel mapping, USB quirks or an ASIO DSD-mode switch.
 - The binary name of the terminal front end (`dsdamp-cli` for now).
