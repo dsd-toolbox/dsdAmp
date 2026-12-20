@@ -6,7 +6,7 @@
 //! (`fuzz/`). Published files sit under unguessable paths; the server binds to the one local
 //! address that reaches the device, never to every interface.
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, unreachable_io};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -581,30 +581,31 @@ pub fn request(
         deadline
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
-            .ok_or_else(|| Error::Protocol("the device took too long to answer".to_owned()))
+            .ok_or_else(|| Error::OutputUnavailable("the device took too long to answer".to_owned()))
     };
     let addr = authority
-        .to_socket_addrs()?
+        .to_socket_addrs()
+        .map_err(unreachable_io)?
         .next()
-        .ok_or_else(|| Error::Protocol(format!("no address for {authority}")))?;
-    let mut conn = TcpStream::connect_timeout(&addr, left()?)?;
+        .ok_or_else(|| Error::OutputUnavailable(format!("no address for {authority}")))?;
+    let mut conn = TcpStream::connect_timeout(&addr, left()?).map_err(unreachable_io)?;
     conn.set_write_timeout(Some(left()?))?;
     let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n");
     for (k, v) in headers {
         head.push_str(&format!("{k}: {v}\r\n"));
     }
     head.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
-    conn.write_all(head.as_bytes())?;
-    conn.write_all(body)?;
+    conn.write_all(head.as_bytes()).map_err(unreachable_io)?;
+    conn.write_all(body).map_err(unreachable_io)?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
         conn.set_read_timeout(Some(left()?))?;
         let n = conn.read(&mut chunk).map_err(|e| match e.kind() {
             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
-                Error::Protocol("the device took too long to answer".to_owned())
+                Error::OutputUnavailable("the device took too long to answer".to_owned())
             }
-            _ => e.into(),
+            _ => unreachable_io(e),
         })?;
         buf.extend_from_slice(&chunk[..n]);
         if let Some(r) = parse_response(&buf, n == 0)? {
@@ -753,7 +754,7 @@ mod tests {
         });
         let t = Instant::now();
         let r = request(&addr.to_string(), "GET", "/", &[], b"", Duration::from_millis(500));
-        assert!(r.is_err());
+        assert!(matches!(r, Err(Error::OutputUnavailable(_))), "{r:?}");
         assert!(t.elapsed() < Duration::from_secs(2), "took {:?}", t.elapsed());
     }
 
