@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.dsdtoolbox.DsdAmp</id>
+  <metadata_license>CC-BY-4.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>dsdamp</name>
+  <summary>Play DSD and PCM files</summary>
+  <description>
+    <p>The graphical dsdamp program.</p>
+    <p>This development build prints its name and version, then exits. The window is not in this build yet.</p>
+  </description>
+  <developer id="org.dsdtoolbox">
+    <name>DSD Toolbox</name>
+  </developer>
+  <launchable type="desktop-id">org.dsdtoolbox.DsdAmp.desktop</launchable>
+  <url type="homepage">https://github.com/dsd-toolbox/dsdamp</url>
+  <url type="bugtracker">https://github.com/dsd-toolbox/dsdamp/issues</url>
+  <provides>
+    <binary>dsdamp</binary>
+  </provides>
+  <releases>
+    <release version="0.0.0" date="2026-12-20" type="development"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

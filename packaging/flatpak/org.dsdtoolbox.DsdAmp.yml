@@ -1,0 +1,66 @@
+# Graphical program. The binary in this tree prints its name and exits; the
+# same manifest builds the window when that program lands. Build with
+# `make flatpak` (packaging/flatpak/build.sh). Cargo fetches crates while this
+# module builds. An offline source list for a later Flathub build is not
+# generated here.
+app-id: org.dsdtoolbox.DsdAmp
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: dsdamp
+finish-args:
+  # Direct ALSA device nodes, including for native DSD. This is wider than the
+  # sound devices: it is every device node.
+  - --device=all
+  # GPU node for the window. Covered by --device=all; named so the reason is here.
+  - --device=dri
+  # Default ALSA device reaches the host sound server (PulseAudio or PipeWire).
+  - --socket=pulseaudio
+  # The window on Wayland, and on X11 when Wayland is not available.
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  # Network speakers fetch audio from this program, and discovery sends its own
+  # SSDP and mDNS packets, so a session bus name is not required.
+  - --share=network
+  # Files the user names. home covers the usual music and downloads folders;
+  # the xdg paths cover those folders when they sit outside home.
+  - --filesystem=home
+  - --filesystem=xdg-music
+  - --filesystem=xdg-download
+  - --filesystem=/run/media
+  - --filesystem=/mnt
+  # Device reservation names are org.freedesktop.ReserveDevice1.Audio0 and so on.
+  # OWN includes talk, so the program can request the name and ask the owner to release it.
+  - --own-name=org.freedesktop.ReserveDevice1.*
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/dsdamp/cargo
+    CARGO_BUILD_JOBS: "16"
+modules:
+  - name: dsdamp
+    buildsystem: simple
+    # flatpak-builder splits debug info with eu-strip on the host. Skip that
+    # and strip the binary in the SDK, where strip is available.
+    no-debuginfo: true
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      build-args:
+        - --share=network
+      env:
+        CARGO_HOME: /run/build/dsdamp/cargo
+        CARGO_BUILD_JOBS: "16"
+    build-commands:
+      - cargo fetch --locked
+      - cargo build --offline --locked --release -p dsdamp
+      - install -Dm755 target/release/dsdamp /app/bin/dsdamp
+      - strip --strip-unneeded /app/bin/dsdamp
+      - install -Dm644 packaging/flatpak/org.dsdtoolbox.DsdAmp.desktop /app/share/applications/org.dsdtoolbox.DsdAmp.desktop
+      - install -Dm644 packaging/flatpak/org.dsdtoolbox.DsdAmp.svg /app/share/icons/hicolor/scalable/apps/org.dsdtoolbox.DsdAmp.svg
+      - install -Dm644 packaging/flatpak/org.dsdtoolbox.DsdAmp.metainfo.xml /app/share/metainfo/org.dsdtoolbox.DsdAmp.metainfo.xml
+    sources:
+      - type: dir
+        path: ../..
