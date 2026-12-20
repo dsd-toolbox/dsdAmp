@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=dsdamp
+GenericName=Audio
+Comment=Play DSD and PCM files
+Exec=dsdamp
+Icon=org.dsdtoolbox.DsdAmp
+Terminal=false
+Categories=AudioVideo;Audio;
+StartupNotify=true

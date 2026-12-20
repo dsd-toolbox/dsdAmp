@@ -1,0 +1,429 @@
+# Gamp in vi: English<TAB>translation, one per line. \n is a line break;
+# {} are filled in, in order ({0}, {1}… to change the order).
+VOLUME: {}%	ÂM LƯỢNG: {}%
+BALANCE: CENTER	CÂN BẰNG: GIỮA
+BALANCE: {}% LEFT	CÂN BẰNG: {}% TRÁI
+BALANCE: {}% RIGHT	CÂN BẰNG: {}% PHẢI
+STOPPED AFTER THE TRACK	ĐÃ DỪNG SAU BÀI NÀY
+CAN'T PLAY: {}	KHÔNG PHÁT ĐƯỢC: {}
+STOP AFTER THIS TRACK: ON	DỪNG SAU BÀI NÀY: BẬT
+STOP AFTER THIS TRACK: OFF	DỪNG SAU BÀI NÀY: TẮT
+SLEEP TIMER: {} MINUTES	HẸN GIỜ NGỦ: {} PHÚT
+SLEEP TIMER: OFF	HẸN GIỜ NGỦ: TẮT
+SLEEP TIMER: GOOD NIGHT	HẸN GIỜ NGỦ: CHÚC NGỦ NGON
+SEEK TO: {}/{} ({}%)	TUA ĐẾN: {}/{} ({}%)
+Internet Radio › Search	Radio Internet › Tìm kiếm
+Generate HTML playlist	Tạo danh sách phát HTML
+Read extended info on selected files	Đọc thông tin mở rộng của các tệp đã chọn
+From file…	Từ tệp…
+HTML PLAYLIST: {} TRACKS	DANH SÁCH PHÁT HTML: {} BÀI
+COULDN'T WRITE {}: {}	KHÔNG GHI ĐƯỢC {}: {}
+READ INFO ON {} FILE	ĐÃ ĐỌC THÔNG TIN {} TỆP
+READ INFO ON {} FILES	ĐÃ ĐỌC THÔNG TIN {} TỆP
+SAVED PLAYLIST: {}	ĐÃ LƯU DANH SÁCH PHÁT: {}
+CAN'T SAVE: {}	KHÔNG LƯU ĐƯỢC: {}
+Spectrum analyzer	Phân tích phổ
+Oscilloscope	Dao động ký
+Off	Tắt
+Load skin…	Tải skin…
+Skin Museum…	Skin Museum…
+Keep this skin	Giữ skin này
+Original skin (GAMP Classic)	Skin gốc (GAMP Classic)
+About Gamp…	Giới thiệu Gamp…
+Report a problem… ({})	Báo lỗi… ({})
+Report a problem…	Báo lỗi…
+Play file…	Phát tệp…
+Play folder…	Phát thư mục…
+Jump to file…	Chuyển đến tệp…
+File info…	Thông tin tệp…
+Main window	Cửa sổ chính
+Playlist editor	Trình sửa danh sách phát
+Equalizer	Bộ cân bằng âm
+G-Drop visualizer	Hiệu ứng hình ảnh G-Drop
+Media Library	Thư viện nhạc
+Gather windows	Gom các cửa sổ
+Options	Tùy chọn
+Always on top	Luôn ở trên cùng
+Double size	Kích thước gấp đôi
+Stop after current track	Dừng sau bài hiện tại
+{} minutes	{} phút
+Time elapsed	Thời gian đã phát
+Time remaining	Thời gian còn lại
+Language	Ngôn ngữ (Language)
+Same as the system	Theo hệ thống
+Playback	Phát nhạc
+Previous	Bài trước
+Pause	Tạm dừng
+Stop	Dừng
+Next	Bài tiếp
+Back 5 seconds	Lùi 5 giây
+Left	Trái
+Forward 5 seconds	Tiến 5 giây
+Right	Phải
+Repeat	Lặp lại
+Shuffle	Phát ngẫu nhiên
+Visualization	Hiệu ứng hình ảnh
+Update to Gamp {}…	Cập nhật lên Gamp {}…
+Check for updates…	Kiểm tra cập nhật…
+Exit	Thoát
+Sleep timer ({} min left)	Hẹn giờ ngủ (còn {} phút)
+Sleep timer	Hẹn giờ ngủ
+Flat (reset)	Phẳng (đặt lại)
+Load	Tải
+Save…	Lưu…
+Reset	Đặt lại
+NOT AN EQUALIZER PRESET FILE	KHÔNG PHẢI TỆP CÀI ĐẶT SẴN EQ
+PRESET: {}	CÀI ĐẶT SẴN: {}
+ADDED {} PRESETS	ĐÃ THÊM {} CÀI ĐẶT SẴN
+SAVED PRESET: {}	ĐÃ LƯU CÀI ĐẶT SẴN: {}
+COULDN'T SAVE THE PRESET: {}	KHÔNG LƯU ĐƯỢC CÀI ĐẶT SẴN: {}
+REPORT: FILL IN WHAT HAPPENED IN YOUR BROWSER	BÁO LỖI: HÃY MÔ TẢ SỰ CỐ TRONG TRÌNH DUYỆT
+SKIN: ORIGINAL	SKIN: GỐC
+SKIN KEPT IN THE SKINS MENU	ĐÃ GIỮ SKIN TRONG MENU SKIN
+Gamp Equalizer	Bộ cân bằng âm Gamp
+Gamp Playlist	Danh sách phát Gamp
+Gamp Media Library	Thư viện nhạc Gamp
+Gamp Jump to File	Gamp – Chuyển đến tệp
+Gamp File Info	Gamp – Thông tin tệp
+SEEKING...	ĐANG TUA...
+SIZE: {}%	KÍCH THƯỚC: {}%
+Normal (100%)	Bình thường (100%)
+CAN'T OPEN: {}	KHÔNG MỞ ĐƯỢC: {}
+Double (200%)	Gấp đôi (200%)
+EMPTY PLAYLIST	DANH SÁCH PHÁT TRỐNG
+NOT A SKIN: {}	KHÔNG PHẢI SKIN: {}
+Open files	Mở tệp
+Audio and playlists	Âm thanh và danh sách phát
+Winamp skins	Skin Winamp
+Save playlist	Lưu danh sách phát
+M3U playlist	Danh sách phát M3U
+My playlist	Danh sách phát của tôi
+Save equalizer preset	Lưu cài đặt sẵn EQ
+Winamp EQ preset	Cài đặt sẵn EQ Winamp
+My preset	Cài đặt sẵn của tôi
+A new Gamp is out	Đã có Gamp mới
+Update now	Cập nhật ngay
+Later	Để sau
+G-DROP: CYCLES PRESETS	G-DROP: TỰ ĐỔI CÀI ĐẶT SẴN
+G-DROP: STAYS ON THIS PRESET	G-DROP: GIỮ CÀI ĐẶT SẴN NÀY
+Leave full screen (Esc)	Thoát toàn màn hình (Esc)
+Full screen (F)	Toàn màn hình (F)
+Next preset (Space)	Cài đặt sẵn tiếp theo (Space)
+Previous preset (←)	Cài đặt sẵn trước (←)
+Random preset (H)	Cài đặt sẵn ngẫu nhiên (H)
+Presets	Cài đặt sẵn
+Cycle presets (R)	Tự đổi cài đặt sẵn (R)
+Year	Năm
+Track	Bài số
+Comment	Ghi chú
+NOTHING TO SHOW	KHÔNG CÓ GÌ ĐỂ HIỂN THỊ
+Source	Nguồn
+Internet stream	Luồng Internet
+Network track	Bài trên mạng
+Can't save: {}	Không lưu được: {}
+{} channels	{} kênh
+Size	Kích thước
+Type part of a title	Gõ một phần tên bài
+{} of {}	{} trên {}
+Music folders and network drives	Thư mục nhạc và ổ mạng
+No folders yet.	Chưa có thư mục nào.
+Search	Tìm kiếm
+Remove	Xóa
+Scanning… {} files, {} tracks	Đang quét… {} tệp, {} bài
+{} tracks	{} bài
+Add folder…	Thêm thư mục…
+Rescan	Quét lại
+Add path	Thêm đường dẫn
+Connect to share	Kết nối thư mục chia sẻ
+Media servers (at home or over the internet)	Máy chủ đa phương tiện (ở nhà hoặc qua Internet)
+Plex, Jellyfin, Navidrome and other Subsonic servers, Synology Audio Station, WebDAV and Nextcloud. DLNA servers on your network appear by themselves.	Plex, Jellyfin, Navidrome và các máy chủ Subsonic khác, Synology Audio Station, WebDAV và Nextcloud. Máy chủ DLNA trong mạng của bạn sẽ tự xuất hiện.
+Sign in with Plex	Đăng nhập bằng Plex
+Adds every Plex server on your account.	Thêm mọi máy chủ Plex trong tài khoản của bạn.
+Type: {} ›	Loại: {} ›
+Accept a self-signed certificate	Chấp nhận chứng chỉ tự ký
+Add server	Thêm máy chủ
+Search the network again	Tìm lại trong mạng
+Dropbox, Google Drive and OneDrive	Dropbox, Google Drive và OneDrive
+Disconnect	Ngắt kết nối
+Install the Dropbox, Google Drive or OneDrive app and sign in: its folder shows up under Network & Cloud by itself. Songs download as you play them.	Cài ứng dụng Dropbox, Google Drive hoặc OneDrive rồi đăng nhập: thư mục của nó sẽ tự hiện trong Mạng và đám mây. Bài hát được tải về khi bạn phát.
+Get Dropbox	Tải Dropbox
+Look again	Tìm lại
+None on this computer yet	Chưa có trên máy tính này
+Found: {}	Đã tìm thấy: {}
+Spotify (Premium)	Spotify (Premium)
+Sign in once in your web browser. Your Liked Songs, playlists and search then show here, and songs play through Gamp's equalizer and visualizers.	Đăng nhập một lần trong trình duyệt web. Sau đó Bài hát đã thích, danh sách phát và tìm kiếm sẽ hiện ở đây, và bài hát được phát qua bộ cân bằng âm và hiệu ứng hình ảnh của Gamp.
+Disconnect Spotify	Ngắt kết nối Spotify
+Connect Spotify	Kết nối Spotify
+Connected	Đã kết nối
+Not connected	Chưa kết nối
+No account needed: search SoundCloud, or paste any track, playlist or artist link into Search. For your likes and playlists, add your profile's address (they need to be public).	Không cần tài khoản: tìm trên SoundCloud, hoặc dán liên kết bài hát, danh sách phát hay nghệ sĩ bất kỳ vào ô Tìm kiếm. Để xem bài đã thích và danh sách phát của bạn, hãy thêm địa chỉ hồ sơ (chúng cần ở chế độ công khai).
+Save	Lưu
+Internet radio, podcasts and the Internet Archive	Radio Internet, podcast và Internet Archive
+Nothing to set up: they're under Internet. Paste any stream address into Internet Radio › Search to play it.	Không cần thiết lập: chúng nằm trong mục Internet. Dán địa chỉ luồng bất kỳ vào Radio Internet › Tìm kiếm để phát.
+Skins	Skin
+Local Media › Audio	Nhạc trên máy › Âm thanh
+Scanning…	Đang quét…
+Connecting. Then add the share's folder.	Đang kết nối. Sau đó hãy thêm thư mục chia sẻ.
+Connecting…	Đang kết nối…
+Looking for DLNA servers…	Đang tìm máy chủ DLNA…
+SKIN: {}	SKIN: {}
+Connect…	Kết nối…
+Local Media	Nhạc trên máy
+Network & Cloud	Mạng và đám mây
+Media servers	Máy chủ đa phương tiện
+Add a server…	Thêm máy chủ…
+Internet	Internet
+Settings	Cài đặt
+Type a station or genre, or paste a stream address	Gõ tên đài hoặc thể loại, hoặc dán địa chỉ luồng
+Type a podcast name, or paste a feed address	Gõ tên podcast, hoặc dán địa chỉ feed
+Paste a SoundCloud link (track, playlist or artist), or search	Dán liên kết SoundCloud (bài hát, danh sách phát hoặc nghệ sĩ), hoặc tìm kiếm
+Search Spotify: songs, artists, your playlists	Tìm trên Spotify: bài hát, nghệ sĩ, danh sách phát của bạn
+Search the Skin Museum: a band, a game, a colour, a name	Tìm trong Skin Museum: ban nhạc, trò chơi, màu sắc, tên
+Type and press Enter to search	Gõ rồi nhấn Enter để tìm
+Loading…	Đang tải…
+Artist	Nghệ sĩ
+Genre	Thể loại
+Album	Album
+Format	Định dạng
+Length	Thời lượng
+Items	Số mục
+Posted	Ngày đăng
+Plays	Lượt phát
+Likes	Lượt thích
+Skin	Skin
+File	Tệp
+Name	Tên
+Station	Đài
+Title	Tiêu đề
+Use skin	Dùng skin
+Surprise me	Chọn ngẫu nhiên
+Original skin	Skin gốc
+Play	Phát
+Enqueue	Thêm vào hàng chờ
+Play all	Phát tất cả
+scanning… {} files	đang quét… {} tệp
+{} items	{} mục
+Jellyfin or Emby	Jellyfin hoặc Emby
+Synology Audio Station	Synology Audio Station
+Plex (address and token)	Plex (địa chỉ và token)
+{} (preview)	{} (nghe thử)
+Open it to play what's inside.	Mở ra để phát nội dung bên trong.
+Add to playlist (Shift+Enter)	Thêm vào danh sách phát (Shift+Enter)
+Latest from {}	Mới nhất từ {}
+FETCHING SKIN…	ĐANG TẢI SKIN…
+Skin Museum › Most popular	Skin Museum › Phổ biến nhất
+SoundCloud › Search	SoundCloud › Tìm kiếm
+Select some tracks first.	Hãy chọn vài bài trước.
+Select a skin first.	Hãy chọn một skin trước.
+Select something first.	Hãy chọn một mục trước.
+Name (optional)	Tên (không bắt buộc)
+User name	Tên người dùng
+Loading	Đang tải
+Searching	Đang tìm
+Connecting	Đang kết nối
+Scanning	Đang quét
+Password	Mật khẩu
+Two-step code (if you use one)	Mã xác minh hai bước (nếu có dùng)
+Or type a path	Hoặc gõ đường dẫn
+Searching…	Đang tìm…
+Sort list by title	Sắp xếp theo tiêu đề
+Sort list by filename	Sắp xếp theo tên tệp
+Sort list by path and filename	Sắp xếp theo đường dẫn và tên tệp
+Reverse list	Đảo ngược danh sách
+Randomize list	Xáo trộn danh sách
+What's new:	Có gì mới:
+Gamp {} is out (you have {}). Update now? Gamp closes, updates and opens again.	Đã có Gamp {} (bạn đang dùng {}). Cập nhật ngay? Gamp sẽ đóng, cập nhật rồi mở lại.
+GAMP {} IS OUT - RIGHT-CLICK › UPDATE	ĐÃ CÓ GAMP {} - CHUỘT PHẢI › CẬP NHẬT
+GAMP {} IS UP TO DATE	GAMP {} LÀ BẢN MỚI NHẤT
+CAN'T CHECK FOR UPDATES: {}	KHÔNG KIỂM TRA ĐƯỢC CẬP NHẬT: {}
+DOWNLOADING UPDATE {}%	ĐANG TẢI BẢN CẬP NHẬT {}%
+Add folders in Settings › Music folders.	Thêm thư mục trong Cài đặt › Thư mục nhạc.
+Files	Tệp
+Playlists	Danh sách phát
+Liked Songs	Bài hát đã thích
+Skin Museum	Skin Museum
+Most popular	Phổ biến nhất
+No folders or music here.	Không có thư mục hay bài nhạc nào ở đây.
+That cloud folder isn't on this computer any more	Thư mục đám mây đó không còn trên máy tính này
+From the Winamp Skin Museum, skins.webamp.org	Từ Winamp Skin Museum, skins.webamp.org
+SoundCloud only allows a 30-second preview of this track	SoundCloud chỉ cho nghe thử 30 giây bài này
+That link isn't a SoundCloud track, playlist or artist	Liên kết đó không phải bài hát, danh sách phát hay nghệ sĩ trên SoundCloud
+No such SoundCloud profile	Không có hồ sơ SoundCloud này
+SoundCloud only plays this on soundcloud.com	SoundCloud chỉ phát bài này trên soundcloud.com
+SoundCloud has no stream for this track	SoundCloud không có luồng phát cho bài này
+SoundCloud changed its web player; Gamp needs an update to play links	SoundCloud đã đổi trình phát web; Gamp cần cập nhật để phát liên kết
+SoundCloud doesn't have that (or it's private)	SoundCloud không có nội dung đó (hoặc nó ở chế độ riêng tư)
+SoundCloud refused	SoundCloud từ chối
+No playable audio in this item.	Mục này không có âm thanh phát được.
+Nothing here.	Không có gì ở đây.
+Your Dropbox app needs the files.metadata.read and files.content.read permissions (Permissions tab), then connect again	Ứng dụng Dropbox của bạn cần quyền files.metadata.read và files.content.read (thẻ Permissions), sau đó hãy kết nối lại
+Paste your Dropbox app key in Settings first	Hãy dán khóa ứng dụng (app key) Dropbox trong Cài đặt trước
+This Dropbox sign-in expired. Try again.	Phiên đăng nhập Dropbox này đã hết hạn. Hãy thử lại.
+Mark songs or albums as favourites on your server to see them here.	Đánh dấu bài hát hoặc album là yêu thích trên máy chủ để thấy chúng ở đây.
+Wrong user name or password	Sai tên người dùng hoặc mật khẩu
+The server didn't sign you in	Máy chủ không cho bạn đăng nhập
+Type the server's address	Gõ địa chỉ máy chủ
+That kind of source is added another way	Loại nguồn đó được thêm theo cách khác
+Starred	Gắn sao
+Recently Added	Mới thêm gần đây
+Artists	Nghệ sĩ
+Favorites	Yêu thích
+All Songs	Tất cả bài hát
+Albums	Album
+Folders	Thư mục
+Browse	Duyệt
+Top Stations	Đài hàng đầu
+Genres	Thể loại
+Countries	Quốc gia
+Subscriptions	Đã đăng ký
+Top Podcasts	Podcast hàng đầu
+Live Music Archive	Live Music Archive
+78 RPM Records	Đĩa 78 RPM
+Netlabels	Netlabel
+Old Time Radio	Radio thời xưa
+Select something first	Hãy chọn một mục trước
+Nothing to do here	Không có gì để làm ở đây
+it refused (sign in again in Settings)	bị từ chối (hãy đăng nhập lại trong Cài đặt)
+Internet Radio	Radio Internet
+Podcasts	Podcast
+Internet Archive	Internet Archive
+No host in the stream address	Địa chỉ luồng không có tên máy chủ
+The station took too long to answer	Đài phản hồi quá lâu
+The station sent no audio	Đài không gửi âm thanh
+Signed in, but this Plex account has no servers	Đã đăng nhập, nhưng tài khoản Plex này không có máy chủ nào
+Use Sign in with Plex, or put your X-Plex-Token in the password box	Dùng Đăng nhập bằng Plex, hoặc nhập X-Plex-Token vào ô mật khẩu
+plex.tv didn't start a sign-in	plex.tv không bắt đầu đăng nhập
+This Plex sign-in expired. Try again.	Phiên đăng nhập Plex này đã hết hạn. Hãy thử lại.
+Plex didn't finish the sign-in	Plex không hoàn tất đăng nhập
+Unsubscribe	Hủy đăng ký
+Search for a podcast (or paste its feed address), select it and press Subscribe.	Tìm một podcast (hoặc dán địa chỉ feed), chọn nó rồi nhấn Đăng ký.
+Subscribe	Đăng ký
+This podcast has no episodes to play.	Podcast này không có tập nào để phát.
+That playlist lists no streams	Danh sách phát đó không có luồng nào
+No radio directory	Không có danh mục đài
+Select stations anywhere in Internet Radio and press Add to Favorites. You can also paste a stream address into Search.	Chọn đài ở bất kỳ đâu trong Radio Internet rồi nhấn Thêm vào Yêu thích. Bạn cũng có thể dán địa chỉ luồng vào ô Tìm kiếm.
+Add to Favorites	Thêm vào Yêu thích
+Type your user name	Gõ tên người dùng
+Star songs or albums on your server to see them here.	Gắn sao cho bài hát hoặc album trên máy chủ để thấy chúng ở đây.
+Type your DSM user name	Gõ tên người dùng DSM
+wrong user name or password	sai tên người dùng hoặc mật khẩu
+this account is disabled	tài khoản này đã bị vô hiệu hóa
+this account can't use Audio Station	tài khoản này không dùng được Audio Station
+type your two-step code too (it's asked for once)	hãy gõ cả mã xác minh hai bước (chỉ hỏi một lần)
+that two-step code didn't work	mã xác minh hai bước đó không đúng
+this address is blocked by the NAS after too many tries	NAS đã chặn địa chỉ này do thử quá nhiều lần
+Audio Station isn't installed on this NAS	Audio Station chưa được cài trên NAS này
+Audio Station isn't installed on this NAS (Package Center › Audio Station)	Audio Station chưa được cài trên NAS này (Package Center › Audio Station)
+No folders or music files here.	Không có thư mục hay tệp nhạc nào ở đây.
+This Spotify sign-in expired. Try again.	Phiên đăng nhập Spotify này đã hết hạn. Hãy thử lại.
+Connect Spotify in Settings.	Hãy kết nối Spotify trong Cài đặt.
+Copy	Sao chép
+Cancel	Hủy
+File Info	Thông tin tệp
+Close	Đóng
+Jump to File	Chuyển đến tệp
+‹ Back	‹ Quay lại
+Copied	Đã sao chép
+Saved	Đã lưu
+mono	mono
+stereo	stereo
+Audio	Âm thanh
+Add a music folder	Thêm thư mục nhạc
+DOWNLOADING UPDATE…	ĐANG TẢI BẢN CẬP NHẬT…
+GAMP {} DIDN'T INSTALL	KHÔNG CÀI ĐƯỢC GAMP {}
+OPENED GAMP {} IN YOUR SOFTWARE INSTALLER	ĐÃ MỞ GAMP {} TRONG TRÌNH CÀI ĐẶT PHẦN MỀM
+OPENED THE DOWNLOAD PAGE	ĐÃ MỞ TRANG TẢI VỀ
+Open a folder	Mở thư mục
+UPDATE FAILED ({})	CẬP NHẬT THẤT BẠI ({})
+Winamp EQ presets	Cài đặt sẵn EQ Winamp
+{} - OPENED THE DOWNLOAD PAGE	{} - ĐÃ MỞ TRANG TẢI VỀ
+Your profile: soundcloud.com/you	Hồ sơ của bạn: soundcloud.com/you
+Add any folder. Network drives work once mounted in Finder (Go › Connect to Server, or use Connect below); they appear under /Volumes.	Thêm thư mục bất kỳ. Ổ mạng dùng được sau khi kết nối trong Finder (Đi › Kết nối với máy chủ, hoặc dùng Kết nối bên dưới); chúng xuất hiện trong /Volumes.
+Add any folder, a mapped drive, or a \\server\share path.	Thêm thư mục bất kỳ, ổ đĩa đã ánh xạ, hoặc đường dẫn \\server\share.
+Add any folder, including network shares mounted under /mnt or /media.	Thêm thư mục bất kỳ, kể cả thư mục mạng được gắn trong /mnt hoặc /media.
+Finder is connecting. Then Add folder… › /Volumes.	Finder đang kết nối. Sau đó chọn Thêm thư mục… › /Volumes.
+QuickConnect ID, or http://diskstation:5000	ID QuickConnect, hoặc http://diskstation:5000
+GAMP IN YOUR BROWSER: DROP MUSIC FILES OR A WINAMP SKIN HERE, OR PRESS EJECT	GAMP TRONG TRÌNH DUYỆT: THẢ TỆP NHẠC HOẶC SKIN WINAMP VÀO ĐÂY, HOẶC NHẤN NÚT EJECT
+THAT ONE IS IN THE DESKTOP APP	TÍNH NĂNG NÀY CÓ TRONG ỨNG DỤNG MÁY TÍNH
+CAN'T PLAY THAT FILE IN A BROWSER	KHÔNG PHÁT ĐƯỢC TỆP ĐÓ TRONG TRÌNH DUYỆT
+THAT ISN'T A WINAMP SKIN	ĐÓ KHÔNG PHẢI SKIN WINAMP
+NEW SKIN ON	ĐÃ BẬT SKIN MỚI
+Remove from Favorites	Xóa khỏi Yêu thích
+Right-click anything in the library and choose Add to Favorites.	Nhấp chuột phải vào mục bất kỳ trong thư viện rồi chọn Thêm vào Yêu thích.
+Internet radio, podcasts, the Internet Archive and Audius	Radio Internet, podcast, Internet Archive và Audius
+Trending	Thịnh hành
+Underground Trending	Thịnh hành underground
+Search again	Tìm lại
+More	Xem thêm
+Donate…	Ủng hộ…
+Donate	Ủng hộ
+Hide this	Ẩn mục này
+Help…	Trợ giúp…
+Delete my data…	Xóa dữ liệu của tôi…
+Delete my data	Xóa dữ liệu của tôi
+Delete	Xóa
+Usage and problem reports	Báo cáo sử dụng và sự cố
+To make Gamp better, it counts each time it opens (with its version, your system and language) and sends a short report when something goes wrong: the error message, Gamp's version and your system. Never your music, file names, accounts or addresses, and nothing that says who sent it. Problem reports are kept for 30 days.	Để Gamp tốt hơn, ứng dụng đếm số lần được mở (kèm phiên bản, hệ thống và ngôn ngữ của bạn) và gửi một báo cáo ngắn khi có lỗi: thông báo lỗi, phiên bản Gamp và hệ thống của bạn. Không bao giờ gửi nhạc, tên tệp, tài khoản hay địa chỉ của bạn, và không có gì cho biết ai đã gửi. Báo cáo sự cố được lưu trong 30 ngày.
+Options › Help improve Gamp: send usage and problem reports turns this off, and Options › Delete my data… erases what Gamp keeps on this computer.	Tùy chọn › Giúp cải thiện Gamp: gửi báo cáo sử dụng và sự cố sẽ tắt tính năng này, và Tùy chọn › Xóa dữ liệu của tôi… sẽ xóa những gì Gamp lưu trên máy tính này.
+Got it	Đã hiểu
+Turn off	Tắt
+Help improve Gamp: send usage and problem reports	Giúp cải thiện Gamp: gửi báo cáo sử dụng và sự cố
+Gamp will forget everything on this computer: settings, sign-ins, playlists and skins, then close. This can't be undone.	Gamp sẽ xóa mọi thứ trên máy tính này: cài đặt, thông tin đăng nhập, danh sách phát và skin, rồi đóng lại. Không thể hoàn tác.
+ListenBrainz: {}	ListenBrainz: {}
+Last.fm: {}	Last.fm: {}
+Approve Gamp on the Last.fm page, then press Finish sign-in.	Cho phép Gamp trên trang Last.fm, rồi nhấn Hoàn tất đăng nhập.
+ListenBrainz: signed in as {}	ListenBrainz: đã đăng nhập là {}
+Last.fm: signed in as {}	Last.fm: đã đăng nhập là {}
+{} seconds	{} giây
+Level {} dB	Mức {} dB
+CROSSFADE: OFF	CHUYỂN BÀI MƯỢT: TẮT
+SPEED: {}X	TỐC ĐỘ: {}X
+CROSSFADE: {} SECONDS	CHUYỂN BÀI MƯỢT: {} GIÂY
+REPLAYGAIN LEVEL: {} DB	MỨC REPLAYGAIN: {} DB
+REPLAYGAIN: OFF	REPLAYGAIN: TẮT
+REPLAYGAIN: TRACK	REPLAYGAIN: THEO BÀI
+REPLAYGAIN: ALBUM	REPLAYGAIN: THEO ALBUM
+Crossfade	Chuyển bài mượt
+ReplayGain	ReplayGain
+Back 30 seconds	Lùi 30 giây
+Forward 30 seconds	Tiến 30 giây
+Speed (podcasts and audiobooks)	Tốc độ (podcast và sách nói)
+Show what's playing in Discord	Hiện bài đang phát trên Discord
+Audiobooks	Sách nói
+Audiobooks show here: .m4b files, and books in a folder named Audiobooks or tagged Audiobook.	Sách nói hiện ở đây: tệp .m4b, và sách trong thư mục tên Audiobooks hoặc có thể loại Audiobook.
+Scrobbling	Scrobbling
+Send what you listen to ListenBrainz or Last.fm (music only: not radio, podcasts or audiobooks).	Gửi những gì bạn nghe lên ListenBrainz hoặc Last.fm (chỉ nhạc: không gồm radio, podcast hay sách nói).
+ListenBrainz user token	Token người dùng ListenBrainz
+Finish sign-in	Hoàn tất đăng nhập
+Start again	Bắt đầu lại
+Connect Last.fm	Kết nối Last.fm
+Connect	Kết nối
+Paste your ListenBrainz user token first.	Hãy dán token người dùng ListenBrainz trước.
+ListenBrainz didn't accept that token.	ListenBrainz không chấp nhận token đó.
+Sign in to Last.fm again.	Hãy đăng nhập lại Last.fm.
+Approve Gamp on the Last.fm page first, then try again.	Hãy cho phép Gamp trên trang Last.fm trước, rồi thử lại.
+Last.fm isn't available in this build of Gamp.	Last.fm không có trong bản dựng Gamp này.
+Windows	Cửa sổ
+None	Không có
+Find a command	Tìm lệnh
+Reset all to defaults	Đặt lại tất cả về mặc định
+Change	Đổi
+Clear	Xóa
+Click Change, then press the new keys (Esc cancels). The keyboard's and headphones' media keys always work.	Bấm Đổi rồi nhấn phím mới (Esc để hủy). Phím đa phương tiện trên bàn phím và tai nghe luôn hoạt động.
+{}: press the new keys…	{}: nhấn phím mới…
+{} is used by {}.	{} đang được dùng cho {}.
+Use it here instead	Dùng ở đây
+{} belongs to the system. Try another.	{} thuộc về hệ thống. Hãy chọn phím khác.
+Keyboard shortcuts	Phím tắt
+Keyboard shortcuts…	Phím tắt…
+Play / Pause	Phát / Tạm dừng
+Fade out and stop	Giảm dần rồi dừng
+Volume up	Tăng âm lượng
+Volume down	Giảm âm lượng
+Bigger	Lớn hơn
+Smaller	Nhỏ hơn
+Normal size	Cỡ bình thường
+Time elapsed / remaining	Thời gian đã phát / còn lại
+Let AI assistants control Gamp	Cho phép trợ lý AI điều khiển Gamp
+Update Gamp	Cập nhật Gamp
+Update	Cập nhật

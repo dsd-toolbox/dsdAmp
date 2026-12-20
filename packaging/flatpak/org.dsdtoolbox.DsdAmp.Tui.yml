@@ -1,0 +1,57 @@
+# Terminal program. Build with `make flatpak` (packaging/flatpak/build.sh).
+# Cargo fetches crates while this module builds. An offline source list for a
+# later Flathub build is not generated here.
+app-id: org.dsdtoolbox.DsdAmp.Tui
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: dsdamp-cli
+finish-args:
+  # Direct ALSA device nodes, including for native DSD. This is wider than the
+  # sound devices: it is every device node.
+  - --device=all
+  # Default ALSA device reaches the host sound server (PulseAudio or PipeWire).
+  - --socket=pulseaudio
+  # Network speakers fetch audio from this program, and discovery sends its own
+  # SSDP and mDNS packets, so a session bus name is not required.
+  - --share=network
+  # Files the user names. home covers the usual music and downloads folders;
+  # the xdg paths cover those folders when they sit outside home.
+  - --filesystem=home
+  - --filesystem=xdg-music
+  - --filesystem=xdg-download
+  - --filesystem=/run/media
+  - --filesystem=/mnt
+  # Device reservation names are org.freedesktop.ReserveDevice1.Audio0 and so on.
+  # OWN includes talk, so the program can request the name and ask the owner to release it.
+  - --own-name=org.freedesktop.ReserveDevice1.*
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/dsdamp-tui/cargo
+    CARGO_BUILD_JOBS: "16"
+modules:
+  - name: dsdamp-tui
+    buildsystem: simple
+    # flatpak-builder splits debug info with eu-strip on the host. Skip that
+    # and strip the binary in the SDK, where strip is available.
+    no-debuginfo: true
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      build-args:
+        - --share=network
+      env:
+        CARGO_HOME: /run/build/dsdamp-tui/cargo
+        CARGO_BUILD_JOBS: "16"
+    build-commands:
+      - cargo fetch --locked
+      - cargo build --offline --locked --release -p dsdamp-cli
+      - install -Dm755 target/release/dsdamp-cli /app/bin/dsdamp-cli
+      - strip --strip-unneeded /app/bin/dsdamp-cli
+      - install -Dm644 packaging/dsdamp-cli.1 /app/share/man/man1/dsdamp-cli.1
+      - install -Dm644 packaging/flatpak/org.dsdtoolbox.DsdAmp.Tui.metainfo.xml /app/share/metainfo/org.dsdtoolbox.DsdAmp.Tui.metainfo.xml
+    sources:
+      - type: dir
+        path: ../..

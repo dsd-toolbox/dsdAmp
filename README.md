@@ -19,6 +19,7 @@ as converted; nothing here is bit-perfect yet.
 | System | How | Guide |
 |---|---|---|
 | Linux, macOS, Windows | Built and tested in CI from source; no release yet (0.1 is planned after milestone M3) | [design](docs/design.md) |
+| Linux packages | Fedora RPM, two Flatpaks and a .deb, built in CI, not published | [packaging](docs/packaging.md) |
 | Windows packages | Unsigned MSI and a portable `dsdamp-cli` zip, built nightly, on tags and when started by hand. Not a release, and not signed | [Windows packaging](docs/packaging-windows.md) |
 
 Native DSD output will be claimed only for DAC and OS pairs tested on real hardware.
@@ -101,18 +102,20 @@ is Linux only.
 
 - [Design and decisions](docs/design.md): the crates, the architecture and each decision with its reason
 - [Network endpoint protocol](docs/net-protocol.md)
+- [Linux packaging](docs/packaging.md): Fedora RPM, Flatpak bundles and a .deb
 - [Windows packaging](docs/packaging-windows.md): unsigned installer and portable zip
 - [Crate notes](docs/crates.md): licence, maintenance, advisories and the issues that matter for
-  cpal, symphonia, ratatui and rtrb
+  cpal, symphonia, ratatui and rtrb, and the skin crates
 - [Rules for contributors and agents](AGENTS.md)
 - [Changelog](CHANGELOG.md) · [Security policy](SECURITY.md) · [Provenance](PROVENANCE.md)
 
 ## Licence and credits
 
-The library crates (`dsdamp-sink`, `dsdamp-engine`, `dsdamp-control`, `dsdamp-net`) are licensed under either
-of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option; `dsdamp-skin`, forked from
-g-amp, will be MIT only. The programs (`dsdamp`,
-`dsdamp-cli`, `dsdamp-quality`, `dsdamp-endpoint`) and, later, the ASIO backend `dsdamp-asio` are licensed under
+The library crates (`dsdamp-sink`, `dsdamp-engine`, `dsdamp-control`, `dsdamp-net`) are
+licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option;
+`dsdamp-skin`, forked from g-amp, is [MIT](crates/dsdamp-skin/LICENSE-MIT) only, with g-amp's
+notice in [its NOTICE](crates/dsdamp-skin/NOTICE). The programs (`dsdamp`, `dsdamp-cli`,
+`dsdamp-quality`, `dsdamp-endpoint`) and, later, the ASIO backend `dsdamp-asio` are licensed under
 [GPL-3.0-or-later](COPYING). The documentation is licensed under
 [CC BY 4.0](LICENSES/CC-BY-4.0.txt). [NOTICE](NOTICE) and [PROVENANCE.md](PROVENANCE.md) list
 what comes from elsewhere.

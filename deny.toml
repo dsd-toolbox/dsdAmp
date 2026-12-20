@@ -44,6 +44,8 @@ skip = [
     { crate = "windows-link@0.2", reason = "cpal's Windows backend and the windows crates use different windows-link releases" },
     # The network outputs (dsdamp-netout): rustls with the ring provider.
     { crate = "windows-sys@0.52", reason = "ring 0.17 (rustls's crypto provider, Cast control) uses windows-sys 0.52; the rest of the tree uses 0.61" },
+    # Skins (dsdamp-skin): image's PNG decoder pulls in two miniz_oxide releases.
+    { crate = "miniz_oxide@0.8", reason = "png 0.18 (image) uses miniz_oxide 0.8 directly and 0.9 through flate2 1.1; dsdamp-skin uses 0.8 like png" },
 ]
 
 [sources]

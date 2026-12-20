@@ -1,0 +1,23 @@
+[package]
+name = "dsdamp-skin"
+description = "Classic Winamp 2.x skins (.wsz) for dsdamp: loading, drawing and hit-testing (forked from g-amp)"
+# MIT only, not MIT OR Apache-2.0: forked from g-amp's MIT crates; NOTICE keeps their notice.
+license = "MIT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+readme = "README.md"
+
+[dependencies]
+ab_glyph_rasterizer.workspace = true
+image.workspace = true
+miniz_oxide.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+skrifa.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
