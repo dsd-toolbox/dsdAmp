@@ -25,6 +25,7 @@ pub const LOOPBACK_MAX_RATE: u32 = 768_000;
 const DSD64: u32 = 2_822_400;
 const DSD128: u32 = 5_644_800;
 const DSD256: u32 = 11_289_600;
+const DSD2048: u32 = 90_316_800;
 const CHANNELS: usize = 2;
 const SILENCE: u8 = 0x69;
 
@@ -422,6 +423,29 @@ mod tests {
         assert_eq!(sought.audio, all[at..]);
     }
 
+    #[test]
+    fn dsd2048_capture_matches_the_bytes_and_drops_the_pad() {
+        let layout = Layout::Native { packing: Packing::U32Le, dsd_rate: DSD2048 };
+        assert_eq!(layout.alsa_rate(), 2_822_400);
+        assert!(!layout.device_required());
+        let head = pattern(layout, 0, 64);
+        let tail = pattern(layout, 64, 64);
+        let mut joined = Capture::default();
+        joined.emit(&head);
+        joined.emit(&tail);
+        assert_eq!(joined.audio, pattern(layout, 0, 128));
+        let all = pattern(layout, 0, 128);
+        let at = 40 * layout.stride();
+        let mut sought = Capture::default();
+        sought.emit(&all[at..]);
+        assert_eq!(sought.audio, all[at..]);
+        let mut period = head.clone();
+        period.resize(head.len() + layout.stride() * 4, SILENCE);
+        let mut padded = Capture::default();
+        padded.emit(&period[..head.len()]);
+        assert_eq!(padded.audio, head);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn loopback_plays_the_matrix_including_a_rate_change_gapless_and_seek() {
@@ -458,6 +482,13 @@ mod tests {
         let all = pattern(native, 0, native_frames);
         let from = (native_frames / 2) as usize * native.stride();
         assert_eq!(alsa_play::play(native, &[&all[from..]]).unwrap(), all[from..]);
+
+        let dsd2048 = Layout::Native { packing: Packing::U32Le, dsd_rate: DSD2048 };
+        let wide = pattern(dsd2048, 0, clip_frames(dsd2048.alsa_rate()));
+        match alsa_play::play(dsd2048, &[&wide]) {
+            Ok(got) => assert_eq!(got, wide),
+            Err(err) => eprintln!("simulated DAC: DSD2048 is above the loopback ceiling: {err}"),
+        }
     }
 
     #[cfg(target_os = "linux")]

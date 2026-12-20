@@ -15,14 +15,16 @@ the bytes it copies. A cell faster than that is checked on the in-memory capture
 | Pair | Where it runs | What is checked now | What a real DAC adds |
 |---|---|---|---|
 | ALSA loopback (`snd-aloop`) | Linux x86_64 and aarch64, nightly and by hand | Stereo PCM S32_LE at 44.1, 48, 88.2, 96, 176.4, 192, 352.8, 384, 705.6 and 768 kHz, and S16_LE at 48 kHz. DoP for DSD64, DSD128 and DSD256 (176.4, 352.8 and 705.6 kHz). Native `DSD_U8`, `DSD_U16_LE`, `DSD_U16_BE`, `DSD_U32_LE` and `DSD_U32_BE` when the rate is at or under 768 kHz. Capture equals the bytes written. A rate change closes the device and opens the new rate. Gapless playback is two writes on one open. A seek writes only the tail. | The analogue output, the USB quirk, DSD bit order, the channel map and the clock. The loopback does not decode DoP. |
-| In-memory capture | Every CI system, on every change | The same vectors, including DSD256 as `DSD_U8` (1,411,200 frames per second), which is over the loopback ceiling. The capture keeps the audio bytes. A pad of silence (`0x69`) that a device would play is not stored. | The driver and the DAC. Matching bytes here do not show what the DAC did with them. |
+| In-memory capture | Every CI system, on every change | The same vectors, including DSD256 as `DSD_U8` (1,411,200 frames per second) and DSD2048 as `DSD_U32` (2,822,400 frames per second), both over the loopback ceiling. The capture keeps the audio bytes. A pad of silence (`0x69`) that a device would play is not stored. A gapless join is two writes. A seek stores the tail only. | The driver and the DAC. Matching bytes here do not show what the DAC did with them. Live conversion to DSD2048 is not this check. |
 | Null sink | Every CI system | PCM with no device, including a rate change that stands in for a Bluetooth profile switch. | Sound. A listen on Bluetooth is still open. |
 | FlexASIO | Windows, for the ASIO spikes | Named here as the software ASIO driver. This matrix does not open it. | ASIO DSD mode, bit order and a real device. |
 | Android emulator | Android, for the remote | Named here as the remote stand-in. It is not a DAC. | A USB DAC on a device, later. |
 | Real DAC | Linux first, then Windows | Nothing. No listen has been done. | DSD64 through DSD256 or DSD512 on the early pass (bit order, byte order, channel map, the ASIO DSD-mode switch). Through DSD1024 before a bit-perfect claim. |
 
-DSD2048 is 2,822,400 `DSD_U32` frames per second, above the loopback ceiling. It is the
-in-memory capture only, and it is a later row.
+DSD2048 is 90,316,800 bits per second per channel, which is 2,822,400 `DSD_U32` frames per
+second. That is above the loopback ceiling, so the check is the in-memory capture: the bytes
+written are the bytes stored, a silence pad is not stored, a gapless join is the concatenation,
+and a seek is the tail. Playback on a real device, and a two-hour live conversion, stay open.
 
 ## Byte layouts
 
