@@ -2,21 +2,21 @@
 //! FLAC file (44.1 or 48 kHz) that they pull from [`crate::http::MediaServer`].
 //!
 //! The player opens a TCP connection to the control port before converting the track. If
-//! that connection fails or times out, the queue stops. Otherwise the whole track is
-//! converted to a temporary FLAC file before the speaker starts, so a reachable speaker
-//! still starts a few seconds after the track is chosen. Volume is the speaker's own.
+//! that connection fails or times out, the queue stops. Otherwise the track is converted to a
+//! temporary FLAC file on a worker thread, and the speaker is told to play once the first
+//! [`HEAD_START`] of audio is written; it streams the rest as it is written
+//! ([`crate::stream`]). Volume is the speaker's own.
 
-use crate::encode::encode;
 use crate::error::{Error, Result};
 use crate::http::{self, MediaServer};
+use crate::stream::Encoding;
 use crate::upnp::{self, attribute, element_text, escape, tags};
 use crate::workdir::WorkDir;
 use dsdamp_engine::renderer::{OutputInfo, Progress, Renderer};
 use dsdamp_engine::source::{Source, khz};
-use std::io::BufWriter;
 use std::net::{IpAddr, SocketAddr, TcpStream, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,8 @@ const FETCH_DEADLINE: Duration = Duration::from_secs(10);
 const FETCH_WORKERS: usize = 8;
 /// How often the speaker is asked how far it has got.
 const POLL_EVERY: Duration = Duration::from_secs(1);
+/// Audio encoded before the speaker is told to play; the rest is encoded as it streams.
+pub const HEAD_START: Duration = Duration::from_secs(2);
 /// How long a speaker may take to start a track.
 const START_GRACE: Duration = Duration::from_secs(30);
 
@@ -232,6 +234,8 @@ fn didl(title: &str, url: &str, duration: Duration) -> String {
 struct Current {
     url: String,
     file: PathBuf,
+    /// The encode, until the track is released.
+    encoding: Option<Encoding>,
     started: Instant,
     seen_playing: bool,
     paused: bool,
@@ -289,7 +293,7 @@ impl SonosRenderer {
         self.server.as_ref().ok_or_else(|| Error::Protocol("media server".to_owned()))
     }
 
-    fn begin(&mut self, mut source: Box<dyn Source>) -> Result<OutputInfo> {
+    fn begin(&mut self, source: Box<dyn Source>) -> Result<OutputInfo> {
         (self.probe)(&self.transport, TIMEOUT)?;
         if self.dir.is_none() {
             self.dir = Some(WorkDir::create("sonos")?);
@@ -298,21 +302,31 @@ impl SonosRenderer {
         self.tracks += 1;
         let (created, file) = dir.create_file(&format!("track-{}.flac", self.tracks))?;
         let title = source.info().title.clone();
-        let out = BufWriter::new(created);
-        let encoded = encode(source.as_mut(), MAX_RATE, out, &AtomicBool::new(false));
-        let enc = match encoded {
-            Ok((enc, _)) => enc,
+        let encoding = match Encoding::start(source, MAX_RATE, created).and_then(|e| {
+            e.wait_head(HEAD_START)?;
+            Ok(e)
+        }) {
+            Ok(e) => e,
             Err(e) => {
                 let _ = std::fs::remove_file(&file);
                 return Err(e);
             }
         };
+        let enc = encoding.format;
         let duration = Duration::from_secs_f64(enc.frames as f64 / f64::from(enc.rate.max(1)));
-        let url = self.server()?.publish(file.clone(), "audio/flac", "flac");
+        let url = match self.server() {
+            Ok(s) => s.publish_growing(file.clone(), "audio/flac", "flac", Some(encoding.growth())),
+            Err(e) => {
+                drop(encoding);
+                let _ = std::fs::remove_file(&file);
+                return Err(e);
+            }
+        };
         let meta = didl(&title, &url, duration);
         let current = Current {
             url,
             file,
+            encoding: Some(encoding),
             started: Instant::now(),
             seen_playing: false,
             paused: false,
@@ -331,10 +345,12 @@ impl SonosRenderer {
     }
 
     fn release(&mut self) {
-        if let Some(c) = self.current.take() {
+        if let Some(mut c) = self.current.take() {
             if let Some(s) = &self.server {
                 s.withdraw(&c.url);
             }
+            // Cancels the encode and ends any stream of the file still open.
+            drop(c.encoding.take());
             let _ = std::fs::remove_file(&c.file);
         }
     }
@@ -389,6 +405,9 @@ impl Renderer for SonosRenderer {
 
     fn poll(&mut self) -> dsdamp_engine::Result<Progress> {
         let Some(c) = &self.current else { return Ok(Progress::default()) };
+        if let Some(e) = &c.encoding {
+            e.check()?;
+        }
         if c.polled.elapsed() < POLL_EVERY {
             let extra = if c.paused || !c.seen_playing { Duration::ZERO } else { c.polled.elapsed() };
             return Ok(Progress::new(c.position + extra, false));
@@ -659,7 +678,16 @@ mod tests {
                     Ok(0) => break,
                     Ok(n) => {
                         buf.extend_from_slice(&b[..n]);
-                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        // Read the whole request, body included: closing with unread bytes
+                        // makes the socket send a reset, which Windows reports to the
+                        // client as an aborted connection instead of this reply.
+                        let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                        let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                        let len: usize = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .map_or(0, |v| v.trim().parse().unwrap_or(0));
+                        if buf.len() >= end + 4 + len {
                             break;
                         }
                     }
