@@ -140,3 +140,8 @@ is separate from the floor, bit rate comes from the encoding, and the equalizer 
 visualiser are this version. Equalizer gains ramp and then snap, and the callback clips
 only while it is shaping, because a one-pole smoother never gets back to a bit-exact bypass
 and an unsmoothed coefficient swap can ring.
+
+## Over the network
+
+The same commands travel over TCP. Pairing, the frame layout and what the loopback tests stand
+in for are [the control transport](control-remote.md). The visualiser stays in-process.

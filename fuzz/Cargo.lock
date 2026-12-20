@@ -147,6 +147,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsdamp-control"
+version = "0.0.0"
+dependencies = [
+ "dsdamp-engine",
+ "dsdamp-sink",
+ "getrandom 0.2.17",
+ "mdns-sd",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "dsdamp-engine"
 version = "0.0.0"
 dependencies = [
@@ -162,6 +175,7 @@ name = "dsdamp-fuzz"
 version = "0.0.0"
 dependencies = [
  "dsd2pcm",
+ "dsdamp-control",
  "dsdamp-engine",
  "dsdamp-net",
  "dsdamp-netout",

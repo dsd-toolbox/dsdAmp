@@ -307,6 +307,11 @@ dependencies = [
  "dsdamp-engine",
  "dsdamp-netout",
  "dsdamp-sink",
+ "getrandom",
+ "mdns-sd",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

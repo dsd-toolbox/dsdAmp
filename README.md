@@ -70,6 +70,23 @@ the TLS session or the timeout fails, playback stops on the current track. The f
 the speaker connect back to this computer. Building the network outputs needs cmake and a C and
 C++ compiler (libFLAC is built from source).
 
+## Remote control
+
+`dsdamp-cli serve` listens for a front end on another machine. The default is the loopback
+interface, port 57056, and the null output. That stand-in does not open a DAC. A real DAC is
+still the hardware check in
+[issue #7](https://github.com/dsd-toolbox/dsdAmp/issues/7): native DSD, bit order, channel
+mapping and a listen on hardware. The message layout is
+[the control transport](docs/control-remote.md).
+
+```sh
+dsdamp-cli serve --code 135790
+dsdamp-cli remote --addr 127.0.0.1:57056 --code 135790
+```
+
+`--advertise NAME` publishes the listener over mDNS. The advertisement does not carry the
+pairing code. `dsdamp-cli remotes` lists listeners that answer.
+
 ## Network endpoint
 
 `dsdamp-endpoint` receives packed DSD over TCP and writes an ALSA playback device, or a capture

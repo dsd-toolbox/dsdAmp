@@ -335,3 +335,14 @@ consumption edge case, neither on the one-shot inflate with a limit used here.
 ### serde and serde_json
 
 Already in the tree (the network outputs). Used once, to parse the compiled-in sprite table.
+The control transport also uses them for its JSON frames.
+
+### getrandom 0.2.17
+
+**Verdict: adopt**, already in the tree through ring (the Cast TLS provider). `dsdamp-control`
+now depends on it directly so a pairing secret is drawn from the operating system. Stay on
+0.2.17. The 0.3 line would be a second copy, and `multiple-versions` is denied.
+
+**Licence.** MIT OR Apache-2.0. It is a small wrapper over the platform random source, not a
+parser of audio or of network payloads. The rust-random project maintains it; 0.2.17 is the
+current 0.2 release and is the copy ring 0.17.14 already links.

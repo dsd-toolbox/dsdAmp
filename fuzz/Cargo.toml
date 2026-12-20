@@ -15,6 +15,7 @@ libfuzzer-sys = "0.4"
 # Same pin as the workspace (Cargo.toml): the seed generator writes files with its writers.
 dsd2pcm = { version = "=0.2.1", default-features = false, features = ["flac"] }
 dsdamp-engine = { path = "../crates/dsdamp-engine" }
+dsdamp-control = { path = "../crates/dsdamp-control" }
 dsdamp-netout = { path = "../crates/dsdamp-netout" }
 dsdamp-net = { path = "../crates/dsdamp-net" }
 dsdamp-skin = { path = "../crates/dsdamp-skin" }
@@ -52,6 +53,13 @@ bench = false
 [[bin]]
 name = "resampler_rate"
 path = "fuzz_targets/resampler_rate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "control_remote"
+path = "fuzz_targets/control_remote.rs"
 test = false
 doc = false
 bench = false
