@@ -3,6 +3,7 @@
 //! equal to the GUI: it holds no playback logic, it sends commands and draws state.
 
 mod keys;
+mod mpd_cmd;
 mod tui;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -28,15 +29,17 @@ enum Cmd {
         /// Where to play.
         #[arg(long, short, value_enum, default_value_t = Output::System)]
         output: Output,
-        /// The speaker name (Sonos room, Cast device, or SlimProto player name/MAC).
-        /// Needed when there are several; `dsdamp-cli speakers` lists them.
+        /// The device name for `--output sonos`, `--output cast`, `--output upnp`,
+        /// `--output airplay` or `--output slimproto` (a SlimProto player name or MAC). Needed when
+        /// there are several; `dsdamp-cli speakers` lists them.
         #[arg(long, short)]
         device: Option<String>,
         /// DSF, DFF, WAV or FLAC files.
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
-    /// List the Sonos speakers and Cast devices on the local network.
+    /// List the Sonos speakers, Cast devices, UPnP renderers and AirPlay receivers on the
+    /// local network.
     Speakers {
         /// Also listen on SlimProto port 3483 for 3 seconds to list connecting players.
         #[arg(long)]
@@ -49,7 +52,8 @@ enum Cmd {
         /// Where to play.
         #[arg(long, short, value_enum, default_value_t = Output::System)]
         output: Output,
-        /// The speaker name (Sonos room, Cast device, or SlimProto player name/MAC).
+        /// The device name for `--output sonos`, `--output cast`, `--output upnp`,
+        /// `--output airplay` or `--output slimproto`.
         #[arg(long, short)]
         device: Option<String>,
         /// DSF, DFF, WAV or FLAC files. Omit them to open an empty queue.
@@ -60,6 +64,22 @@ enum Cmd {
         /// DSF, DFF, WAV or FLAC files.
         #[arg(required = true)]
         files: Vec<PathBuf>,
+    },
+    /// Listen for another app that speaks the MPD text protocol.
+    /// The default bind is the loopback interface. `--root` is the only directory it can add.
+    Mpd {
+        /// Where this machine plays. The other app does not open a device of its own.
+        #[arg(long, short, value_enum, default_value_t = Output::Null)]
+        output: Output,
+        /// The room or device name, for `--output sonos` or `--output cast`.
+        #[arg(long, short)]
+        device: Option<String>,
+        /// `host:port`. Default `127.0.0.1:6600`.
+        #[arg(long, default_value = "127.0.0.1:6600")]
+        bind: String,
+        /// The library directory. `add` and `lsinfo` cannot leave it.
+        #[arg(long)]
+        root: Option<PathBuf>,
     },
 }
 
@@ -73,6 +93,10 @@ enum Output {
     Cast,
     /// A SlimProto (squeezelite-compatible) player connecting on port 3483 (`--device` names it).
     Slimproto,
+    /// A UPnP AV MediaRenderer on the local network (`--device` names it).
+    Upnp,
+    /// An AirPlay 1 (RAOP) receiver on the local network (`--device` names it).
+    Airplay,
     /// Play into nothing (for testing).
     Null,
 }
@@ -84,6 +108,7 @@ fn main() -> ExitCode {
         Cmd::Tui { output, device, files } => tui_session(output, device.as_deref(), files),
         Cmd::Speakers { slimproto } => speakers(slimproto),
         Cmd::Info { files } => info(&files),
+        Cmd::Mpd { output, device, bind, root } => mpd(output, device.as_deref(), &bind, root.as_deref()),
     };
     match r {
         Ok(code) => code,
@@ -117,6 +142,8 @@ enum Input {
 
 fn speakers(listen_slimproto: bool) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let cast = std::thread::spawn(outputs::cast_devices);
+    let upnp = std::thread::spawn(outputs::upnp_renderers);
+    let airplay = std::thread::spawn(outputs::airplay_devices);
     let slim = if listen_slimproto {
         let addr = std::net::SocketAddr::from(([0, 0, 0, 0], 3483));
         Some(outputs::SlimprotoServer::bind_with_discovery(addr, addr, "dsdamp")?)
@@ -125,6 +152,8 @@ fn speakers(listen_slimproto: bool) -> Result<ExitCode, Box<dyn std::error::Erro
     };
     let sonos = outputs::sonos_speakers()?;
     let cast = cast.join().map_err(|_| "Cast discovery failed")??;
+    let upnp = upnp.join().map_err(|_| "UPnP discovery failed")??;
+    let airplay = airplay.join().map_err(|_| "AirPlay discovery failed")??;
     let slim_players = match slim {
         Some(server) => {
             std::thread::sleep(Duration::from_secs(3));
@@ -132,8 +161,11 @@ fn speakers(listen_slimproto: bool) -> Result<ExitCode, Box<dyn std::error::Erro
         }
         None => Vec::new(),
     };
-    if sonos.is_empty() && cast.is_empty() && slim_players.is_empty() {
-        eprintln!("no Sonos speaker, Cast device or SlimProto player answered");
+    if sonos.is_empty() && cast.is_empty() && upnp.is_empty() && airplay.is_empty() && slim_players.is_empty()
+    {
+        eprintln!(
+            "no Sonos speaker, Cast device, UPnP renderer, AirPlay receiver or SlimProto player answered (same network? multicast allowed?)"
+        );
         return Ok(ExitCode::FAILURE);
     }
     let mut out = std::io::stdout().lock();
@@ -143,10 +175,26 @@ fn speakers(listen_slimproto: bool) -> Result<ExitCode, Box<dyn std::error::Erro
     for d in cast {
         writeln!(out, "cast\t{}\t{}\t{}", d.name, d.model, d.addr)?;
     }
+    for d in upnp {
+        writeln!(out, "upnp\t{}\t{}\t{}", d.name, d.model, d.authority)?;
+    }
+    for d in airplay {
+        writeln!(out, "airplay\t{}\t{}\t{}", d.name, d.model, d.addr)?;
+    }
     for d in slim_players {
         writeln!(out, "slimproto\t{}\t{}\t{}", d.name, d.model, d.mac)?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn mpd(
+    output: Output,
+    device: Option<&str>,
+    bind: &str,
+    root: Option<&std::path::Path>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let session = Session::start(renderer(output, device)?)?;
+    mpd_cmd::serve(session, bind, root)
 }
 
 fn play(
@@ -232,6 +280,14 @@ fn renderer(output: Output, device: Option<&str>) -> Result<Box<dyn Renderer>, B
         Output::Slimproto => {
             eprintln!("waiting for SlimProto player on port 3483...");
             outputs::slimproto(device)?
+        }
+        Output::Upnp => {
+            eprintln!("looking for UPnP renderers...");
+            outputs::upnp(device)?
+        }
+        Output::Airplay => {
+            eprintln!("looking for AirPlay receivers...");
+            outputs::airplay(device)?
         }
         Output::Null => outputs::null(),
     })
