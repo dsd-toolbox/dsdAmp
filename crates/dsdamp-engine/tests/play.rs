@@ -1045,6 +1045,37 @@ fn bit_perfect_bypasses_volume_and_eq_and_refuses_resampling() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn headroom_applies_on_dsp_paths_and_fixed_volume_holds_unity() {
+    let dir = scratch("headroom");
+    let wav = dir.join("sine.wav");
+    write_wav_sine(&wav, 44_100, 440.0, 0, 4_000);
+    // A plain path: headroom changes nothing, and fixed volume ignores the volume setting.
+    let unity = capture(&wav, |_| {});
+    let plain = capture(&wav, |player| {
+        player.send(Command::SetHeadroom(-6.0)).unwrap();
+        player.send(Command::SetVolume(-20.0)).unwrap();
+        player.send(Command::SetFixedVolume(true)).unwrap();
+    });
+    assert!(unity.iter().zip(&plain).all(|(a, b)| a.to_bits() == b.to_bits()), "plain path changed");
+
+    // A resampled path (44.1 kHz into a 48 kHz device) gets the headroom.
+    let resampled = |headroom: f32| {
+        let (sink, captured, _) = CaptureSink::new(48_000, Pace::Unpaced);
+        let player = Player::spawn(Box::new(LocalRenderer::new(sink))).unwrap();
+        let events = player.subscribe();
+        player.send(Command::SetHeadroom(headroom)).unwrap();
+        player.send(Command::Open(vec![wav.clone()])).unwrap();
+        wait_for(&events, |e| *e == Event::QueueEnded);
+        assert_eq!(player.state().headroom_db, headroom);
+        captured.lock().unwrap().iter().fold(0.0f32, |m, s| m.max(s.abs()))
+    };
+    let (full, down) = (resampled(0.0), resampled(-6.0));
+    let ratio = down / full;
+    assert!((ratio - 10f32.powf(-6.0 / 20.0)).abs() < 0.01, "{ratio}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The longest run of exact zeros in `samples`.
 fn longest_zero_run(samples: &[f32]) -> usize {
     let (mut best, mut run) = (0, 0);

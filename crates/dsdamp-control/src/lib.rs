@@ -22,8 +22,8 @@
 //! ```
 
 pub use dsdamp_engine::player::{
-    Command, EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB, Equalizer, Event, Preset, Repeat, State,
-    Status, VOLUME_MAX_DB, VOLUME_MIN_DB,
+    Command, EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB, Equalizer, Event, HEADROOM_MIN_DB, Preset,
+    Repeat, State, Status, VOLUME_MAX_DB, VOLUME_MIN_DB,
 };
 pub use dsdamp_engine::playlist_file;
 pub use dsdamp_engine::renderer::{Delivery, MixerResampling, OutputInfo, Renderer};
@@ -65,6 +65,12 @@ impl Session {
     /// Events from now on.
     pub fn subscribe(&self) -> Receiver<Event> {
         self.player.subscribe()
+    }
+
+    /// Samples clipped to full scale on the current stream: an overload counter. `0` when
+    /// nothing local plays.
+    pub fn clipped_samples(&self) -> u64 {
+        self.player.clipped_samples()
     }
 
     /// The latest visualiser window and its band levels. Empty when playback is stopped or

@@ -156,6 +156,8 @@ keep their meaning.
 | Command | Effect |
 |---|---|
 | `SetBitPerfect(bool)` | On: volume, balance, mute and the equalizer are bypassed, and a track the output cannot take at its own rate fails with `TrackFailed` instead of being resampled. The settings are kept and return when it is turned off. |
+| `SetHeadroom(f32)` | Decibels, clamped to `-12..=0`, default `0`. A ceiling applied on DSP paths only: a stream the engine resamples, PCM converted from DSD, or the equalizer away from flat. A plain PCM path is not touched. Not a number is ignored. |
+| `SetFixedVolume(bool)` | For an external preamp: volume and balance stay at unity while their settings are kept. Mute, headroom and the equalizer still apply. |
 
 `State.bit_perfect` is the setting. `State.gain_applied` is false while it is on, so a
 front end draws volume and the equalizer as inactive. The bypass takes effect at once: the
@@ -166,6 +168,14 @@ track already playing through the resampler keeps playing.
 Bit-perfect here means the engine does not change the samples. What the operating system's
 mixer does is reported in `OutputInfo.mixer`, as before; a shared-mode mixer can still
 resample or mix.
+
+`State.headroom_db` and `State.fixed_volume` are the settings. `Session::clipped_samples`
+counts samples the engine clipped to full scale on the current stream. Only a shaped path
+clips (volume, balance, headroom or the equalizer away from unity): it multiplies, then
+clips anything past full scale, such as an inter-sample peak from the resampler, and counts
+it. The bit-exact path does not look at the samples, so an over there reaches the device
+as it is. Headroom is what keeps a DSP path from clipping: -3 dB covers typical
+inter-sample peaks, -6 dB leaves room for equalizer boosts.
 
 A new local stream whose rate or channel count differs from the stream before it starts
 with 200 ms of digital silence (`FORMAT_SWITCH_SILENCE`), so a DAC that relocks or
