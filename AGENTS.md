@@ -9,7 +9,10 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   job runs the same). CI also runs the tests on Linux x86_64 and aarch64, macOS arm64 and
   Windows x86_64, MSRV, cargo-deny (`make deny`), CodeQL and zizmor.
   The unsigned Windows installer and portable zip are `.github/workflows/windows-packaging.yml`
-  (nightly, version tags and manual dispatch), not part of `make check`.
+  (nightly and manual dispatch), not part of `make check`. A version tag (`v*`) runs
+  `.github/workflows/release.yml`: it checks the tag against `Cargo.toml` and that
+  `changelog.d/` is folded, builds the Linux packages and the Windows files, and creates a
+  draft GitHub Release with them; a maintainer publishes the draft.
   A pull request that changes only documentation (Markdown, `docs/`, licence texts) skips the
   build, test, MSRV, cargo-deny and CodeQL work (`.github/scripts/changes.sh`); the required
   checks still report as passed. Workflow changes always run everything.
