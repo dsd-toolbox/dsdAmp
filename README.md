@@ -49,6 +49,10 @@ rebuilds the output at the new rate from the same position. CI measures the sinc
 gapless playback and seek against the FFT path with dsd-measure (the figures are in the changelog). A mono track plays on both channels
 of a stereo pair. Building needs the ALSA development files on Linux (`alsa-lib-devel` on Fedora
 and RHEL, `libasound2-dev` on Debian and Ubuntu). `--output null` plays into nothing, for tests.
+CI uses that null sink as the stand-in for system output, Bluetooth included: a DSD64 track is
+labelled converted to PCM, the output line is PCM, and neither line claims bit-perfect playback.
+That check stands in for hardware. A listen on a real Bluetooth route is still open, and DSD128
+and above stay refused until a newer dsd2pcm can convert them (this build converts DSD64 only).
 If the output cannot be reached, playback stops on the current track and reports that once;
 it does not fail the rest of the queue. A file that cannot be read is still skipped.
 
