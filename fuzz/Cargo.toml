@@ -18,6 +18,7 @@ dsdamp-engine = { path = "../crates/dsdamp-engine" }
 dsdamp-sink = { path = "../crates/dsdamp-sink" }
 dsdamp-netout = { path = "../crates/dsdamp-netout" }
 dsdamp-net = { path = "../crates/dsdamp-net" }
+dsdamp-control = { path = "../crates/dsdamp-control" }
 dsdamp-skin = { path = "../crates/dsdamp-skin" }
 # Same version as the workspace (Cargo.toml): the seed generator writes the skins' bitmaps.
 image = { version = "0.25.9", default-features = false, features = ["bmp", "png"] }
@@ -74,6 +75,13 @@ bench = false
 [[bin]]
 name = "source_read"
 path = "fuzz_targets/source_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mpd_line"
+path = "fuzz_targets/mpd_line.rs"
 test = false
 doc = false
 bench = false

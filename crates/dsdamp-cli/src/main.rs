@@ -3,6 +3,7 @@
 //! equal to the GUI: it holds no playback logic, it sends commands and draws state.
 
 mod keys;
+mod mpd_cmd;
 mod tui;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -28,7 +29,7 @@ enum Cmd {
         /// Where to play.
         #[arg(long, short, value_enum, default_value_t = Output::System)]
         output: Output,
-        /// The Sonos room or Cast device name, for `--output sonos` or `--output cast`
+        /// The device name for `--output sonos`, `--output cast` or `--output upnp`
         /// (needed when there are several; `dsdamp-cli speakers` lists them).
         #[arg(long, short)]
         device: Option<String>,
@@ -36,7 +37,7 @@ enum Cmd {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
-    /// List the Sonos speakers and Cast devices on the local network.
+    /// List the Sonos speakers, Cast devices and UPnP renderers on the local network.
     Speakers,
     /// Full-screen controls: transport, playlist, format and levels.
     /// Keys are the terminal rows of the keymap. The mouse clicks the transport,
@@ -45,7 +46,7 @@ enum Cmd {
         /// Where to play.
         #[arg(long, short, value_enum, default_value_t = Output::System)]
         output: Output,
-        /// The Sonos room or Cast device name, for `--output sonos` or `--output cast`.
+        /// The device name for `--output sonos`, `--output cast` or `--output upnp`.
         #[arg(long, short)]
         device: Option<String>,
         /// DSF, DFF, WAV or FLAC files. Omit them to open an empty queue.
@@ -57,6 +58,22 @@ enum Cmd {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
+    /// Listen for another app that speaks the MPD text protocol.
+    /// The default bind is the loopback interface. `--root` is the only directory it can add.
+    Mpd {
+        /// Where this machine plays. The other app does not open a device of its own.
+        #[arg(long, short, value_enum, default_value_t = Output::Null)]
+        output: Output,
+        /// The room or device name, for `--output sonos` or `--output cast`.
+        #[arg(long, short)]
+        device: Option<String>,
+        /// `host:port`. Default `127.0.0.1:6600`.
+        #[arg(long, default_value = "127.0.0.1:6600")]
+        bind: String,
+        /// The library directory. `add` and `lsinfo` cannot leave it.
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -67,6 +84,8 @@ enum Output {
     Sonos,
     /// A Chromecast or other Cast device on the local network (`--device` names it).
     Cast,
+    /// A UPnP AV MediaRenderer on the local network (`--device` names it).
+    Upnp,
     /// Play into nothing (for testing).
     Null,
 }
@@ -78,6 +97,7 @@ fn main() -> ExitCode {
         Cmd::Tui { output, device, files } => tui_session(output, device.as_deref(), files),
         Cmd::Speakers => speakers(),
         Cmd::Info { files } => info(&files),
+        Cmd::Mpd { output, device, bind, root } => mpd(output, device.as_deref(), &bind, root.as_deref()),
     };
     match r {
         Ok(code) => code,
@@ -111,10 +131,14 @@ enum Input {
 
 fn speakers() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let cast = std::thread::spawn(outputs::cast_devices);
+    let upnp = std::thread::spawn(outputs::upnp_renderers);
     let sonos = outputs::sonos_speakers()?;
     let cast = cast.join().map_err(|_| "Cast discovery failed")??;
-    if sonos.is_empty() && cast.is_empty() {
-        eprintln!("no Sonos speaker or Cast device answered (same network? multicast allowed?)");
+    let upnp = upnp.join().map_err(|_| "UPnP discovery failed")??;
+    if sonos.is_empty() && cast.is_empty() && upnp.is_empty() {
+        eprintln!(
+            "no Sonos speaker, Cast device or UPnP renderer answered (same network? multicast allowed?)"
+        );
         return Ok(ExitCode::FAILURE);
     }
     let mut out = std::io::stdout().lock();
@@ -124,7 +148,20 @@ fn speakers() -> Result<ExitCode, Box<dyn std::error::Error>> {
     for d in cast {
         writeln!(out, "cast\t{}\t{}\t{}", d.name, d.model, d.addr)?;
     }
+    for d in upnp {
+        writeln!(out, "upnp\t{}\t{}\t{}", d.name, d.model, d.authority)?;
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+fn mpd(
+    output: Output,
+    device: Option<&str>,
+    bind: &str,
+    root: Option<&std::path::Path>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let session = Session::start(renderer(output, device)?)?;
+    mpd_cmd::serve(session, bind, root)
 }
 
 fn play(
@@ -206,6 +243,10 @@ fn renderer(output: Output, device: Option<&str>) -> Result<Box<dyn Renderer>, B
         Output::Cast => {
             eprintln!("looking for Cast devices...");
             outputs::cast(device)?
+        }
+        Output::Upnp => {
+            eprintln!("looking for UPnP renderers...");
+            outputs::upnp(device)?
         }
         Output::Null => outputs::null(),
     })

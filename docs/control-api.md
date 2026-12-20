@@ -167,6 +167,12 @@ of the silence. Gapless tracks of one format, and a stream reopened at the same 
 none. A native DSD output, once one exists, uses its idle pattern (`0x69`) for the same
 pause; none exists yet (#175).
 
+## From another app
+
+A subset of the MPD text protocol sends these same commands. The command list, the library
+directory and what the loopback tests stand in for are
+[the protocol note](mpd-protocol.md). The listener does not carry audio.
+
 ## Terminal UI
 
 `dsdamp-cli tui` is a client of this API. It sends the commands above and draws `State`, plus the

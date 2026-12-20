@@ -2,8 +2,8 @@
 //! queue, settings and telemetry.
 //!
 //! Every front end (command line, terminal UI, Winamp-style GUI, the Android remote) is a
-//! client of this API, so none of them gets a feature another can't reach. Used in-process
-//! first, then over a local socket.
+//! client of this API, so none of them gets a feature another can't reach. Used in-process.
+//! Another app can also send a subset of the MPD text protocol ([`mpd`]).
 //!
 //! The first slice (milestone L1) is in-process: start a [`Session`] on a renderer, send it
 //! [`Command`]s, read its [`State`] and subscribe to its [`Event`]s.
@@ -29,6 +29,8 @@ pub use dsdamp_engine::renderer::{Delivery, MixerResampling, OutputInfo, Rendere
 pub use dsdamp_engine::source::{Container, Encoding, TrackInfo};
 pub use dsdamp_engine::{Error, Result};
 pub use dsdamp_sink::pcm::Visualiser;
+
+pub mod mpd;
 
 use dsdamp_engine::player::Player;
 use std::path::Path;
@@ -136,5 +138,24 @@ pub mod outputs {
     pub fn cast(name: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
         let device = dsdamp_netout::cast::find(name, DISCOVERY)?;
         Ok(Box::new(dsdamp_netout::cast::CastRenderer::new(device)))
+    }
+
+    /// A UPnP AV MediaRenderer on the network.
+    #[cfg(feature = "network")]
+    pub use dsdamp_netout::upnp_renderer::UpnpDevice;
+
+    /// The UPnP AV MediaRenderers on the local network, by friendly name.
+    #[cfg(feature = "network")]
+    pub fn upnp_renderers() -> crate::Result<Vec<UpnpDevice>> {
+        Ok(dsdamp_netout::upnp_renderer::discover(DISCOVERY)?)
+    }
+
+    /// Plays on the UPnP AV MediaRenderer named `name` (or the only one on the network).
+    /// Serves the original file over HTTP when `GetProtocolInfo` lists its format (bit-perfect);
+    /// otherwise converts to 24-bit FLAC at up to 192 kHz. Volume belongs to the renderer.
+    #[cfg(feature = "network")]
+    pub fn upnp(name: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
+        let device = dsdamp_netout::upnp_renderer::find(name, DISCOVERY)?;
+        Ok(Box::new(dsdamp_netout::upnp_renderer::UpnpRenderer::new(device)))
     }
 }
