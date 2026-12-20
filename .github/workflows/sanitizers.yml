@@ -1,6 +1,6 @@
 # Checks for unsafe and threaded code, on Linux x86_64 with a pinned nightly:
-# - miri: the sink's ring, fill and null-sink tests (pure Rust: undefined behaviour, data
-#   races between the threads Miri runs, leaks at exit);
+# - miri: the sink's ring, fill and null-sink tests, and the engine's queue logic (pure Rust:
+#   undefined behaviour, data races between the threads Miri runs, leaks at exit);
 # - tsan: the sink, the engine (player thread, output thread, seek and flush), the network
 #   outputs (HTTP server, discovery and control threads) and the endpoint protocol (socket
 #   thread and sink thread) under ThreadSanitizer, with std
@@ -53,6 +53,8 @@ jobs:
         run: cargo miri setup
       - name: Sink (ring, fill, null sink)
         run: cargo miri test --locked -p dsdamp-sink
+      - name: Engine queue
+        run: "cargo miri test --locked -p dsdamp-engine --lib queue::"
 
   sanitizer:
     name: ${{ matrix.sanitizer }}

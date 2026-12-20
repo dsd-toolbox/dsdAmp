@@ -35,7 +35,7 @@ cargo run --release -p dsdamp-cli -- info "01 - Track.dsf"
 cargo run --release -p dsdamp-cli -- play "01 - Track.dsf" "02 - Track.flac"
 ```
 
-While it plays, type a key and Enter: `p` or `Space` pause or resume, `c` pause, `x` play, `s` or `v` stop, `n` next, `b` or `z` previous, `f` forward 10 s, `r` back 10 s, `R` repeat (not available yet), `S` shuffle (not available yet), `q` quit, `Enter` show the position.
+While it plays, type a key and Enter: `p` or `Space` pause or resume, `c` pause, `x` play, `s` or `v` stop, `n` next, `b` or `z` previous, `f` forward 10 s, `r` back 10 s, `R` repeat, `S` shuffle, `q` quit, `Enter` show the position.
 
 `play` uses the system's default output (`--output system`): speakers, headphones, or Bluetooth
 earbuds once the system routes them. The operating system's mixer handles the stream, so this

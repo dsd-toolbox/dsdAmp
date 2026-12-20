@@ -4,13 +4,16 @@
 //! The engine asks a [`PcmSink`] for a stream with [`PcmSink::open`]. The sink answers with
 //! the rate and channel count it will really play ([`StreamInfo`]); the engine converts to
 //! that and pushes samples into [`PcmStream::producer`]. The output side only copies whole
-//! frames out of the ring with [`fill`]: no allocation, no locks, no I/O. It counts the
+//! frames out of the ring with [`fill`]: no allocation, no locks, no I/O. At unity gain it does
+//! not multiply. Any other gain multiplies in place, still with no allocation and no locks. It counts the
 //! frames it played and the callbacks the ring ran dry in, and outputs silence while paused.
 //! A seek marks the samples already committed; [`fill`] drops only that prefix, so samples
 //! pushed after the mark stay even when the callback runs late.
 
 use crate::error::Result;
 use rtrb::{Consumer, Producer, RingBuffer};
+#[cfg(test)]
+use std::cell::Cell;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -60,8 +63,31 @@ pub struct StreamInfo {
     pub mixer: MixerResampling,
 }
 
-/// Counters and flags shared by the producer side and the output side.
-#[derive(Debug, Default)]
+/// Volume, balance and mute for one stream. `0` dB and centre are unity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gain {
+    /// Decibels. `0` is unity. Values above `0` are treated as unity (no boost).
+    pub volume_db: f32,
+    /// `-1` (left) through `0` (centre) to `1` (right).
+    pub balance: f32,
+    /// Silence. The decibel value is kept by the caller and restored by clearing this.
+    pub muted: bool,
+    /// When false, samples are left untouched (native DSD, or a renderer that owns volume).
+    pub enabled: bool,
+}
+
+impl Default for Gain {
+    fn default() -> Gain {
+        Gain { volume_db: 0.0, balance: 0.0, muted: false, enabled: true }
+    }
+}
+
+/// Counters, flags and gain shared by the producer side and the output side.
+///
+/// [`Default`] is unity gain and a step of 1, so a later change snaps on the next frame.
+/// [`Shared::configure_ramp`] sets a step of about 20 ms. The callback reads the gain with
+/// atomics only.
+#[derive(Debug)]
 pub struct Shared {
     played: AtomicU64,
     underruns: AtomicU64,
@@ -75,6 +101,41 @@ pub struct Shared {
     /// it; the callback loads it.
     discard_before: AtomicU64,
     needs_rebuild: AtomicBool,
+    target_vol: AtomicU32,
+    target_left: AtomicU32,
+    target_right: AtomicU32,
+    current_vol: AtomicU32,
+    current_left: AtomicU32,
+    current_right: AtomicU32,
+    /// Linear change per frame, as `f32` bits.
+    step: AtomicU32,
+    enabled: AtomicBool,
+    /// Even while the gain words are stable, odd while a gain write is in progress.
+    generation: AtomicU64,
+}
+
+impl Default for Shared {
+    fn default() -> Shared {
+        let one = 1.0f32.to_bits();
+        Shared {
+            played: AtomicU64::new(0),
+            underruns: AtomicU64::new(0),
+            paused: AtomicBool::new(false),
+            produced: AtomicU64::new(0),
+            consumed: AtomicU64::new(0),
+            discard_before: AtomicU64::new(0),
+            needs_rebuild: AtomicBool::new(false),
+            target_vol: AtomicU32::new(one),
+            target_left: AtomicU32::new(one),
+            target_right: AtomicU32::new(one),
+            current_vol: AtomicU32::new(one),
+            current_left: AtomicU32::new(one),
+            current_right: AtomicU32::new(one),
+            step: AtomicU32::new(one),
+            enabled: AtomicBool::new(true),
+            generation: AtomicU64::new(0),
+        }
+    }
 }
 
 impl Shared {
@@ -141,6 +202,38 @@ impl Shared {
     pub fn needs_rebuild(&self) -> bool {
         self.needs_rebuild.load(Ordering::Acquire)
     }
+
+    /// Sets the per-frame gain step so a full-scale change takes about 20 ms at `rate`.
+    pub fn configure_ramp(&self, rate: u32) {
+        let step = 1.0 / ((rate.max(1) as f32) * 0.020);
+        self.step.store(step.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Snaps the stream to `gain` now. A callback already inside [`fill`] will not write a
+    /// stale current gain back afterwards.
+    pub fn install_gain(&self, gain: Gain) {
+        self.write_gain(gain, true);
+    }
+
+    /// Aims the stream at `gain`. The callback ramps the current gain toward it.
+    pub fn retarget_gain(&self, gain: Gain) {
+        self.write_gain(gain, false);
+    }
+
+    fn write_gain(&self, gain: Gain, snap: bool) {
+        let (vol, left, right) = linear_gains(gain);
+        self.generation.fetch_add(1, Ordering::Release);
+        self.target_vol.store(vol.to_bits(), Ordering::Relaxed);
+        self.target_left.store(left.to_bits(), Ordering::Relaxed);
+        self.target_right.store(right.to_bits(), Ordering::Relaxed);
+        if snap {
+            self.current_vol.store(vol.to_bits(), Ordering::Relaxed);
+            self.current_left.store(left.to_bits(), Ordering::Relaxed);
+            self.current_right.store(right.to_bits(), Ordering::Relaxed);
+        }
+        self.enabled.store(gain.enabled, Ordering::Relaxed);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
 }
 
 /// Drops samples committed before the latest [`Shared::request_flush`].
@@ -173,6 +266,116 @@ fn discard_outstanding(shared: &Shared) -> bool {
     shared.consumed.load(Ordering::Relaxed) < discard_before
 }
 
+/// Linear volume and the left and right channel gains for `gain`.
+fn linear_gains(gain: Gain) -> (f32, f32, f32) {
+    if gain.muted {
+        return (0.0, 0.0, 0.0);
+    }
+    let vol = if !gain.volume_db.is_finite() || gain.volume_db >= 0.0 {
+        1.0
+    } else {
+        10f32.powf(gain.volume_db / 20.0)
+    };
+    let balance = if gain.balance.is_finite() { gain.balance.clamp(-1.0, 1.0) } else { 0.0 };
+    let (left, right) = if balance == 0.0 {
+        (vol, vol)
+    } else if balance > 0.0 {
+        (vol * (1.0 - balance), vol)
+    } else {
+        (vol, vol * (1.0 + balance))
+    };
+    (vol, left, right)
+}
+
+fn approach(current: f32, target: f32, step: f32) -> f32 {
+    let delta = target - current;
+    if delta.abs() <= step {
+        target
+    } else if delta > 0.0 {
+        current + step
+    } else {
+        current - step
+    }
+}
+
+fn unity_bits(value: f32) -> bool {
+    value.to_bits() == 1.0f32.to_bits()
+}
+
+#[cfg(test)]
+thread_local! {
+    static SHAPED_CALLS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Multiplies copied frames by the current gain. Unity returns without multiplying. No
+/// allocation and no locks.
+fn shape(shared: &Shared, channels: usize, out: &mut [f32]) {
+    if out.is_empty() || channels == 0 {
+        return;
+    }
+    let mut spins = 0u8;
+    let (targets, mut current, step, generation) = loop {
+        let generation = shared.generation.load(Ordering::Acquire);
+        if generation % 2 == 0 {
+            let targets = (
+                f32::from_bits(shared.target_vol.load(Ordering::Relaxed)),
+                f32::from_bits(shared.target_left.load(Ordering::Relaxed)),
+                f32::from_bits(shared.target_right.load(Ordering::Relaxed)),
+            );
+            let current = (
+                f32::from_bits(shared.current_vol.load(Ordering::Relaxed)),
+                f32::from_bits(shared.current_left.load(Ordering::Relaxed)),
+                f32::from_bits(shared.current_right.load(Ordering::Relaxed)),
+            );
+            let step = f32::from_bits(shared.step.load(Ordering::Relaxed));
+            let enabled = shared.enabled.load(Ordering::Relaxed);
+            if shared.generation.load(Ordering::Acquire) == generation {
+                if !enabled {
+                    return;
+                }
+                break (targets, current, step, generation);
+            }
+        }
+        spins += 1;
+        if spins > 4 {
+            return;
+        }
+        std::hint::spin_loop();
+    };
+    if unity_bits(targets.0)
+        && unity_bits(targets.1)
+        && unity_bits(targets.2)
+        && unity_bits(current.0)
+        && unity_bits(current.1)
+        && unity_bits(current.2)
+    {
+        return;
+    }
+    #[cfg(test)]
+    SHAPED_CALLS.with(|calls| calls.set(calls.get() + 1));
+    let frames = out.len() / channels;
+    for frame in 0..frames {
+        current.0 = approach(current.0, targets.0, step);
+        current.1 = approach(current.1, targets.1, step);
+        current.2 = approach(current.2, targets.2, step);
+        let base = frame * channels;
+        out[base] *= current.1;
+        if channels > 1 {
+            out[base + 1] *= current.2;
+        }
+        if channels > 2 && !unity_bits(current.0) {
+            for sample in &mut out[base + 2..base + channels] {
+                *sample *= current.0;
+            }
+        }
+    }
+    if shared.generation.load(Ordering::Acquire) == generation {
+        shared.current_vol.store(current.0.to_bits(), Ordering::Relaxed);
+        shared.current_left.store(current.1.to_bits(), Ordering::Relaxed);
+        shared.current_right.store(current.2.to_bits(), Ordering::Relaxed);
+    }
+}
+
 /// Copies whole frames from `ring` into `out` (interleaved, `channels` per frame), filling
 /// the rest with silence. Real-time safe: no allocation, no locks, no I/O. Returns the frames
 /// copied.
@@ -198,6 +401,7 @@ pub fn fill(ring: &mut Consumer<f32>, shared: &Shared, channels: usize, out: &mu
             out[a.len()..a.len() + b.len()].copy_from_slice(b);
             chunk.commit_all();
             shared.consumed.fetch_add(samples as u64, Ordering::Release);
+            shape(shared, channels, &mut out[..samples]);
         }
     }
     out[samples..].fill(0.0);
@@ -372,6 +576,7 @@ impl PcmSink for NullSink {
             StreamInfo { channels: spec.channels.max(1), rate, device: self.name(), mixer: self.mixer };
         let (producer, mut consumer) = ring_for(&info);
         let shared = Arc::new(Shared::default());
+        shared.configure_ramp(info.rate);
         if let Some(rs) = &self.rate_switch {
             rs.attach(Arc::clone(&shared));
         }
@@ -561,5 +766,102 @@ mod tests {
         let stream2 = sink.open(StreamSpec { channels: 2, rate: 44_100 }).unwrap();
         assert_eq!(stream2.info.rate, 16_000);
         assert!(!stream2.shared().needs_rebuild());
+    }
+
+    fn shaped_calls() -> u64 {
+        SHAPED_CALLS.with(Cell::get)
+    }
+
+    fn reset_shaped() {
+        SHAPED_CALLS.with(|calls| calls.set(0));
+    }
+
+    #[test]
+    fn unity_gain_does_not_enter_the_shaper() {
+        reset_shaped();
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(8);
+        for value in [0.25, -0.5, 0.125, 0.75] {
+            producer.push(value).unwrap();
+        }
+        let shared = Shared::default();
+        let mut out = [9.0; 4];
+        assert_eq!(fill(&mut consumer, &shared, 2, &mut out), 2);
+        assert_eq!(out, [0.25, -0.5, 0.125, 0.75]);
+        assert_eq!(shaped_calls(), 0);
+    }
+
+    #[test]
+    fn installed_volume_scales_exactly() {
+        reset_shaped();
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(8);
+        for value in [0.5, -0.25, 0.5, -0.25] {
+            producer.push(value).unwrap();
+        }
+        let shared = Shared::default();
+        shared.install_gain(Gain { volume_db: -6.0, ..Gain::default() });
+        let mut out = [0.0; 4];
+        assert_eq!(fill(&mut consumer, &shared, 2, &mut out), 2);
+        let scale = 10f32.powf(-6.0 / 20.0);
+        let expect = [0.5 * scale, -0.25 * scale, 0.5 * scale, -0.25 * scale];
+        for (got, want) in out.iter().zip(expect) {
+            assert!((got - want).abs() < 1e-6, "{got} vs {want}");
+        }
+        assert_eq!(shaped_calls(), 1);
+    }
+
+    #[test]
+    fn balance_attenuates_only_the_quieter_side() {
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(8);
+        for value in [0.5, 0.25, 0.5, 0.125, 0.5] {
+            producer.push(value).unwrap();
+        }
+        let shared = Shared::default();
+        shared.install_gain(Gain { balance: 1.0, ..Gain::default() });
+        let mut out = [9.0; 6];
+        assert_eq!(fill(&mut consumer, &shared, 3, &mut out), 1);
+        assert_eq!(out[0], 0.0);
+        assert_eq!(out[1], 0.25);
+        assert_eq!(out[2], 0.5);
+        assert_eq!(&out[3..], &[0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn mute_is_silence_and_disabled_gain_leaves_samples() {
+        reset_shaped();
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(4);
+        producer.push(0.5).unwrap();
+        producer.push(-0.5).unwrap();
+        let shared = Shared::default();
+        shared.install_gain(Gain { muted: true, ..Gain::default() });
+        let mut out = [9.0; 2];
+        assert_eq!(fill(&mut consumer, &shared, 2, &mut out), 1);
+        assert_eq!(out, [0.0, 0.0]);
+
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(4);
+        producer.push(0.5).unwrap();
+        producer.push(-0.5).unwrap();
+        let shared = Shared::default();
+        shared.install_gain(Gain { volume_db: -12.0, enabled: false, ..Gain::default() });
+        let before = shaped_calls();
+        let mut out = [9.0; 2];
+        assert_eq!(fill(&mut consumer, &shared, 2, &mut out), 1);
+        assert_eq!(out, [0.5, -0.5]);
+        assert_eq!(shaped_calls(), before);
+    }
+
+    #[test]
+    fn a_ramp_reaches_silence_and_snaps() {
+        let (mut producer, mut consumer) = RingBuffer::<f32>::new(64);
+        for _ in 0..40 {
+            producer.push(1.0).unwrap();
+        }
+        let shared = Shared::default();
+        shared.configure_ramp(1_000);
+        shared.retarget_gain(Gain { muted: true, ..Gain::default() });
+        let mut out = [0.0; 40];
+        assert_eq!(fill(&mut consumer, &shared, 1, &mut out), 40);
+        assert!(out[0] < 1.0 && out[0] > 0.9, "{}", out[0]);
+        assert_eq!(out[30], 0.0);
+        assert_eq!(out[39], 0.0);
     }
 }

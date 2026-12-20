@@ -90,6 +90,8 @@ pub(crate) enum Transport {
     Stop,
     Next,
     Previous,
+    CycleRepeat,
+    ToggleShuffle,
 }
 
 /// One line from the command line, after the keymap has named it.
@@ -191,6 +193,8 @@ fn step(binding: &Binding) -> Result<Step, String> {
         "stop" => Step::Send(Transport::Stop),
         "next" => Step::Send(Transport::Next),
         "previous" => Step::Send(Transport::Previous),
+        "repeat" => Step::Send(Transport::CycleRepeat),
+        "shuffle" => Step::Send(Transport::ToggleShuffle),
         "seek-forward" => Step::SeekBySecs(seek_secs(binding, 1)?),
         "seek-backward" => Step::SeekBySecs(seek_secs(binding, -1)?),
         "quit" => Step::Quit,
@@ -547,9 +551,6 @@ fn check_binding(binding: &Binding) -> Result<(), String> {
         if seek && binding.seek_secs.is_none() {
             return Err(format!("keymap.toml: command-line {} needs seek_secs", binding.action));
         }
-        if matches!(binding.action.as_str(), "repeat" | "shuffle") && binding.available {
-            return Err("keymap.toml: repeat and shuffle have no command yet".to_string());
-        }
     }
     if !seek && binding.seek_secs.is_some() {
         return Err(format!("keymap.toml: {} is not a seek and has seek_secs", binding.action));
@@ -743,8 +744,8 @@ mod tests {
         let back = found("cli", "main", true, "r").unwrap();
         assert_eq!(forward.seek_secs, Some(10));
         assert_eq!(back.seek_secs, Some(10));
-        assert!(!found("cli", "main", true, "R").unwrap().available);
-        assert!(!found("cli", "main", true, "S").unwrap().available);
+        assert!(found("cli", "main", true, "R").unwrap().available);
+        assert!(found("cli", "main", true, "S").unwrap().available);
     }
 
     #[test]
@@ -769,8 +770,8 @@ mod tests {
         assert_eq!(interpret("q").unwrap(), Step::Quit);
         assert_eq!(interpret("f").unwrap(), Step::SeekBySecs(10));
         assert_eq!(interpret("r").unwrap(), Step::SeekBySecs(-10));
-        assert_eq!(interpret("R").unwrap(), Step::Unavailable("repeat"));
-        assert_eq!(interpret("S").unwrap(), Step::Unavailable("shuffle"));
+        assert_eq!(interpret("R").unwrap(), Step::Send(Transport::CycleRepeat));
+        assert_eq!(interpret("S").unwrap(), Step::Send(Transport::ToggleShuffle));
         assert_eq!(interpret("nope").unwrap(), Step::Unknown);
         assert_eq!(interpret("next").unwrap(), Step::Unknown);
         let keymap = loaded();

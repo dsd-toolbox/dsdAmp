@@ -87,6 +87,11 @@ pub struct TrackInfo {
     pub frames: u64,
     /// Whether the delivered PCM was converted from DSD (never bit-perfect).
     pub converted: bool,
+    /// Bits per sample the file declares. `Some(1)` for DSD. `None` when the header cannot say.
+    pub bit_depth: Option<u16>,
+    /// Uncompressed bits per second: sample rate × channels × [`Self::bit_depth`]. DSD uses the
+    /// DSD rate. `None` when the depth is unknown.
+    pub bit_rate_bps: Option<u64>,
 }
 
 impl TrackInfo {
@@ -163,6 +168,37 @@ fn sniff(path: &Path) -> Result<Container> {
     })
 }
 
+fn encoding_rate(rate: u32, channels: u16, depth: u16) -> Option<u64> {
+    u64::from(rate).checked_mul(u64::from(channels))?.checked_mul(u64::from(depth))
+}
+
+/// Bits the WAV or FLAC header declares. A second open of the concrete reader: `open_input`
+/// boxes the trait and does not expose the depth.
+fn header_depth(path: &Path, container: Container) -> Option<u16> {
+    let file = File::open(path).ok()?;
+    match container {
+        Container::Wav => wav_depth(file),
+        Container::Flac => flac_depth(file),
+        Container::Dsf | Container::Dff => None,
+    }
+}
+
+fn wav_depth(file: File) -> Option<u16> {
+    let reader = dsd2pcm::wav::WavReader::new(file).ok()?;
+    match reader.format() {
+        dsd2pcm::wav::WavFormat::I16 => Some(16),
+        dsd2pcm::wav::WavFormat::I24 => Some(24),
+        dsd2pcm::wav::WavFormat::I32 | dsd2pcm::wav::WavFormat::F32 => Some(32),
+        dsd2pcm::wav::WavFormat::F64 => Some(64),
+        _ => None,
+    }
+}
+
+fn flac_depth(file: File) -> Option<u16> {
+    let reader = dsd2pcm::flac::FlacReader::new(file).ok()?;
+    u16::try_from(reader.bits_per_sample()).ok()
+}
+
 /// DSD64 converted to PCM at 88.2 kHz.
 struct DsdSource {
     reader: Box<dyn DsdRead + Send>,
@@ -224,6 +260,8 @@ impl DsdSource {
                 rate: rate.hz(),
                 frames,
                 converted: true,
+                bit_depth: Some(1),
+                bit_rate_bps: encoding_rate(d.sample_rate, d.channels, 1),
             },
             channels: usize::from(channels),
             queue: VecDeque::new(),
@@ -373,6 +411,7 @@ impl fmt::Debug for PcmSource {
 impl PcmSource {
     fn new(reader: Box<dyn PcmRead + Send>, path: &Path, title: String, container: Container) -> PcmSource {
         let p = reader.info();
+        let depth = header_depth(path, container);
         PcmSource {
             chan: vec![Vec::new(); usize::from(p.channels)],
             reader,
@@ -385,6 +424,8 @@ impl PcmSource {
                 rate: p.sample_rate,
                 frames: p.frames,
                 converted: false,
+                bit_depth: depth,
+                bit_rate_bps: depth.and_then(|bits| encoding_rate(p.sample_rate, p.channels, bits)),
             },
             pos: 0,
             stash: Vec::new(),

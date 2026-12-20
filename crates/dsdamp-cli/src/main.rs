@@ -22,7 +22,7 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Cmd {
     /// Play files in order. Type a key and Enter while playing:
-    /// p or Space pause or resume, c pause, x play, s or v stop, n next, b or z previous, f forward 10 s, r back 10 s, R repeat (not available yet), S shuffle (not available yet), q quit, Enter show the position.
+    /// p or Space pause or resume, c pause, x play, s or v stop, n next, b or z previous, f forward 10 s, r back 10 s, R repeat, S shuffle, q quit, Enter show the position.
     Play {
         /// Where to play.
         #[arg(long, short, value_enum, default_value_t = Output::System)]
@@ -209,6 +209,8 @@ fn command(transport: keys::Transport) -> Command {
         keys::Transport::Stop => Command::Stop,
         keys::Transport::Next => Command::Next,
         keys::Transport::Previous => Command::Previous,
+        keys::Transport::CycleRepeat => Command::CycleRepeat,
+        keys::Transport::ToggleShuffle => Command::ToggleShuffle,
     }
 }
 

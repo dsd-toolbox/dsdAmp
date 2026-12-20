@@ -58,14 +58,25 @@ until the release pull request folds them in.
 - Playback keys (#92): one keymap table (`crates/dsdamp-cli/keymap.toml`) drives the command
   line and the help text, and lists the terminal UI and the skin window for when they are
   built. The command line keeps `b` previous, `s` stop and `f`/`r` seek 10 s, and gains `z`
-  previous, `v` stop, `x` play and `c` pause. `R` repeat and `S` shuffle are recognized and
-  reported as not available yet. Space then Enter toggles pause. No audio output changes.
+  previous, `v` stop, `x` play and `c` pause. `R` cycles repeat and `S` toggles shuffle.
+  Space then Enter toggles pause. No audio output changes.
 - Network outputs (Sonos, Cast): hardened input handling. Device text is bounded and has control
   characters removed; description and coordinator URLs are checked; discovery runs in parallel
   under one deadline; the media server limits head time and connections per peer; track files
   live in a private per-run directory. No audio output changes.
 
 ### Added
+
+- Control API version 1 (#114): `PlayIndex`, `Enqueue`, `Remove` and `Move` edit the queue
+  without restarting the current entry. `SetVolume` (−80 to 0 dB), `SetBalance`, `SetMute`,
+  shuffle and repeat. `TrackInfo` gains `bit_depth` and `bit_rate_bps`. `State` reports
+  volume, balance, mute, whether engine gain applies, shuffle and repeat. `OutputInfo`
+  reports PCM or DSD delivery. At 0 dB, centre balance and mute off the output callback
+  copies samples and does not multiply them, so that path is unchanged and the resampler
+  quality gate was not re-run. Any other setting multiplies in the callback (no allocation,
+  no lock) after a ramp of about 20 ms that then snaps to the target. Native DSD
+  pass-through and network speakers report gain unavailable. The command line `R` cycles
+  repeat and `S` toggles shuffle. The contract is `docs/control-api.md`.
 
 - Resampler quality gate (#96): `dsdamp-quality` and `.github/workflows/quality.yml` measure four paths with dsd-measure 0.1.3 on generated signals. Every path decodes to 88,200 Hz and FFT-downsamples to 44,100 Hz. The FFT, gapless and seek paths then resample 44,100 Hz to 48,000 Hz with the FFT backend. The sinc path forces the windowed-sinc backend on that same pair (playback would select the FFT; a 44,101 Hz source was not used, because reaching that rate moves the figures on its own). FFT reference: SINAD 133.940 dB, THD -156.715 dB, A-weighted THD+N -135.624 dB, peak SINAD 128.416 dB, dynamic range (A) 144.318 dB, noise (A) -151.149 dB, noise -149.117 dB, gain error 0.001, lowest level -126.021 dB, worst alias -165.735 dB. The sinc backend matches those figures within dsd-measure's repeatability except THD, which is -151.298 dB (+5.418 dB, repeatability 1.5 dB). The repeatability was not raised. The THD gap is #111. Gapless matches the FFT path in every figure and in the samples (maximum absolute difference 0). Seek at 1 s stays within repeatability (SINAD 134.163 dB, THD -156.130 dB) and matched the FFT samples on the generated noise signal.
 
