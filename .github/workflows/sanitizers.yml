@@ -45,7 +45,7 @@ jobs:
         shell: bash
     steps:
       - name: Packages
-        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc && dnf clean all
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc alsa-lib-devel pkgconf-pkg-config && dnf clean all
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
