@@ -2,9 +2,9 @@
 
 This page covers the Windows packages; Linux packages are in [packaging.md](packaging.md).
 
-Windows 11 is a first-class platform. These packages contain the terminal
-program `dsdamp-cli` only. The GUI is not packaged. Nothing here is signed.
-Every file name ends in `-unsigned` until signing exists.
+Windows 11 is a first-class platform. These packages contain both the skinned
+window (`dsdamp.exe`) and the terminal program (`dsdamp-cli.exe`). Nothing here
+is signed. Every file name ends in `-unsigned` until signing exists.
 
 ## What is built
 
@@ -13,8 +13,8 @@ one artifact, `dsdamp-x86_64-windows-unsigned`, kept for 30 days:
 
 | File | What it is |
 |---|---|
-| `dsdamp-<id>-x86_64-windows-unsigned.msi` | Per-user installer |
-| `dsdamp-cli-<id>-x86_64-windows-unsigned.zip` | Portable zip of the same program |
+| `dsdamp-<id>-x86_64-windows-unsigned.msi` | Per-user installer with a Start menu shortcut for `dsdamp.exe` |
+| `dsdamp-<id>-x86_64-windows-unsigned.zip` | Portable zip of the same programs |
 | `SHA256SUMS` | SHA-256 of those two files, GNU format (`hash` then two spaces then the name) |
 
 `<id>` is the tag version on a push of `vMAJOR.MINOR.PATCH[-PRERELEASE]`, and that version
@@ -43,8 +43,10 @@ stays on 4.0.5. That tool needs the .NET 6 runtime, which the job installs.
 4.0.5 is the pin, not the newest WiX.
 
 The installer is per-user. It does not ask for an administrator. It puts the
-files in `%LOCALAPPDATA%\dsdamp` and adds that directory to the user `PATH`:
+files in `%LOCALAPPDATA%\dsdamp`, adds that directory to the user `PATH`, and
+creates a Start menu shortcut for `dsdamp.exe`:
 
+- `dsdamp.exe`
 - `dsdamp-cli.exe`
 - `COPYING` (GPL-3.0-or-later)
 - `NOTICE`
@@ -57,13 +59,13 @@ msiexec /i dsdamp-0.1.0-beta.1-x86_64-windows-unsigned.msi /qn
 msiexec /x dsdamp-0.1.0-beta.1-x86_64-windows-unsigned.msi /qn
 ```
 
-The command after install is `dsdamp-cli`. A rebuild of the same product
-version replaces the installed copy.
+The commands after install are `dsdamp` and `dsdamp-cli`. A rebuild of the same
+product version replaces the installed copy.
 
 ## Portable zip
 
-The zip is the same four files. Unzip it and run `dsdamp-cli.exe`. It does not
-install anything and it does not change `PATH`.
+The zip is the same five files. Unzip it and run `dsdamp.exe` or `dsdamp-cli.exe`.
+It does not install anything and it does not change `PATH`.
 
 ## Winget
 

@@ -1,7 +1,9 @@
 # Packaging
 
-The Fedora RPM and the `.deb` install the terminal program, `dsdamp-cli`. The package name is
-`dsdamp`. `make flatpak` builds two bundles that install side by side:
+The Fedora RPM and the `.deb` install both the skinned window (`dsdamp`, with its `.desktop`
+entry, icon and AppStream metainfo) and the terminal program (`dsdamp-cli`, with its man page
+and AppStream metainfo). The package name is `dsdamp`. `make flatpak` builds two bundles that
+install side by side:
 
 | App id | Binary | What it is |
 |---|---|---|
@@ -26,7 +28,7 @@ On Fedora, install the build tools and build from a git checkout:
 
 ```sh
 sudo dnf install cargo rust rpm-build gcc gcc-c++ make cmake pkgconf-pkg-config \
-    alsa-lib-devel libappstream-glib git-core xz gzip
+    alsa-lib-devel desktop-file-utils libappstream-glib git-core xz gzip
 packaging/make-srpm.sh HEAD "$PWD/packaging/dist"
 rpmbuild --define "_topdir $PWD/packaging/dist/rpm" \
     --rebuild packaging/dist/dsdamp-0.1.0.beta.1-1.src.rpm
@@ -116,8 +118,12 @@ A version tag (`v0.1.0`, or `v0.1.0-beta.1` for a pre-release) runs
    no fragments, and `CHANGELOG.md` must have a section for the version (the release pull
    request bumps the version and runs `.github/scripts/changelog.py fold`);
 2. the packaging workflow above and `windows-packaging.yml` build from the tagged commit;
-3. a draft GitHub Release is created with every file, `SHA256SUMS`, and the version's
-   CHANGELOG section as notes, marked as a pre-release when the version has a suffix.
+3. a draft GitHub Release is created after renaming any `~` in package names to `.` (matching
+   how GitHub stores release assets), listing each package to check that `dsdamp` and
+   `dsdamp-cli` are present (`.github/scripts/check-release-assets.sh`), writing `SHA256SUMS`
+   without its own entry, and attaching the version's CHANGELOG section as notes (marked as a
+   pre-release when the version has a suffix). The draft is downloaded back and checked with
+   `sha256sum -c SHA256SUMS`.
 
 Nothing is published automatically: a maintainer checks the draft and publishes it. The
 Windows files are unsigned. The MSI product version is the numeric part of the version,

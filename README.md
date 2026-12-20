@@ -11,12 +11,15 @@ a classic skinned window (`dsdamp`), a full-screen terminal UI (`dsdamp-cli tui`
 line (`dsdamp-cli`).
 
 **Status: beta (`v0.1.0-beta.1` published).** Playback supports DSF and DFF (DSD64, converted
-to PCM for PCM outputs), WAV and FLAC, plus M3U, M3U8 and PLS playlist files. No real DSD DAC
-has been tested yet, so no hardware bit-perfect claim is made.
+to PCM for PCM outputs), SACD ISO images (plain DSD and DST-compressed, via `scarletbook`,
+streamed on the fly through the same DSD path as DSF and DFF; stereo by default,
+`--area multichannel` when the disc carries one; added on `main` after `v0.1.0-beta.1`), WAV and
+FLAC, plus M3U, M3U8 and PLS playlist files. No real DSD DAC has been tested yet, so no
+hardware bit-perfect claim is made.
 
-DSF and DFF above DSD64 are refused, and SACD ISO images are not opened. AAC, ALAC, MP1, MP2,
-MP3, Vorbis, ADPCM, Opus, WavPack, Monkey's Audio, TTA, AIFF, CAF, MP4, Ogg, Matroska, Wave64,
-A-law and mu-law were surveyed on 20 December 2026 and are not played; each verdict is in
+DSF and DFF above DSD64 are refused. AAC, ALAC, MP1, MP2, MP3, Vorbis, ADPCM, Opus, WavPack,
+Monkey's Audio, TTA, AIFF, CAF, MP4, Ogg, Matroska, Wave64, A-law and mu-law were surveyed on
+20 December 2026 and are not played; each verdict is in
 [the crate notes](docs/crates.md#formats-surveyed-on-20-december-2026) and
 [issue 134](https://github.com/dsd-toolbox/dsdAmp/issues/134).
 
@@ -24,8 +27,9 @@ A-law and mu-law were surveyed on 20 December 2026 and are not played; each verd
 
 Pre-built packages are on the
 [v0.1.0-beta.1 release](https://github.com/dsd-toolbox/dsdAmp/releases/tag/v0.1.0-beta.1).
-The RPM, `.deb` and Windows packages install `dsdamp-cli` only. The skinned window (`dsdamp`)
-is in the Flatpak bundle or built from source.
+In `v0.1.0-beta.1`, the RPM, `.deb` and Windows packages installed `dsdamp-cli` only (the
+skinned window `dsdamp` was in the Flatpak bundle or built from source). On `main` after
+`v0.1.0-beta.1`, the RPM, `.deb`, Windows MSI and portable zip also include `dsdamp`.
 
 | System | Release asset | Contents | Guide |
 |---|---|---|---|
@@ -81,8 +85,9 @@ dsdamp --skin MySkin.wsz --zoom 1 --output sonos --device "Living Room"
 - Keys: `Z` previous, `X` play, `C` pause, `V` stop, `B` next, `Up`/`Down` volume,
   `Left`/`Right` seek 5 s, `M` mute, `Delete` remove selected, `Enter` play selected,
   `Ctrl+A` select all.
-- Playlist text uses Liberation Sans, Arial or DejaVu Sans from the system. On Linux it runs on
-  Wayland or X11, loading their libraries at run time.
+- Playlist text uses a bundled Liberation Sans font (SIL OFL 1.1;
+  `LICENSES/OFL-1.1-LiberationSans.txt`) with system fallback for scripts it lacks. On Linux it
+  runs on Wayland or X11, loading their libraries at run time.
 
 ### Terminal UI (`dsdamp-cli tui`)
 
@@ -210,8 +215,9 @@ The two-hour stereo DSD256 gigabit test script is
   No hardware bit-perfect claim is made.
 - **No local native DSD output yet.** Direct DSF/DFF streaming currently exists only for UPnP
   renderers that advertise those formats in `GetProtocolInfo`.
-- **Formats:** DSF and DFF at DSD64 (converted to PCM), WAV and FLAC only. DSD128+ and SACD
-  ISO images are refused; other formats are listed in [docs/crates.md](docs/crates.md).
+- **Formats:** DSF and DFF at DSD64 (converted to PCM), SACD ISO images (plain DSD and
+  DST-compressed, via `scarletbook`; added on `main` after `v0.1.0-beta.1`), WAV and FLAC only.
+  DSD128+ DSF/DFF are refused; other formats are listed in [docs/crates.md](docs/crates.md).
 - **Network outputs:** Sonos, Cast, AirPlay 1, UPnP AV MediaRenderer part 1 and SlimProto have
   been tested only against simulated endpoints. `dsdamp` GUI exposes `system`, `sonos`, `cast`
   and `null` only. UPnP gapless, OpenHome and DoP fallback are not implemented yet.

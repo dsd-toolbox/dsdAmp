@@ -1,7 +1,7 @@
 #Requires -Version 7
 <#
 .SYNOPSIS
-  Build the unsigned dsdamp-cli MSI and portable zip.
+  Build the unsigned dsdamp MSI and portable zip (dsdamp.exe and dsdamp-cli.exe).
 
 .DESCRIPTION
   Run from any directory on Windows, with WiX 4.0.5 on PATH and Rust
@@ -116,13 +116,17 @@ if ($dist -notmatch '^[0-9A-Za-z.-]+$') {
     throw "unexpected distribution id: $dist"
 }
 
-Write-Host "building dsdamp-cli $dist (MSI version $productVersion)"
-& cargo build --release --locked -p dsdamp-cli
+Write-Host "building dsdamp and dsdamp-cli $dist (MSI version $productVersion)"
+& cargo build --release --locked -p dsdamp-cli -p dsdamp
 
 $targetRoot = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root "target" }
-$exe = Join-Path $targetRoot "release\dsdamp-cli.exe"
-if (-not (Test-Path -LiteralPath $exe)) {
-    throw "missing $exe"
+$cliExe = Join-Path $targetRoot "release\dsdamp-cli.exe"
+$guiExe = Join-Path $targetRoot "release\dsdamp.exe"
+if (-not (Test-Path -LiteralPath $cliExe)) {
+    throw "missing $cliExe"
+}
+if (-not (Test-Path -LiteralPath $guiExe)) {
+    throw "missing $guiExe"
 }
 
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ("dsdamp-windows-" + [guid]::NewGuid().ToString("n"))
@@ -130,7 +134,7 @@ New-Item -ItemType Directory -Path $work | Out-Null
 try {
     $sourceNote = Join-Path $work "SOURCE.txt"
     $sourceText = @(
-        "dsdamp-cli $dist"
+        "dsdamp $dist (dsdamp.exe and dsdamp-cli.exe)"
         "Source: https://github.com/dsd-toolbox/dsdAmp"
         "Commit: $fullSha"
         "This build is unsigned."
@@ -144,7 +148,7 @@ try {
     New-Item -ItemType Directory -Path $resolvedOut | Out-Null
 
     $msiName = "dsdamp-$dist-x86_64-windows-unsigned.msi"
-    $zipName = "dsdamp-cli-$dist-x86_64-windows-unsigned.zip"
+    $zipName = "dsdamp-$dist-x86_64-windows-unsigned.zip"
     $msi = Join-Path $resolvedOut $msiName
     $zip = Join-Path $resolvedOut $zipName
 
@@ -152,7 +156,8 @@ try {
         "build", (Join-Path $root "packaging\windows\dsdamp.wxs"),
         "-arch", "x64",
         "-d", "Version=$productVersion",
-        "-d", "Exe=$exe",
+        "-d", "Exe=$cliExe",
+        "-d", "GuiExe=$guiExe",
         "-d", "Copying=$(Join-Path $root 'COPYING')",
         "-d", "Notice=$(Join-Path $root 'NOTICE')",
         "-d", "SourceNote=$sourceNote",
@@ -161,12 +166,26 @@ try {
 
     $stage = Join-Path $work "stage"
     New-Item -ItemType Directory -Path $stage | Out-Null
-    Copy-Item -LiteralPath $exe -Destination (Join-Path $stage "dsdamp-cli.exe")
+    Copy-Item -LiteralPath $guiExe -Destination (Join-Path $stage "dsdamp.exe")
+    Copy-Item -LiteralPath $cliExe -Destination (Join-Path $stage "dsdamp-cli.exe")
     Copy-Item -LiteralPath (Join-Path $root "COPYING") -Destination (Join-Path $stage "COPYING")
     Copy-Item -LiteralPath (Join-Path $root "NOTICE") -Destination (Join-Path $stage "NOTICE")
     Copy-Item -LiteralPath $sourceNote -Destination (Join-Path $stage "SOURCE.txt")
     $zipItems = @(Get-ChildItem -LiteralPath $stage -File | ForEach-Object { $_.FullName })
     Compress-Archive -Path $zipItems -DestinationPath $zip
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+        $entries = @($archive.Entries | ForEach-Object { $_.FullName })
+    } finally {
+        $archive.Dispose()
+    }
+    foreach ($required in @("dsdamp.exe", "dsdamp-cli.exe")) {
+        if ($entries -notcontains $required) {
+            throw "$zipName is missing $required"
+        }
+    }
 
     $lines = foreach ($file in @($msi, $zip)) {
         $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant()

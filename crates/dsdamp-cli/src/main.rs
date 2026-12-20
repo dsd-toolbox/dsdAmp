@@ -8,7 +8,7 @@ mod remote_cmd;
 mod tui;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use dsdamp_control::{Command, Event, Renderer, Session, State, Status, outputs};
+use dsdamp_control::{Command, Event, Renderer, SacdArea, Session, State, Status, outputs, sacd};
 use std::io::{BufRead as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -35,7 +35,10 @@ enum Cmd {
         /// there are several; `dsdamp-cli speakers` lists them.
         #[arg(long, short)]
         device: Option<String>,
-        /// DSF, DFF, WAV or FLAC files.
+        /// Which area to read from SACD ISO images.
+        #[arg(long, value_enum, default_value_t = Area::Stereo)]
+        area: Area,
+        /// DSF, DFF, WAV, FLAC or SACD ISO files.
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
@@ -57,12 +60,18 @@ enum Cmd {
         /// `--output airplay` or `--output slimproto`.
         #[arg(long, short)]
         device: Option<String>,
-        /// DSF, DFF, WAV or FLAC files. Omit them to open an empty queue.
+        /// Which area to read from SACD ISO images.
+        #[arg(long, value_enum, default_value_t = Area::Stereo)]
+        area: Area,
+        /// DSF, DFF, WAV, FLAC or SACD ISO files. Omit them to open an empty queue.
         files: Vec<PathBuf>,
     },
     /// Show what files are and how they would play.
     Info {
-        /// DSF, DFF, WAV or FLAC files.
+        /// Which area to inspect in SACD ISO images.
+        #[arg(long, value_enum, default_value_t = Area::Stereo)]
+        area: Area,
+        /// DSF, DFF, WAV, FLAC or SACD ISO files.
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
@@ -135,13 +144,31 @@ enum Output {
     Null,
 }
 
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+enum Area {
+    /// Two-channel stereo area.
+    #[default]
+    Stereo,
+    /// Multichannel area, when the disc has one.
+    Multichannel,
+}
+
+impl Area {
+    fn sacd_area(self) -> SacdArea {
+        match self {
+            Area::Stereo => SacdArea::Stereo,
+            Area::Multichannel => SacdArea::Multichannel,
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let r = match cli.command {
-        Cmd::Play { output, device, files } => play(output, device.as_deref(), files),
-        Cmd::Tui { output, device, files } => tui_session(output, device.as_deref(), files),
+        Cmd::Play { output, device, area, files } => play(output, device.as_deref(), area, files),
+        Cmd::Tui { output, device, area, files } => tui_session(output, device.as_deref(), area, files),
         Cmd::Speakers { slimproto } => speakers(slimproto),
-        Cmd::Info { files } => info(&files),
+        Cmd::Info { area, files } => info(area, &files),
         Cmd::Serve { output, device, bind, code, advertise } => {
             serve(output, device.as_deref(), &bind, code.as_deref(), advertise.as_deref())
         }
@@ -158,10 +185,37 @@ fn main() -> ExitCode {
     }
 }
 
-fn info(files: &[PathBuf]) -> Result<ExitCode, Box<dyn std::error::Error>> {
+fn info(area: Area, files: &[PathBuf]) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let mut code = ExitCode::SUCCESS;
     let mut out = std::io::stdout().lock();
     for f in files {
+        if sacd::is_iso(f) {
+            match sacd::list_tracks(f, area.sacd_area()) {
+                Ok(tracks) => {
+                    for tr in tracks {
+                        let coding = if tr.dst { "DST" } else { "DSD64" };
+                        let label = match &tr.artist {
+                            Some(a) if !a.is_empty() => format!("{a} - {}", tr.title),
+                            _ => tr.title,
+                        };
+                        writeln!(
+                            out,
+                            "{} [{:02}]: {label} (SACD ISO, {}, {coding}, {} ch, converted to PCM 88.2 kHz, {})",
+                            f.display(),
+                            tr.number,
+                            tr.area.as_str(),
+                            tr.channels,
+                            clock(tr.duration)
+                        )?;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{}: {e}", f.display());
+                    code = ExitCode::FAILURE;
+                }
+            }
+            continue;
+        }
         match dsdamp_control::probe(f) {
             Ok(t) => writeln!(out, "{}: {}, {}", f.display(), t.describe(), clock(t.duration()))?,
             Err(e) => {
@@ -250,6 +304,7 @@ fn mpd(
 fn play(
     output: Output,
     device: Option<&str>,
+    area: Area,
     files: Vec<PathBuf>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let session = Session::start(renderer(output, device)?)?;
@@ -265,6 +320,7 @@ fn play(
         // Standard input closed (not a terminal): keep playing to the end.
         let _ = tx.send(Input::Closed);
     });
+    session.send(Command::SetSacdArea(area.sacd_area()))?;
     session.send(Command::Open(files))?;
     let mut failed = false;
     let mut stdin_closed = false;
@@ -307,9 +363,11 @@ fn play(
 fn tui_session(
     output: Output,
     device: Option<&str>,
+    area: Area,
     files: Vec<PathBuf>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let session = Session::start(renderer(output, device)?)?;
+    session.send(Command::SetSacdArea(area.sacd_area()))?;
     if !files.is_empty() {
         session.send(Command::Open(files))?;
     }
@@ -397,18 +455,23 @@ fn status(s: Status) -> &'static str {
 
 fn show(s: &State) {
     match (&s.track, &s.output) {
-        (Some(t), Some(o)) => println!(
-            "{} [{}/{}] {} ({}, {})\n  {} -> {}: {}",
-            status(s.status),
-            s.index.map_or(0, |i| i + 1),
-            s.queue.len(),
-            t.title,
-            t.describe(),
-            clock(t.duration()),
-            s.renderer,
-            o.device,
-            o.describe()
-        ),
+        (Some(t), Some(o)) => {
+            let label = match &t.artist {
+                Some(a) if !a.is_empty() => format!("{a} - {}", t.title),
+                _ => t.title.clone(),
+            };
+            println!(
+                "{} [{}/{}] {label} ({}, {})\n  {} -> {}: {}",
+                status(s.status),
+                s.index.map_or(0, |i| i + 1),
+                s.queue.len(),
+                t.describe(),
+                clock(t.duration()),
+                s.renderer,
+                o.device,
+                o.describe()
+            );
+        }
         _ => println!("{}", status(s.status)),
     }
 }

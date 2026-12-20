@@ -38,6 +38,7 @@ dsdamp-control = { path = "crates/dsdamp-control" }
 dsdamp-netout = { path = "crates/dsdamp-netout" }
 dsdamp-net = { path = "crates/dsdamp-net" }
 dsd2pcm = { version = "=0.2.1", default-features = false, features = ["flac"] }
+scarletbook = { version = "=1.3.4", default-features = false }
 rtrb = "0.4.1"
 cpal = { version = "0.18.2", default-features = false }
 rubato = "=4.0.0"
@@ -95,3 +96,7 @@ large_types_passed_by_value = "warn"
 [profile.release]
 codegen-units = 1
 lto = "thin"
+
+# Unoptimised builds of scarletbook need far more stack (up to 1.6 MiB) and decode DST slowly.
+[profile.dev.package.scarletbook]
+opt-level = 2
