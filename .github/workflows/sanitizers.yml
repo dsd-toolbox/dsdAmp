@@ -1,8 +1,9 @@
 # Checks for unsafe and threaded code, on Linux x86_64 with a pinned nightly:
-# - miri: the sink's ring, fill and null-sink tests, and the engine's queue logic (pure Rust:
-#   undefined behaviour, data races between the threads Miri runs, leaks at exit);
+# - miri: the sink's ring, fill and null-sink tests, the engine's queue logic, the control
+#   transport decoder and the MPD line parser (pure Rust: undefined behaviour, data races
+#   between the threads Miri runs, leaks at exit);
 # - tsan: the sink, the engine (player thread, output thread, seek and flush), the control
-#   transport (accept, connection and event threads), the network
+#   transport (accept, connection and event threads), the MPD listener, the network
 #   outputs (HTTP server, discovery and control threads) and the endpoint protocol (socket
 #   thread and sink thread) under ThreadSanitizer, with std
 #   rebuilt instrumented (-Zbuild-std);
@@ -44,7 +45,7 @@ jobs:
         shell: bash
     steps:
       - name: Packages
-        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc && dnf clean all
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc alsa-lib-devel pkgconf-pkg-config && dnf clean all
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
@@ -58,6 +59,8 @@ jobs:
         run: "cargo miri test --locked -p dsdamp-engine --lib queue::"
       - name: Control transport decoder
         run: "cargo miri test --locked -p dsdamp-control --lib remote::wire::"
+      - name: MPD protocol lines
+        run: "cargo miri test --locked -p dsdamp-control --lib mpd::proto::"
 
   sanitizer:
     name: ${{ matrix.sanitizer }}

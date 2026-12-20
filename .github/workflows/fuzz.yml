@@ -1,7 +1,7 @@
 # Fuzzing every parser of outside input (fuzz/, cargo-fuzz): the engine's file sources, the
-# control transport, the network outputs' HTTP, UPnP and Cast parsers, and the resampler's
-# header rates. 60 s per
-# target on every pull request and push to main, 10 minutes per target every week
+# control transport, the network outputs' HTTP, UPnP and Cast parsers, the MPD protocol lines,
+# and the resampler's header rates. 60 s per target on every pull request and push to main,
+# 10 minutes per target every week
 # (.github/scripts/fuzz-smoke.sh). A crash's input is uploaded as an artifact.
 name: fuzz
 

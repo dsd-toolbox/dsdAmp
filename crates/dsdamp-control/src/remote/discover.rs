@@ -118,7 +118,7 @@ mod tests {
         let info = service_info("Living room", 57056, "127.0.0.1").unwrap();
         assert_eq!(info.get_type(), SERVICE);
         assert_eq!(info.get_port(), 57056);
-        assert_eq!(info.get_property_val_str("api"), Some("2"));
+        assert_eq!(info.get_property_val_str("api"), Some(API_VERSION.to_string().as_str()));
         assert_eq!(info.get_property_val_str("name"), Some("Living room"));
         assert!(info.get_property_val_str("token").is_none());
         assert!(info.get_property_val_str("code").is_none());
