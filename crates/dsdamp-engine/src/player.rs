@@ -137,6 +137,10 @@ pub enum Command {
     },
     /// Apply a built-in curve and turn the equalizer on. The preamp is unchanged.
     SetEqPreset(Preset),
+    /// Bit-perfect mode. On: volume, balance, mute and the equalizer are bypassed (their
+    /// settings are kept), and a track the output cannot take at its own rate fails instead
+    /// of being resampled. The rate rule applies from the next track opened.
+    SetBitPerfect(bool),
 }
 
 /// The transport state.
@@ -176,8 +180,8 @@ pub struct State {
     pub balance: f32,
     /// Silence. [`Self::volume_db`] is kept.
     pub muted: bool,
-    /// Whether the engine is applying volume on the current output. False for native DSD
-    /// and for a renderer that owns volume itself. True when nothing is playing on a local
+    /// Whether the engine is applying volume on the current output. False for native DSD,
+    /// in bit-perfect mode, and for a renderer that owns volume itself. True when nothing is playing on a local
     /// renderer, so a front end can draw the control as active.
     pub gain_applied: bool,
     /// Shuffle is on.
@@ -186,6 +190,8 @@ pub struct State {
     pub repeat: Repeat,
     /// Equalizer settings. Applied on PCM only, under the same rule as [`Self::gain_applied`].
     pub equalizer: Equalizer,
+    /// Bit-perfect mode is on. See [`Command::SetBitPerfect`].
+    pub bit_perfect: bool,
 }
 
 impl Default for State {
@@ -205,6 +211,7 @@ impl Default for State {
             shuffle: false,
             repeat: Repeat::Off,
             equalizer: Equalizer::default(),
+            bit_perfect: false,
         }
     }
 }
@@ -297,6 +304,7 @@ impl Player {
             balance: 0.0,
             muted: false,
             equalizer: Equalizer::default(),
+            bit_perfect: false,
         };
         let thread =
             std::thread::Builder::new().name("dsdamp-player".to_owned()).spawn(move || core.run(&rx))?;
@@ -355,6 +363,7 @@ struct Core {
     balance: f32,
     muted: bool,
     equalizer: Equalizer,
+    bit_perfect: bool,
 }
 
 impl Core {
@@ -385,8 +394,8 @@ impl Core {
         self.state.volume_db = self.volume_db;
         self.state.balance = self.balance;
         self.state.muted = self.muted;
-        let dsd = self.state.output.as_ref().is_some_and(|out| out.delivery == Delivery::Dsd);
-        self.state.gain_applied = self.renderer.engine_gain() && !dsd;
+        self.state.bit_perfect = self.bit_perfect;
+        self.state.gain_applied = self.gain_enabled();
     }
 
     fn publish(&mut self) {
@@ -456,6 +465,7 @@ impl Core {
             Command::SetPreamp(db) => self.set_preamp(db),
             Command::SetEqBand { band, db } => self.set_eq_band(band, db),
             Command::SetEqPreset(preset) => self.set_eq_preset(preset),
+            Command::SetBitPerfect(on) => self.set_bit_perfect(on),
         }
     }
 
@@ -605,6 +615,14 @@ impl Core {
         self.publish();
     }
 
+    fn set_bit_perfect(&mut self, on: bool) {
+        self.bit_perfect = on;
+        self.renderer.set_bit_perfect(on);
+        self.push_gain(false);
+        self.push_eq(false);
+        self.publish();
+    }
+
     fn push_gain(&mut self, snap: bool) {
         let enabled = self.gain_enabled();
         self.renderer.set_gain(
@@ -625,7 +643,7 @@ impl Core {
 
     fn gain_enabled(&self) -> bool {
         let dsd = self.state.output.as_ref().is_some_and(|out| out.delivery == Delivery::Dsd);
-        self.renderer.engine_gain() && !dsd
+        self.renderer.engine_gain() && !dsd && !self.bit_perfect
     }
 
     fn attach_meter(&mut self) {

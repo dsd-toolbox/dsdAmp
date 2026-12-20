@@ -141,6 +141,32 @@ visualiser are this version. Equalizer gains ramp and then snap, and the callbac
 only while it is shaping, because a one-pole smoother never gets back to a bit-exact bypass
 and an unsmoothed coefficient swap can ring.
 
+## Version 3
+
+Version 3 adds bit-perfect mode and a pause at format changes. Earlier commands and fields
+keep their meaning.
+
+| Command | Effect |
+|---|---|
+| `SetBitPerfect(bool)` | On: volume, balance, mute and the equalizer are bypassed, and a track the output cannot take at its own rate fails with `TrackFailed` instead of being resampled. The settings are kept and return when it is turned off. |
+
+`State.bit_perfect` is the setting. `State.gain_applied` is false while it is on, so a
+front end draws volume and the equalizer as inactive. The bypass takes effect at once: the
+callback ramps to unity and the equalizer to flat, then copies samples untouched (the same
+bit-exact path as unity volume). The rate rule applies from the next track opened, so a
+track already playing through the resampler keeps playing.
+
+Bit-perfect here means the engine does not change the samples. What the operating system's
+mixer does is reported in `OutputInfo.mixer`, as before; a shared-mode mixer can still
+resample or mix.
+
+A new local stream whose rate or channel count differs from the stream before it starts
+with 200 ms of digital silence (`FORMAT_SWITCH_SILENCE`), so a DAC that relocks or
+switches relays does not click or swallow the first notes. The position counts from the end
+of the silence. Gapless tracks of one format, and a stream reopened at the same format, get
+none. A native DSD output, once one exists, uses its idle pattern (`0x69`) for the same
+pause; none exists yet (#175).
+
 ## Terminal UI
 
 `dsdamp-cli tui` is a client of this API. It sends the commands above and draws `State`, plus the
