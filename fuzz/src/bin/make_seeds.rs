@@ -115,6 +115,24 @@ fn main() {
     }
     net_message_seeds();
     dsd_pack_seeds();
+    playlist_seeds();
+}
+
+/// Inputs for `playlist_file`: a kind byte (0 M3U, 1 M3U8, 2 PLS), then the file.
+fn playlist_seeds() {
+    let dir = Path::new("corpus/playlist_file");
+    fs::create_dir_all(dir).unwrap();
+    let seeds: [(&str, u8, &[u8]); 4] = [
+        ("m3u-extended.bin", 0, b"#EXTM3U\n#EXTINF:12,A\n01.flac\n../b.dsf\nhttp://x/y\n"),
+        ("m3u-1252.bin", 0, b"Caf\xE9 \x96.flac\r\nAlbum\\02.wav\r\n"),
+        ("m3u8-urls.bin", 1, b"\xEF\xBB\xBFfile:///m/Caf%C3%A9.flac\nfile://localhost/x.dsf\n"),
+        ("pls.bin", 2, b"[playlist]\nFile2=b.flac\nfile1=a.flac\nNumberOfEntries=2\n"),
+    ];
+    for (name, kind, body) in seeds {
+        let mut bytes = vec![kind];
+        bytes.extend_from_slice(body);
+        fs::write(dir.join(name), bytes).unwrap();
+    }
 }
 
 /// Raw inputs for `dsd_pack`: channel count, format, bit order, then payload bytes.

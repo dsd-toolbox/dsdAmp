@@ -12,7 +12,12 @@ one shared core: a Winamp 2.x-style skinned GUI and a command line with a full-s
 **Status: listenable prototype (milestone L1), in progress.** The command line plays DSF and DFF
 (DSD64, converted to PCM), WAV and FLAC files through the shared core, on the system output
 (Bluetooth included), a Sonos speaker or a Chromecast. Converted audio is labelled
-as converted; nothing here is bit-perfect yet.
+as converted; nothing here is bit-perfect yet. DSF and DFF above DSD64 are refused, and
+SACD ISO images are not opened. AAC, ALAC, MP1, MP2, MP3, Vorbis, ADPCM, Opus, WavPack,
+Monkey's Audio, TTA, AIFF, CAF, MP4, Ogg, Matroska, Wave64, A-law and mu-law were surveyed
+on 20 December 2026 and are not played. Each verdict is in
+[the crate notes](docs/crates.md#formats-surveyed-on-20-december-2026) and
+[issue 134](https://github.com/dsd-toolbox/dsdAmp/issues/134).
 
 ## Platforms
 
@@ -59,6 +64,10 @@ rebuilds the output at the new rate from the same position. CI measures the sinc
 gapless playback and seek against the FFT path with dsd-measure (the figures are in the changelog). A mono track plays on both channels
 of a stereo pair. Building needs the ALSA development files on Linux (`alsa-lib-devel` on Fedora
 and RHEL, `libasound2-dev` on Debian and Ubuntu). `--output null` plays into nothing, for tests.
+CI uses that null sink as the stand-in for system output, Bluetooth included: a DSD64 track is
+labelled converted to PCM, the output line is PCM, and neither line claims bit-perfect playback.
+That check stands in for hardware. A listen on a real Bluetooth route is still open, and DSD128
+and above stay refused until a newer dsd2pcm can convert them (this build converts DSD64 only).
 If the output cannot be reached, playback stops on the current track and reports that once;
 it does not fail the rest of the queue. A file that cannot be read is still skipped.
 
@@ -70,17 +79,33 @@ cargo run --release -p dsdamp-cli -- speakers
 cargo run --release -p dsdamp-cli -- play --output sonos --device "Living Room" "01 - Track.dsf"
 ```
 
-For a Chromecast or other Cast device, use `--output cast --device "Kitchen speaker"`
-(`speakers` lists both kinds).
+For a Chromecast or other Cast device, use `--output cast --device "Kitchen speaker"`.
+For a UPnP AV MediaRenderer, use `--output upnp --device "Living Room DAC"`
+(`speakers` lists all three kinds).
 
 Each track is converted to 24-bit FLAC (44.1 or 48 kHz for Sonos, up to 96 kHz for Cast), which
 the speaker fetches from dsdamp over HTTP. The speaker is told to play once the first two
 seconds are converted, and the rest streams to it while it is converted; volume is the
-speaker's own. Neither kind of speaker has been tried on real hardware yet: if one refuses a
+speaker's own. UPnP renderers get the original FLAC, WAV, DSF or DFF file served directly when
+their `GetProtocolInfo` lists it (bit-perfect), otherwise 24-bit FLAC up to 192 kHz; volume goes
+through `RenderingControl`. Neither kind of speaker has been tried on real hardware yet: if one refuses a
 track or stops early, please open an issue with its model and firmware version. The player connects to the speaker before converting. If the connection,
 the TLS session or the timeout fails, playback stops on the current track. The firewall must let
 the speaker connect back to this computer. Building the network outputs needs cmake and a C and
 C++ compiler (libFLAC is built from source).
+
+## Another app
+
+`dsdamp-cli mpd` listens for a subset of the MPD text protocol, so another app can list a
+directory, add files and change playback. The default bind is `127.0.0.1:6600` and the default
+output is the null output. `--root` is the only directory `add` and `lsinfo` can see. This does
+not play to a DAC. A real DAC ([#7](https://github.com/dsd-toolbox/dsdAmp/issues/7)) is what
+still confirms native DSD, bit order, channel mapping and a listen on hardware. The commands
+are [the protocol note](docs/mpd-protocol.md).
+
+```sh
+cargo run --release -p dsdamp-cli -- mpd --root music
+```
 
 ## Network endpoint
 
@@ -104,11 +129,35 @@ DAC. A real DAC adds the device clock, USB bit order, channel mapping and a seco
 (#7). A late wake is reported and does not fail the job. Loopback tests cover the capture
 path. `--alsa` needs the same ALSA development files as the system output, and it is Linux only.
 
+### The skinned window
+
+The classic main, equalizer and playlist windows, docked in one window:
+
+<!-- docs-run: skip="opens a window" -->
+```sh
+cargo run --release -p dsdamp -- "01 - Track.dsf" "02 - Track.flac"
+cargo run --release -p dsdamp -- --skin MySkin.wsz --zoom 1 --output sonos --device "Living Room"
+```
+
+It takes the same `--output` and `--device` as `dsdamp-cli`. Drop files on the window to play
+them, or on the playlist to add them. The transport buttons, the position bar, volume,
+balance, shuffle, repeat and the equalizer (on, preamp, bands, presets) all work. In the
+playlist, double-click plays an entry, dragging moves it, Shift and Ctrl select, and Delete or
+the Remove menu removes. Winamp's keys work: Z previous, X play, C pause, V stop, B next, up
+and down for volume, left and right to seek, M to mute. Volume and the equalizer apply to PCM
+output only. Click the visualiser to switch between the spectrum, the oscilloscope and off.
+The title bar moves the window, and the EQ and PL buttons and the shade buttons open, close
+and roll up the windows. `--skin` loads a classic `.wsz` skin, and `--zoom` sets the
+size (2, Winamp's double size, by default). Playlist text uses the system's Liberation Sans,
+Arial or DejaVu Sans. On Linux it runs on Wayland or X11, loading their libraries at run time.
+
 ## Documentation
 
 - [Design and decisions](docs/design.md): the crates, the architecture and each decision with its reason
+- [Release 1.0 test plan](docs/release-1.0.md): automated stand-ins, and the real-DAC steps that remain
 - [DAC matrix](docs/dac-matrix.md): which DAC and OS pairs are checked, and what a real DAC still has to show
 - [Network endpoint protocol](docs/net-protocol.md)
+- [MPD protocol subset](docs/mpd-protocol.md)
 - [Linux packaging](docs/packaging.md): Fedora RPM, Flatpak bundles and a .deb
 - [Windows packaging](docs/packaging-windows.md): unsigned installer and portable zip
 - [Crate notes](docs/crates.md): licence, maintenance, advisories and the issues that matter for

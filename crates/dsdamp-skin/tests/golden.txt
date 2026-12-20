@@ -1,9 +1,9 @@
 base/eq-off 0d2ccce579b276bd
 base/eq-on daa4b117f7c518d1
 base/eq-shade 6935d6076c87c6ab
-base/main-hours 7937d016441aac87
-base/main-paused 04fb7e76d88f36b3
-base/main-playing 6895ca93bddc18ef
+base/main-hours b5c86412602a999b
+base/main-paused 85bb25c228d20d7f
+base/main-playing 584e38181cf34583
 base/main-shade d15ed7ac962184a3
 base/main-stopped bf69942ab407a324
 base/playlist 71b3fe97896345d1
@@ -12,9 +12,9 @@ base/playlist-wide 9942ea43511d965b
 inverted/eq-off 732e5ffe0bee79e9
 inverted/eq-on cfc797bf45c6f80d
 inverted/eq-shade 31fa7a81d20f1e17
-inverted/main-hours a0c6c5798003cf47
-inverted/main-paused 3cc27b27d832807f
-inverted/main-playing f654798b81af800b
+inverted/main-hours 7a1db6354ca100ab
+inverted/main-paused f14c1b17ad1bc14b
+inverted/main-playing ede5e63e08db07df
 inverted/main-shade 712fcf9ea1f44e5b
 inverted/main-stopped 2d085a839e9d9bec
 inverted/playlist f9802e59cd9381a9

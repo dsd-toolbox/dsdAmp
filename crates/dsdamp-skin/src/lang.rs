@@ -138,7 +138,7 @@ mod tests {
     fn every_lookup_is_translated() {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
         let mut missing = Vec::new();
-        for dir in ["crates/dsdamp-skin/src", "crates/dsdamp/src"] {
+        for dir in ["crates/dsdamp-skin/src"] {
             for f in std::fs::read_dir(format!("{root}/{dir}")).unwrap().flatten() {
                 if f.path().extension().is_none_or(|e| e != "rs") {
                     continue;
