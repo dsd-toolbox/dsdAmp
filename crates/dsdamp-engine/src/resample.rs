@@ -8,6 +8,13 @@
 //!
 //! Both backends hold the audio back by the filter delay and return the exact number of frames
 //! the ratio gives, so a track keeps its length.
+//!
+//! The sinc kernel is 256 taps. Accumulating that many products in `f32` leaves a full-scale
+//! tone with a few decibels more harmonic distortion than the FFT backend. The coefficients and
+//! the dot product therefore run in `f64`, and only the samples at the boundary are `f32`. The
+//! window, the length and the phase-table interpolation stay as they are: a shorter kernel or a
+//! wider window would move that distortion by weakening the stopband, which the delay bound
+//! (8,192 frames at 64:1) does not allow a longer kernel to buy back.
 
 use crate::error::{Error, Result};
 use audioadapter_buffers::direct::InterleavedSlice;
@@ -47,7 +54,7 @@ pub enum ResamplerKind {
 
 /// Converts interleaved `f32` audio from one rate to another.
 pub struct Resampler32 {
-    inner: Box<dyn Resampler<f32>>,
+    inner: Backend,
     kind: ResamplerKind,
     from: u32,
     to: u32,
@@ -103,6 +110,159 @@ fn fft_reduced_rates(from: u32, to: u32) -> Option<(usize, usize)> {
     (fft_in <= MAX_FFT_SIZE && fft_out <= MAX_FFT_SIZE).then_some((min_in, min_out))
 }
 
+/// The selected rubato resampler. The sinc arm keeps its own `f64` state.
+enum Backend {
+    Fft(Box<dyn Resampler<f32>>),
+    Sinc(SincF64),
+}
+
+impl Backend {
+    fn output_delay(&self) -> usize {
+        match self {
+            Backend::Fft(inner) => inner.output_delay(),
+            Backend::Sinc(inner) => inner.output_delay(),
+        }
+    }
+
+    fn output_frames_max(&self) -> usize {
+        match self {
+            Backend::Fft(inner) => inner.output_frames_max(),
+            Backend::Sinc(inner) => inner.output_frames_max(),
+        }
+    }
+
+    fn input_frames_next(&self) -> usize {
+        match self {
+            Backend::Fft(inner) => inner.input_frames_next(),
+            Backend::Sinc(inner) => inner.input_frames_next(),
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            Backend::Fft(inner) => inner.reset(),
+            Backend::Sinc(inner) => inner.reset(),
+        }
+    }
+
+    fn process(
+        &mut self,
+        pending: &[f32],
+        out: &mut [f32],
+        channels: usize,
+        partial: Option<usize>,
+    ) -> Result<usize> {
+        match self {
+            Backend::Fft(inner) => process_fft(inner.as_mut(), pending, out, channels, partial),
+            Backend::Sinc(inner) => inner.process(pending, out, channels, partial),
+        }
+    }
+}
+
+/// Windowed sinc with `f64` coefficients and `f64` accumulation.
+struct SincF64 {
+    inner: Async<f64>,
+    /// Interleaved input chunk. Allocated once, to the maximum input size.
+    input: Vec<f64>,
+    /// Interleaved output chunk. Allocated once, to the maximum output size.
+    output: Vec<f64>,
+}
+
+impl SincF64 {
+    fn new(ratio: f64, channels: usize) -> Result<SincF64> {
+        let params = SincInterpolationParameters {
+            sinc_len: SINC_LEN,
+            f_cutoff: None,
+            interpolation: SincInterpolationType::Cubic,
+            oversampling_factor: SINC_OVERSAMPLING,
+            window: WindowFunction::BlackmanHarris2,
+        };
+        let inner =
+            Async::<f64>::new_sinc(ratio, 1.0, &params, CHUNK, channels, FixedAsync::Input).map_err(err)?;
+        let input = vec![0.0; samples_for(inner.input_frames_max(), channels)?];
+        let output = vec![0.0; samples_for(inner.output_frames_max(), channels)?];
+        Ok(SincF64 { inner, input, output })
+    }
+
+    fn output_delay(&self) -> usize {
+        self.inner.output_delay()
+    }
+
+    fn output_frames_max(&self) -> usize {
+        self.inner.output_frames_max()
+    }
+
+    fn input_frames_next(&self) -> usize {
+        self.inner.input_frames_next()
+    }
+
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+
+    fn process(
+        &mut self,
+        pending: &[f32],
+        out: &mut [f32],
+        channels: usize,
+        partial: Option<usize>,
+    ) -> Result<usize> {
+        let frames_in = self.inner.input_frames_next();
+        let frames_out = self.inner.output_frames_next();
+        let in_samples = samples_for(frames_in, channels)?;
+        let out_samples = samples_for(frames_out, channels)?;
+        if pending.len() < in_samples || out.len() < out_samples {
+            return Err(Error::Unsupported(
+                "resampling: sinc chunk does not fit the prepared buffers".to_owned(),
+            ));
+        }
+        if self.input.len() < in_samples || self.output.len() < out_samples {
+            return Err(Error::Unsupported("resampling: sinc scratch buffer is short".to_owned()));
+        }
+        for (dst, src) in self.input[..in_samples].iter_mut().zip(&pending[..in_samples]) {
+            *dst = f64::from(*src);
+        }
+        let input = InterleavedSlice::new(&self.input[..in_samples], channels, frames_in).map_err(err)?;
+        let mut produced_buf =
+            InterleavedSlice::new_mut(&mut self.output[..out_samples], channels, frames_out).map_err(err)?;
+        let indexing =
+            Indexing { input_offset: 0, output_offset: 0, active_channels_mask: None, partial_len: partial };
+        let (_, produced) =
+            self.inner.process_into_buffer(&input, &mut produced_buf, Some(&indexing)).map_err(err)?;
+        let written = samples_for(produced, channels)?;
+        if written > out.len() || written > self.output.len() {
+            return Err(Error::Unsupported("resampling: sinc wrote past the output buffer".to_owned()));
+        }
+        for (dst, src) in out[..written].iter_mut().zip(&self.output[..written]) {
+            *dst = *src as f32;
+        }
+        Ok(produced)
+    }
+}
+
+fn samples_for(frames: usize, channels: usize) -> Result<usize> {
+    frames
+        .checked_mul(channels)
+        .ok_or_else(|| Error::Unsupported("resampling: buffer size overflow".to_owned()))
+}
+
+fn process_fft(
+    inner: &mut dyn Resampler<f32>,
+    pending: &[f32],
+    out: &mut [f32],
+    channels: usize,
+    partial: Option<usize>,
+) -> Result<usize> {
+    let frames_in = inner.input_frames_next();
+    let frames_out = out.len() / channels;
+    let input = InterleavedSlice::new(pending, channels, frames_in).map_err(err)?;
+    let mut output = InterleavedSlice::new_mut(out, channels, frames_out).map_err(err)?;
+    let indexing =
+        Indexing { input_offset: 0, output_offset: 0, active_channels_mask: None, partial_len: partial };
+    let (_, produced) = inner.process_into_buffer(&input, &mut output, Some(&indexing)).map_err(err)?;
+    Ok(produced)
+}
+
 impl Resampler32 {
     /// A resampler from `from` to `to` frames per second.
     ///
@@ -145,26 +305,15 @@ impl Resampler32 {
             )));
         }
         let ratio = f64::from(to) / f64::from(from);
-        let (inner, kind): (Box<dyn Resampler<f32>>, ResamplerKind) = match kind {
+        let inner = match kind {
             ResamplerKind::Fft => {
                 let (min_in, min_out) = fft_reduced_rates(from, to).ok_or_else(|| {
                     Error::Unsupported("resampling: FFT ratio missing after the fit check".to_owned())
                 })?;
                 let fft = Fft::<f32>::new(min_in, min_out, CHUNK, channels, FixedSync::Input).map_err(err)?;
-                (Box::new(fft), ResamplerKind::Fft)
+                Backend::Fft(Box::new(fft))
             }
-            ResamplerKind::Sinc => {
-                let params = SincInterpolationParameters {
-                    sinc_len: SINC_LEN,
-                    f_cutoff: None,
-                    interpolation: SincInterpolationType::Cubic,
-                    oversampling_factor: SINC_OVERSAMPLING,
-                    window: WindowFunction::BlackmanHarris2,
-                };
-                let sinc = Async::<f32>::new_sinc(ratio, 1.0, &params, CHUNK, channels, FixedAsync::Input)
-                    .map_err(err)?;
-                (Box::new(sinc), ResamplerKind::Sinc)
-            }
+            ResamplerKind::Sinc => Backend::Sinc(SincF64::new(ratio, channels)?),
         };
         let skip = inner.output_delay();
         let out_samples = inner
@@ -261,13 +410,7 @@ impl Resampler32 {
         let ch = self.channels;
         let need = self.inner.input_frames_next();
         self.pending.resize(need * ch, 0.0);
-        let input = InterleavedSlice::new(&self.pending, ch, need).map_err(err)?;
-        let frames_out = self.out.len() / ch;
-        let mut output = InterleavedSlice::new_mut(&mut self.out, ch, frames_out).map_err(err)?;
-        let indexing =
-            Indexing { input_offset: 0, output_offset: 0, active_channels_mask: None, partial_len: partial };
-        let (_, produced) =
-            self.inner.process_into_buffer(&input, &mut output, Some(&indexing)).map_err(err)?;
+        let produced = self.inner.process(&self.pending, &mut self.out, ch, partial)?;
         let drop = self.skip.min(produced);
         self.skip -= drop;
         let room = limit.saturating_sub(self.out_frames);
@@ -574,5 +717,52 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn sinc_full_scale_thd_stays_past_the_f32_floor() {
+        // f32 accumulation of this kernel sat near -149 dB. The stored f32 result of the f64
+        // kernel has to stay well past that, on the gated rate pair and on a co-prime ratio.
+        for (from, to) in [(44_100u32, 48_000u32), (44_101, 48_000)] {
+            let thd = full_scale_thd(from, to);
+            assert!(thd < -158.0, "{from} Hz to {to} Hz THD {thd:.3} dB");
+        }
+    }
+
+    fn full_scale_thd(from: u32, to: u32) -> f64 {
+        let frames = from as usize * 2;
+        let mut interleaved = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let s = (std::f64::consts::TAU * 1000.0 * i as f64 / f64::from(from)).sin() as f32;
+            interleaved.extend_from_slice(&[s, s]);
+        }
+        let mut resampler = Resampler32::with_kind(from, to, 2, ResamplerKind::Sinc).unwrap();
+        let mut out = Vec::new();
+        resampler.push(&interleaved, &mut out).unwrap();
+        resampler.finish(&mut out).unwrap();
+        let take = 48_000usize;
+        let nframes = out.len() / 2;
+        let start = (nframes / 2).saturating_sub(take / 2);
+        let left: Vec<f32> = (0..take).map(|i| out[(start + i) * 2]).collect();
+        harmonic_db(&left, f64::from(to), 1000.0)
+    }
+
+    fn harmonic_db(samples: &[f32], rate: f64, fundamental: f64) -> f64 {
+        let fund = bin_power(samples, rate, fundamental);
+        let harm: f64 = (2..=10u8).map(|h| bin_power(samples, rate, fundamental * f64::from(h))).sum();
+        10.0 * (harm / fund).log10()
+    }
+
+    fn bin_power(samples: &[f32], rate: f64, freq: f64) -> f64 {
+        let n = samples.len() as f64;
+        let mut sin_sum = 0.0f64;
+        let mut cos_sum = 0.0f64;
+        for (i, &sample) in samples.iter().enumerate() {
+            let angle = std::f64::consts::TAU * freq * i as f64 / rate;
+            let value = f64::from(sample);
+            sin_sum += value * angle.sin();
+            cos_sum += value * angle.cos();
+        }
+        2.0 * (sin_sum * sin_sum + cos_sum * cos_sum) / (n * n)
     }
 }

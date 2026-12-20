@@ -47,11 +47,16 @@ struct Speaker {
     polls_while_playing: u32,
 }
 
-fn read_request(conn: &mut TcpStream) -> (String, String) {
+/// `None` when the connection closes before a request. The reachability check does that:
+/// it connects and drops the socket before any control request.
+fn read_request(conn: &mut TcpStream) -> Option<(String, String)> {
     let mut buf = Vec::new();
     let mut b = [0u8; 4096];
     loop {
         let n = conn.read(&mut b).unwrap();
+        if n == 0 {
+            return None;
+        }
         buf.extend_from_slice(&b[..n]);
         if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             let head = String::from_utf8_lossy(&buf[..end]).into_owned();
@@ -61,11 +66,13 @@ fn read_request(conn: &mut TcpStream) -> (String, String) {
                 .map_or(0, |v| v.trim().parse().unwrap());
             while buf.len() < end + 4 + len {
                 let n = conn.read(&mut b).unwrap();
+                if n == 0 {
+                    return None;
+                }
                 buf.extend_from_slice(&b[..n]);
             }
-            return (head, String::from_utf8_lossy(&buf[end + 4..end + 4 + len]).into_owned());
+            return Some((head, String::from_utf8_lossy(&buf[end + 4..end + 4 + len]).into_owned()));
         }
-        assert!(n > 0, "connection closed mid-request");
     }
 }
 
@@ -99,7 +106,7 @@ fn fetch_and_check(uri: &str) -> (u32, u16, u64) {
 fn speaker(listener: TcpListener, state: Arc<Mutex<Speaker>>) {
     for conn in listener.incoming() {
         let mut conn = conn.unwrap();
-        let (head, body) = read_request(&mut conn);
+        let Some((head, body)) = read_request(&mut conn) else { continue };
         let action = head
             .lines()
             .find_map(|l| l.strip_prefix("SOAPACTION: "))

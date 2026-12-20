@@ -43,6 +43,29 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: .github/scripts/changes.sh
 
+  # A pull request that changes code adds a changelog fragment (changelog.d/README.md) instead of
+  # editing CHANGELOG.md, so pull requests stop conflicting there.
+  changelog:
+    name: changelog
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Fragment present for a code change
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          if [[ "$AUTHOR" == "dependabot[bot]" ]]; then
+            echo "Dependency update by Dependabot: no changelog entry needed."
+            exit 0
+          fi
+          python3 -I .github/scripts/changelog.py check "$BASE_SHA" "$HEAD_SHA"
+
   lint:
     needs: changes
     if: needs.changes.outputs.code == 'true'

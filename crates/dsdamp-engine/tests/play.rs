@@ -4,15 +4,19 @@
 use dsd2pcm::dsf::DsfWriter;
 use dsd2pcm::io::DsdWrite as _;
 use dsd2pcm::wav::{WavFormat, WavWriter};
-use dsdamp_engine::player::{Command, Event, Player, Status};
-use dsdamp_engine::renderer::{LocalRenderer, MixerResampling};
-use dsdamp_engine::source::{self, Container, Encoding};
+use dsdamp_engine::Error;
+use dsdamp_engine::player::{
+    Command, EQ_MAX_DB, EQ_MIN_DB, Event, Player, Preset, Repeat, Status, VOLUME_MAX_DB, VOLUME_MIN_DB,
+};
+use dsdamp_engine::renderer::{Delivery, LocalRenderer, MixerResampling, OutputInfo, Progress, Renderer};
+use dsdamp_engine::source::{self, Container, Encoding, Source};
 use dsdamp_sink::pcm::{NullSink, Pace, PcmSink, PcmStream, Shared, StreamInfo, StreamSpec, fill, ring_for};
 use std::f64::consts::TAU;
 use std::fs::File;
 use std::io::BufWriter;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -299,6 +303,8 @@ fn dsd64_converts_to_the_right_pcm() {
     assert!(info.converted);
     assert_eq!((info.channels, info.rate, info.frames), (2, 88_200, 88_200));
     assert_eq!(info.describe(), "DSF, DSD64, 2 ch, converted to PCM 88.2 kHz");
+    assert_eq!(info.bit_depth, Some(1));
+    assert_eq!(info.bit_rate_bps, Some(2_822_400 * 2));
     let mut pcm = Vec::new();
     while src.read(&mut pcm).unwrap() > 0 {}
     assert_eq!(pcm.len(), 2 * 88_200);
@@ -738,5 +744,645 @@ fn device_format_change_mid_track_rebuilds_at_new_rate_and_keeps_position() {
     assert!(!seen2.iter().any(|e| matches!(e, Event::TrackFailed { .. })), "{seen2:?}");
 
     player.send(Command::Stop).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn wait_status(events: &Receiver<Event>, pred: impl Fn(&dsdamp_engine::player::State) -> bool) {
+    wait_for(events, |e| matches!(e, Event::State(s) if pred(s)));
+}
+
+#[test]
+fn format_fields_and_controls_round_trip() {
+    let dir = scratch("format");
+    let wav = dir.join("tone.wav");
+    write_wav(&wav, 8_000);
+    let info = source::open(&wav).unwrap().info().clone();
+    assert_eq!(info.bit_depth, Some(16));
+    assert_eq!(info.bit_rate_bps, Some(44_100 * 2 * 16));
+
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::RealTime)))).unwrap();
+    let fresh = player.state();
+    assert_eq!(fresh.volume_db, 0.0);
+    assert_eq!(fresh.balance, 0.0);
+    assert!(!fresh.muted);
+    assert!(fresh.gain_applied);
+    assert!(!fresh.shuffle);
+    assert_eq!(fresh.repeat, Repeat::Off);
+
+    let events = player.subscribe();
+    player.send(Command::SetVolume(f32::NAN)).unwrap();
+    player.send(Command::SetVolume(-100.0)).unwrap();
+    wait_status(&events, |s| s.volume_db == VOLUME_MIN_DB);
+    player.send(Command::SetVolume(3.0)).unwrap();
+    wait_status(&events, |s| s.volume_db == VOLUME_MAX_DB);
+    player.send(Command::SetBalance(f32::NAN)).unwrap();
+    player.send(Command::SetBalance(4.0)).unwrap();
+    wait_status(&events, |s| s.balance == 1.0);
+    player.send(Command::SetMute(true)).unwrap();
+    wait_status(&events, |s| s.muted && s.gain_applied && s.volume_db == VOLUME_MAX_DB);
+    player.send(Command::CycleRepeat).unwrap();
+    wait_status(&events, |s| s.repeat == Repeat::All);
+    player.send(Command::ToggleShuffle).unwrap();
+    wait_status(&events, |s| s.shuffle);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn queue_edits_do_not_restart_a_paused_track() {
+    let dir = scratch("edits");
+    let paths: Vec<_> = (0..4).map(|n| dir.join(format!("{n}.wav"))).collect();
+    for path in &paths {
+        write_wav(path, 44_100 * 3);
+    }
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::RealTime)))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(paths[..3].to_vec())).unwrap();
+    wait_status(&events, |s| s.status == Status::Playing);
+    player.send(Command::Pause).unwrap();
+    wait_status(&events, |s| s.status == Status::Paused);
+    let held = player.state().position;
+    player.send(Command::Enqueue(vec![paths[3].clone()])).unwrap();
+    wait_status(&events, |s| s.queue.len() == 4 && s.status == Status::Paused);
+    let after = player.state();
+    assert_eq!(after.index, Some(0));
+    assert_eq!(after.position, held);
+    player.send(Command::Remove(vec![2])).unwrap();
+    wait_status(&events, |s| s.queue.len() == 3 && s.status == Status::Paused);
+    assert_eq!(player.state().index, Some(0));
+    assert_eq!(player.state().position, held);
+    player.send(Command::Move { from: 1, to: 2 }).unwrap();
+    wait_status(&events, |s| s.queue.len() == 3 && s.index == Some(0) && s.status == Status::Paused);
+    assert_eq!(player.state().position, held);
+    player.send(Command::PlayIndex(2)).unwrap();
+    wait_status(&events, |s| s.index == Some(2) && s.status == Status::Playing);
+    assert!(player.state().position < Duration::from_millis(500));
+    player.send(Command::PlayIndex(9)).unwrap();
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(player.state().index, Some(2));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn removing_the_current_entry_starts_the_next() {
+    let dir = scratch("remove-current");
+    let a = dir.join("a.wav");
+    let b = dir.join("b.wav");
+    write_wav(&a, 44_100 * 3);
+    write_wav(&b, 44_100 * 3);
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::RealTime)))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![a, b.clone()])).unwrap();
+    wait_status(&events, |s| s.status == Status::Playing && s.index == Some(0));
+    player.send(Command::Remove(vec![0])).unwrap();
+    wait_status(&events, |s| s.status == Status::Playing && s.track.as_ref().is_some_and(|t| t.path == b));
+    assert_eq!(player.state().index, Some(0));
+    assert_eq!(player.state().queue.len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn shuffle_previous_retraces_and_repeat_one_holds() {
+    let dir = scratch("shuffle");
+    let paths: Vec<_> = (0..3).map(|n| dir.join(format!("{n}.wav"))).collect();
+    for path in &paths {
+        write_wav(path, 44_100 * 3);
+    }
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::RealTime)))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(paths.clone())).unwrap();
+    wait_status(&events, |s| s.status == Status::Playing);
+    player.send(Command::Pause).unwrap();
+    wait_status(&events, |s| s.status == Status::Paused);
+    player.send(Command::SetShuffle(true)).unwrap();
+    wait_status(&events, |s| s.shuffle && s.index == Some(0) && s.status == Status::Paused);
+    player.send(Command::Next).unwrap();
+    wait_status(&events, |s| s.status == Status::Playing && s.index != Some(0));
+    let first = player.state().index;
+    player.send(Command::Next).unwrap();
+    wait_status(&events, |s| s.index != first);
+    let second = player.state().index;
+    player.send(Command::Previous).unwrap();
+    wait_status(&events, |s| s.index == first);
+    player.send(Command::Previous).unwrap();
+    wait_status(&events, |s| s.index == Some(0));
+    player.send(Command::Next).unwrap();
+    wait_status(&events, |s| s.index == first);
+    assert_ne!(second, first);
+    drop(player);
+
+    let short = dir.join("short.wav");
+    write_wav(&short, 4_000);
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::Unpaced)))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::SetRepeat(Repeat::One)).unwrap();
+    player.send(Command::Open(vec![short])).unwrap();
+    wait_status(&events, |s| s.status == Status::Playing && s.repeat == Repeat::One);
+    let deadline = Instant::now() + Duration::from_millis(400);
+    while Instant::now() < deadline {
+        if let Ok(Event::QueueEnded) = events.recv_timeout(Duration::from_millis(20)) {
+            panic!("repeat one ended the queue");
+        }
+    }
+    assert_eq!(player.state().status, Status::Playing);
+    player.send(Command::SetRepeat(Repeat::Off)).unwrap();
+    wait_for(&events, |e| *e == Event::QueueEnded);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn volume_scales_pcm_and_is_unavailable_for_dsd_delivery() {
+    let dir = scratch("volume");
+    let wav = dir.join("sine.wav");
+    write_wav_sine(&wav, 44_100, 440.0, 0, 4_000);
+    let unity = capture(&wav, |player| {
+        player.send(Command::SetVolume(0.0)).unwrap();
+    });
+    let quiet = capture(&wav, |player| {
+        player.send(Command::SetVolume(-6.0)).unwrap();
+    });
+    let scale = 10f32.powf(-6.0 / 20.0);
+    let mut compared = 0;
+    for (full, scaled) in unity.iter().zip(quiet.iter()) {
+        if full.abs() > 1e-3 {
+            assert!((scaled / full - scale).abs() < 1e-3, "{scaled} / {full}");
+            compared += 1;
+        }
+    }
+    assert!(compared > 100, "only compared {compared} samples");
+
+    let muted = capture(&wav, |player| {
+        player.send(Command::SetMute(true)).unwrap();
+    });
+    assert!(muted.iter().all(|s| s.abs() < 1e-5));
+
+    let sided = capture(&wav, |player| {
+        player.send(Command::SetBalance(1.0)).unwrap();
+    });
+    let left: Vec<_> = sided.iter().step_by(2).copied().collect();
+    let right: Vec<_> = sided.iter().skip(1).step_by(2).copied().collect();
+    assert!(left.iter().all(|s| s.abs() < 1e-5));
+    assert!(right.iter().any(|s| s.abs() > 1e-2));
+
+    let player =
+        Player::spawn(Box::new(DsdDelivery { inner: LocalRenderer::new(NullSink::new(Pace::RealTime)) }))
+            .unwrap();
+    let events = player.subscribe();
+    player.send(Command::SetVolume(-6.0)).unwrap();
+    player.send(Command::Open(vec![wav])).unwrap();
+    wait_status(&events, |s| s.status == Status::Playing);
+    let state = player.state();
+    assert!(!state.gain_applied);
+    assert_eq!(state.volume_db, -6.0);
+    assert_eq!(state.output.as_ref().map(|o| o.delivery), Some(Delivery::Dsd));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn capture(path: &Path, prepare: impl FnOnce(&Player)) -> Vec<f32> {
+    let (sink, captured, _) = CaptureSink::new(44_100, Pace::Unpaced);
+    let player = Player::spawn(Box::new(LocalRenderer::new(sink))).unwrap();
+    let events = player.subscribe();
+    prepare(&player);
+    player.send(Command::Open(vec![path.to_path_buf()])).unwrap();
+    wait_for(&events, |e| *e == Event::QueueEnded);
+    captured.lock().unwrap().clone()
+}
+
+/// Reports every local stream as native DSD so gain is stored and not applied.
+#[derive(Debug)]
+struct DsdDelivery {
+    inner: LocalRenderer<NullSink>,
+}
+
+impl Renderer for DsdDelivery {
+    fn name(&self) -> String {
+        self.inner.name()
+    }
+
+    fn start(&mut self, source: Box<dyn Source>) -> dsdamp_engine::Result<OutputInfo> {
+        let mut info = self.inner.start(source)?;
+        info.delivery = Delivery::Dsd;
+        Ok(info)
+    }
+
+    fn start_gapless(
+        &mut self,
+        source: Box<dyn Source>,
+        next: Option<Box<dyn Source>>,
+    ) -> dsdamp_engine::Result<(OutputInfo, bool)> {
+        let (mut info, queued) = self.inner.start_gapless(source, next)?;
+        info.delivery = Delivery::Dsd;
+        Ok((info, queued))
+    }
+
+    fn set_paused(&mut self, paused: bool) -> dsdamp_engine::Result<()> {
+        self.inner.set_paused(paused)
+    }
+
+    fn stop(&mut self) {
+        self.inner.stop();
+    }
+
+    fn poll(&mut self) -> dsdamp_engine::Result<dsdamp_engine::renderer::Progress> {
+        let mut progress = self.inner.poll()?;
+        if let Some(info) = &mut progress.output {
+            info.delivery = Delivery::Dsd;
+        }
+        Ok(progress)
+    }
+
+    fn set_gain(&mut self, gain: dsdamp_sink::pcm::Gain, snap: bool) {
+        self.inner.set_gain(gain, snap);
+    }
+}
+
+#[test]
+fn equalizer_commands_round_trip_and_a_zero_curve_is_bit_exact() {
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::RealTime)))).unwrap();
+    let events = player.subscribe();
+    assert!(!player.state().equalizer.on);
+    assert_eq!(player.state().equalizer.preamp_db, 0.0);
+    player.send(Command::SetPreamp(f32::NAN)).unwrap();
+    player.send(Command::SetPreamp(40.0)).unwrap();
+    wait_status(&events, |s| s.equalizer.preamp_db == EQ_MAX_DB);
+    player.send(Command::SetEqBand { band: 2, db: -40.0 }).unwrap();
+    wait_status(&events, |s| s.equalizer.bands_db[2] == EQ_MIN_DB);
+    player.send(Command::SetEqBand { band: 30, db: 3.0 }).unwrap();
+    player.send(Command::SetEqEnabled(false)).unwrap();
+    wait_status(&events, |s| !s.equalizer.on && s.equalizer.bands_db[2] == EQ_MIN_DB);
+    assert_eq!(player.state().equalizer.bands_db.iter().filter(|db| **db != 0.0).count(), 1);
+    player.send(Command::SetEqPreset(Preset::Rock)).unwrap();
+    wait_status(&events, |s| s.equalizer.on && s.equalizer.bands_db == Preset::Rock.bands());
+    assert_eq!(player.state().equalizer.preamp_db, EQ_MAX_DB);
+    player.send(Command::SetEqPreset(Preset::Flat)).unwrap();
+    wait_status(&events, |s| s.equalizer.on && s.equalizer.bands_db.iter().all(|db| *db == 0.0));
+    assert_eq!(player.state().equalizer.preamp_db, EQ_MAX_DB);
+    drop(player);
+
+    let dir = scratch("eq");
+    let wav = dir.join("sine.wav");
+    write_wav_sine(&wav, 44_100, 440.0, 0, 4_000);
+    let unity = capture(&wav, |_| {});
+    let flat = capture(&wav, |player| {
+        player.send(Command::SetEqEnabled(true)).unwrap();
+    });
+    assert_eq!(unity, flat);
+    let quiet = capture(&wav, |player| {
+        player.send(Command::SetEqEnabled(true)).unwrap();
+        player.send(Command::SetPreamp(-6.0)).unwrap();
+    });
+    let scale = 10f32.powf(-6.0 / 20.0);
+    let mut compared = 0;
+    for (full, scaled) in unity.iter().zip(quiet.iter()) {
+        if full.abs() > 1e-3 {
+            assert!((scaled / full - scale).abs() < 1e-3, "{scaled} / {full}");
+            compared += 1;
+        }
+    }
+    assert!(compared > 100, "only compared {compared} samples");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn visualiser_follows_pcm_and_dsd_publishes_nothing() {
+    let dir = scratch("vis");
+    let wav = dir.join("sine.wav");
+    write_wav_sine(&wav, 44_100, 440.0, 0, 88_200);
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::RealTime)))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![wav.clone()])).unwrap();
+    wait_status(&events, |s| s.status == Status::Playing && s.gain_applied);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut vis = player.visualiser();
+    while Instant::now() < deadline {
+        vis = player.visualiser();
+        if vis.levels.iter().any(|level| *level > 0.01) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!vis.samples.is_empty(), "no visualiser frames");
+    assert!(vis.levels.iter().any(|level| *level > 0.01), "{:?}", vis.levels);
+    assert!(vis.rate > 0);
+    drop(player);
+
+    let player =
+        Player::spawn(Box::new(DsdDelivery { inner: LocalRenderer::new(NullSink::new(Pace::RealTime)) }))
+            .unwrap();
+    let events = player.subscribe();
+    player.send(Command::SetPreamp(6.0)).unwrap();
+    player.send(Command::SetEqPreset(Preset::Classical)).unwrap();
+    player.send(Command::Open(vec![wav])).unwrap();
+    wait_status(&events, |s| s.status == Status::Playing && !s.gain_applied);
+    std::thread::sleep(Duration::from_millis(200));
+    let state = player.state();
+    assert!(state.equalizer.on);
+    assert_eq!(state.equalizer.preamp_db, 6.0);
+    assert_eq!(state.equalizer.bands_db, Preset::Classical.bands());
+    assert!(player.visualiser().samples.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Three short WAV files in a fresh directory.
+fn queue_of_three(name: &str) -> (PathBuf, Vec<PathBuf>) {
+    let dir = scratch(name);
+    let paths: Vec<_> = (1..=3).map(|i| dir.join(format!("{i}.wav"))).collect();
+    for path in &paths {
+        write_wav(path, 8_000);
+    }
+    (dir, paths)
+}
+
+/// How a stand-in network output fails.
+#[derive(Debug)]
+enum FakeNet {
+    /// `start_gapless` fails with a connection refusal, without opening a socket.
+    ///
+    /// A real connect to a closed loopback port is not refused at once on every OS, so the
+    /// test builds that error itself.
+    Refusing,
+    /// The device accepts the track, then disappears on the next poll.
+    Unplugged,
+    /// The device answered and refused this track. Later tracks play.
+    RefuseTrack,
+}
+
+/// A network output that never encodes. It only reports reachability.
+#[derive(Debug)]
+struct FakeNetwork {
+    mode: FakeNet,
+    starts: Arc<AtomicUsize>,
+}
+
+impl FakeNetwork {
+    fn refusing() -> (FakeNetwork, Arc<AtomicUsize>) {
+        Self::boxed(FakeNet::Refusing)
+    }
+
+    fn unplugged() -> (FakeNetwork, Arc<AtomicUsize>) {
+        Self::boxed(FakeNet::Unplugged)
+    }
+
+    fn refuse_track() -> (FakeNetwork, Arc<AtomicUsize>) {
+        Self::boxed(FakeNet::RefuseTrack)
+    }
+
+    fn boxed(mode: FakeNet) -> (FakeNetwork, Arc<AtomicUsize>) {
+        let starts = Arc::new(AtomicUsize::new(0));
+        (FakeNetwork { mode, starts: Arc::clone(&starts) }, starts)
+    }
+}
+
+/// The refusal a closed control port would return, built here so the test does not wait
+/// on the operating system's connect timeout.
+fn refused_output() -> dsdamp_engine::Result<OutputInfo> {
+    let refused = std::io::Error::new(ErrorKind::ConnectionRefused, "connection refused");
+    Err(Error::OutputUnavailable(format!("speaker cannot be reached: {refused}")))
+}
+
+impl Renderer for FakeNetwork {
+    fn name(&self) -> String {
+        "network".to_owned()
+    }
+
+    fn start(&mut self, source: Box<dyn Source>) -> dsdamp_engine::Result<OutputInfo> {
+        let _ = source;
+        let n = self.starts.fetch_add(1, Ordering::SeqCst);
+        match self.mode {
+            FakeNet::Refusing => refused_output(),
+            FakeNet::Unplugged => Ok(OutputInfo::new("usb", "PCM 44.1 kHz, 2 ch")),
+            FakeNet::RefuseTrack if n == 0 => Err(Error::Renderer("the device refused the track".to_owned())),
+            FakeNet::RefuseTrack => Ok(OutputInfo::new("speaker", "FLAC")),
+        }
+    }
+
+    fn start_gapless(
+        &mut self,
+        source: Box<dyn Source>,
+        next: Option<Box<dyn Source>>,
+    ) -> dsdamp_engine::Result<(OutputInfo, bool)> {
+        let _ = next;
+        self.start(source).map(|info| (info, false))
+    }
+
+    fn set_paused(&mut self, _paused: bool) -> dsdamp_engine::Result<()> {
+        Ok(())
+    }
+
+    fn stop(&mut self) {}
+
+    fn poll(&mut self) -> dsdamp_engine::Result<Progress> {
+        match self.mode {
+            FakeNet::Unplugged => {
+                Err(Error::Output(dsdamp_sink::Error::Device("the device was unplugged".to_owned())))
+            }
+            FakeNet::RefuseTrack => Ok(Progress::new(Duration::ZERO, true)),
+            FakeNet::Refusing => Ok(Progress::default()),
+        }
+    }
+}
+
+#[test]
+fn unreachable_output_fails_once_and_stops_the_queue() {
+    let (dir, paths) = queue_of_three("unreachable");
+    let (renderer, starts) = FakeNetwork::refusing();
+    let player = Player::spawn(Box::new(renderer)).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(paths)).unwrap();
+    let seen = wait_for(&events, |e| matches!(e, Event::OutputLost { .. }));
+    assert_eq!(starts.load(Ordering::SeqCst), 1, "later tracks were started");
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(starts.load(Ordering::SeqCst), 1, "the queue kept trying the dead output");
+    let lost: Vec<_> = seen
+        .iter()
+        .filter_map(|e| match e {
+            Event::OutputLost { error } => Some(error.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lost.len(), 1, "{seen:?}");
+    assert!(lost[0].contains("speaker cannot be reached"), "{}", lost[0]);
+    assert!(!seen.iter().any(|e| matches!(e, Event::TrackFailed { .. } | Event::QueueEnded)), "{seen:?}");
+    let state = player.state();
+    assert_eq!(state.status, Status::Stopped);
+    assert_eq!(state.index, Some(0));
+    assert_eq!(state.queue.len(), 3);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn unplugged_device_stops_the_queue_once() {
+    let (dir, paths) = queue_of_three("unplugged");
+    let (renderer, starts) = FakeNetwork::unplugged();
+    let player = Player::spawn(Box::new(renderer)).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(paths)).unwrap();
+    let seen = wait_for(&events, |e| matches!(e, Event::OutputLost { .. }));
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(starts.load(Ordering::SeqCst), 1, "later tracks were started");
+    assert_eq!(seen.iter().filter(|e| matches!(e, Event::OutputLost { .. })).count(), 1);
+    assert!(!seen.iter().any(|e| matches!(e, Event::QueueEnded)), "{seen:?}");
+    assert_eq!(player.state().status, Status::Stopped);
+    assert_eq!(player.state().index, Some(0));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn track_refusal_still_skips_to_the_next_file() {
+    let (dir, paths) = queue_of_three("refuse-track");
+    let (renderer, starts) = FakeNetwork::refuse_track();
+    let player = Player::spawn(Box::new(renderer)).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(paths)).unwrap();
+    let seen = wait_for(&events, |e| *e == Event::QueueEnded);
+    assert_eq!(starts.load(Ordering::SeqCst), 3);
+    let failed = seen.iter().filter(|e| matches!(e, Event::TrackFailed { .. })).count();
+    assert_eq!(failed, 1, "{seen:?}");
+    assert!(!seen.iter().any(|e| matches!(e, Event::OutputLost { .. })), "{seen:?}");
+    assert_eq!(player.state().status, Status::Stopped);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn flac_crc8(data: &[u8]) -> u8 {
+    let mut crc = 0u8;
+    for &b in data {
+        crc ^= b;
+        for _ in 0..8 {
+            crc = if crc & 0x80 != 0 { (crc << 1) ^ 0x07 } else { crc << 1 };
+        }
+    }
+    crc
+}
+
+fn flac_crc16(data: &[u8]) -> u16 {
+    let mut crc = 0u16;
+    for &b in data {
+        crc ^= u16::from(b) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 { (crc << 1) ^ 0x8005 } else { crc << 1 };
+        }
+    }
+    crc
+}
+
+/// Writes a valid 16-bit stereo 44.1 kHz FLAC file containing `blocks` fixed-size 256-frame
+/// verbatim blocks while stating `declared_frames` in STREAMINFO (0 means unknown length).
+/// Frame `i` carries `((i + 1) as i16)` on the left and `-((i + 1) as i16)` on the right.
+fn write_flac_blocks(path: &PathBuf, declared_frames: u64, blocks: usize) {
+    assert!(blocks < 128);
+    let block_size = 256u16;
+    let mut out = Vec::new();
+    out.extend_from_slice(b"fLaC");
+    // Last metadata block (0x80) of type STREAMINFO (0), length 34.
+    out.extend_from_slice(&[0x80, 0x00, 0x00, 34]);
+    out.extend_from_slice(&block_size.to_be_bytes());
+    out.extend_from_slice(&block_size.to_be_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+    let packed = (44_100u64 << 44) | (1u64 << 41) | (15u64 << 36) | (declared_frames & ((1u64 << 36) - 1));
+    out.extend_from_slice(&packed.to_be_bytes());
+    out.extend_from_slice(&[0u8; 16]);
+
+    for b in 0..blocks {
+        let mut frame = Vec::new();
+        // Sync + fixed blocksize, 256 samples @ 44.1 kHz, 2 independent channels 16-bit.
+        frame.extend_from_slice(&[0xFF, 0xF8, 0x89, 0x18, b as u8]);
+        frame.push(flac_crc8(&frame));
+        let base = b * usize::from(block_size);
+        // Left channel: verbatim subframe (0x02).
+        frame.push(0x02);
+        for k in 0..usize::from(block_size) {
+            let sample = (base + k + 1) as i16;
+            frame.extend_from_slice(&sample.to_be_bytes());
+        }
+        // Right channel: verbatim subframe (0x02).
+        frame.push(0x02);
+        for k in 0..usize::from(block_size) {
+            let sample = -((base + k + 1) as i16);
+            frame.extend_from_slice(&sample.to_be_bytes());
+        }
+        let crc = flac_crc16(&frame);
+        frame.extend_from_slice(&crc.to_be_bytes());
+        out.extend_from_slice(&frame);
+    }
+    std::fs::write(path, out).unwrap();
+}
+
+#[test]
+fn flac_stops_at_header_length_when_frames_exceed_streaminfo() {
+    let dir = scratch("flac-header-len");
+    let flac = dir.join("short.flac");
+    // STREAMINFO states 100 samples, while the single audio frame carries 256.
+    write_flac_blocks(&flac, 100, 1);
+
+    let mut src = source::open(&flac).unwrap();
+    let info = src.info().clone();
+    assert_eq!(info.container, Container::Flac);
+    assert_eq!((info.channels, info.rate, info.frames), (2, 44_100, 100));
+    let mut pcm = Vec::new();
+    while src.read(&mut pcm).unwrap() > 0 {}
+    assert_eq!(pcm.len(), 100 * 2, "read delivered {} frames, expected 100", pcm.len() / 2);
+    // Verify the first and last delivered samples match frames 0 and 99.
+    let scale = 1.0f32 / 32_768.0;
+    assert!((pcm[0] - scale).abs() < 1e-6);
+    assert!((pcm[1] + scale).abs() < 1e-6);
+    assert!((pcm[99 * 2] - 100.0 * scale).abs() < 1e-6);
+    assert!((pcm[99 * 2 + 1] + 100.0 * scale).abs() < 1e-6);
+
+    // Seeking within the declared length stops at the declared length too.
+    assert_eq!(src.seek(50).unwrap(), 50);
+    let mut tail = Vec::new();
+    while src.read(&mut tail).unwrap() > 0 {}
+    assert_eq!(tail.len(), 50 * 2, "read after seek(50) delivered {} frames", tail.len() / 2);
+    assert!((tail[0] - 51.0 * scale).abs() < 1e-6);
+
+    // Seeking past the declared length clamps to 100 and delivers nothing.
+    assert_eq!(src.seek(200).unwrap(), 100);
+    let mut empty = Vec::new();
+    assert_eq!(src.read(&mut empty).unwrap(), 0);
+
+    // Playing through the player stops at the declared 100 frames.
+    let (sink, captured, _) = CaptureSink::new(44_100, Pace::Unpaced);
+    let player = Player::spawn(Box::new(LocalRenderer::new(sink))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![flac])).unwrap();
+    let seen = wait_for(&events, |e| *e == Event::QueueEnded);
+    assert!(!seen.iter().any(|e| matches!(e, Event::TrackFailed { .. })), "{seen:?}");
+    assert_eq!(captured.lock().unwrap().len(), 100 * 2);
+
+    // Multi-block FLAC declaring 300 frames across two 256-frame blocks (512 encoded).
+    let multi = dir.join("multi.flac");
+    write_flac_blocks(&multi, 300, 2);
+    let mut src_m = source::open(&multi).unwrap();
+    assert_eq!(src_m.info().frames, 300);
+    let mut pcm_m = Vec::new();
+    while src_m.read(&mut pcm_m).unwrap() > 0 {}
+    assert_eq!(pcm_m.len(), 300 * 2, "read delivered {} frames, expected 300", pcm_m.len() / 2);
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn flac_with_unknown_header_length_plays_every_frame() {
+    let dir = scratch("flac-unknown-len");
+    let flac = dir.join("unknown.flac");
+    // STREAMINFO states 0 (unknown total), while two 256-frame blocks carry 512 frames.
+    write_flac_blocks(&flac, 0, 2);
+
+    let mut src = source::open(&flac).unwrap();
+    let info = src.info().clone();
+    assert_eq!(info.container, Container::Flac);
+    // dsd2pcm counts all frames on open when STREAMINFO's total is 0.
+    assert_eq!((info.channels, info.rate, info.frames), (2, 44_100, 512));
+    let mut pcm = Vec::new();
+    while src.read(&mut pcm).unwrap() > 0 {}
+    assert_eq!(pcm.len(), 512 * 2);
+    let scale = 1.0f32 / 32_768.0;
+    assert!((pcm[511 * 2] - 512.0 * scale).abs() < 1e-6);
+
+    assert_eq!(src.seek(200).unwrap(), 200);
+    let mut tail = Vec::new();
+    while src.read(&mut tail).unwrap() > 0 {}
+    assert_eq!(tail.len(), 312 * 2);
+    assert!((tail[0] - 201.0 * scale).abs() < 1e-6);
+
     let _ = std::fs::remove_dir_all(dir);
 }

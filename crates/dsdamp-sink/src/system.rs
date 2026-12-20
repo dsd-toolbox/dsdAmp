@@ -209,6 +209,7 @@ fn start(
     let (supported, mixer) = choose(host_name, &device, spec)?;
     let config = supported.config();
     let mut info = StreamInfo { channels: config.channels, rate: config.sample_rate, device: name, mixer };
+    shared.configure_ramp(info.rate);
     let (producer, consumer) = ring_for(&info);
     let stream = match supported.sample_format() {
         SampleFormat::F32 => build::<f32>(&device, config, consumer, shared),

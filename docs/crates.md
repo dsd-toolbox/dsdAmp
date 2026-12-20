@@ -84,6 +84,29 @@ alsa, alsa-sys, libc, bitflags, cfg-if, dasp_sample, and pkg-config as a build d
 [changelog](https://github.com/RustAudio/cpal/blob/master/CHANGELOG.md) ·
 [security policy](https://github.com/RustAudio/cpal/blob/master/SECURITY.md)
 
+## alsa 0.11.0
+
+**Verdict: pin `=0.11.0`.** cpal 0.18.2 already links this crate. `dsdamp-endpoint` uses the same
+version so the graph does not carry two. 0.12.0 and 0.12.1 were not taken. The lockfile checksum
+is `812947049edcd670a82cd5c73c3661d2e58468577ba8489de58e1a73c04cbd5d`.
+
+**Licence.** The published crate says `Apache-2.0/MIT`, which cargo-deny already accepts through
+cpal.
+
+**What this repository calls.** Playback goes through `PCM`, `HwParams` and `io_bytes`/`writei`.
+A device name is rejected when it is empty or contains a NUL before `PCM::new`, because that
+constructor builds a `CString` and panics on a NUL. The playback path does not use the PCM
+backend-type accessor that the open soundness request is about.
+
+**Tracker, read 20 December 2026.** [diwic/alsa-rs](https://github.com/diwic/alsa-rs). Open
+issue [162](https://github.com/diwic/alsa-rs/issues/162) (27 November 2026, no reply) asks for a
+release that includes pull request 159, a safe accessor for the PCM backend type; the report
+says the current path is unsound. Playback here does not call it. Closed issue
+[128](https://github.com/diwic/alsa-rs/issues/128) (November 2024, closed in two days) was a
+PipeWire initialisation report, not a wrapper leak. No open data-loss report turned up in that
+pass. 0.12.1 fixes a timespec stack overflow and other defects; taking it while cpal stays on
+0.11.0 would put two copies of alsa in the tree, which the dependency policy forbids.
+
 ## symphonia 0.6.1
 
 **Verdict: hold.** Do not add 0.6.1. WAV and FLAC stay on dsd2pcm. A later release is in range

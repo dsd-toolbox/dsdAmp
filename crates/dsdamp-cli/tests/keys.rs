@@ -42,10 +42,10 @@ fn typed_keys_follow_the_keymap() -> Result<(), Box<dyn std::error::Error>> {
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(status.success(), "{status}\n{err}");
-    assert!(err.contains("repeat is not available yet"), "{err}");
-    assert!(err.contains("shuffle is not available yet"), "{err}");
+    assert!(!err.contains("repeat is not available yet"), "{err}");
+    assert!(!err.contains("shuffle is not available yet"), "{err}");
     assert!(err.contains("unknown key \"nope\""), "{err}");
-    for key in ["b", "s", "z", "x", "c", "v", "n", "p", "f", "r", "q"] {
+    for key in ["b", "s", "z", "x", "c", "v", "n", "p", "f", "r", "R", "S", "q"] {
         assert!(!err.contains(&format!("unknown key \"{key}\"")), "{key}\n{err}");
     }
     Ok(())

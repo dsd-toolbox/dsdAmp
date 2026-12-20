@@ -49,13 +49,17 @@ fuzz_target!(|data: &[u8]| {
     let channels = usize::from(info.channels).max(1);
     let _ = info.describe();
     let _ = info.duration();
-    // Not checked yet: that a source delivers no more frames than its header promised. A FLAC
-    // file whose STREAMINFO total is smaller than its frames delivers them all (#100).
-    let _ = drain(src.as_mut(), channels);
+    let got = drain(src.as_mut(), channels);
+    assert!(got <= info.frames, "source delivered {got} frames, header promised {}", info.frames);
     // Seek somewhere chosen by the input, then read on; a seek may fail but must not panic.
     let at = data.last().map_or(0, |&b| info.frames.saturating_mul(u64::from(b)) / 255);
     if let Ok(landed) = src.seek(at) {
         assert!(landed <= info.frames);
-        let _ = drain(src.as_mut(), channels);
+        let after = drain(src.as_mut(), channels);
+        assert!(
+            landed.saturating_add(after) <= info.frames,
+            "seek({landed}) + read({after}) exceeded {}",
+            info.frames
+        );
     }
 });

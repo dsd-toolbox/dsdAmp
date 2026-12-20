@@ -1,0 +1,13 @@
+# Template only. Not submitted to the winget package repository.
+# InstallerUrl and InstallerSha256 are placeholders. Point them at the signed
+# MSI, and drop -unsigned from the file name, before any submission.
+PackageIdentifier: DsdToolbox.DsdAmp
+PackageVersion: 0.0.0
+InstallerType: wix
+Scope: user
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://example.invalid/dsdamp-0.0.0-x86_64-windows-unsigned.msi
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+ManifestType: installer
+ManifestVersion: 1.6.0
