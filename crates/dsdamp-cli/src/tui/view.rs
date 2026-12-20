@@ -270,9 +270,17 @@ fn cursor_line(ui: &Ui, origin: u16, rows: usize) -> Option<u16> {
 fn queue_row(ui: &Ui, state: &State, index: usize, path: &std::path::Path) -> String {
     let current = if state.index == Some(index) { '>' } else { ' ' };
     let mark = if ui.marks.contains(&index) { '*' } else { ' ' };
-    let name =
-        path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-    format!("{current}{mark} {:3} {name}", index + 1)
+    if let Some(meta) = state.queue_meta.get(path) {
+        let label = match &meta.artist {
+            Some(a) if !a.is_empty() => format!("{a} - {}", meta.title),
+            _ => meta.title.clone(),
+        };
+        format!("{current}{mark} {:3} {label} ({})", index + 1, clock(meta.duration))
+    } else {
+        let name =
+            path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        format!("{current}{mark} {:3} {name}", index + 1)
+    }
 }
 
 fn dialog_lines(dialog: &Dialog, state: &State) -> Vec<String> {
@@ -459,7 +467,13 @@ fn status_word(status: Status) -> &'static str {
 
 fn track_line(state: &State) -> String {
     match &state.track {
-        Some(track) => format!("{}  {}", track.title, track.describe()),
+        Some(track) => {
+            let label = match &track.artist {
+                Some(a) if !a.is_empty() => format!("{a} - {}", track.title),
+                _ => track.title.clone(),
+            };
+            format!("{label}  {}", track.describe())
+        }
         None => "no track".to_string(),
     }
 }
@@ -640,5 +654,20 @@ mod tests {
         for line in &frame.lines {
             assert_eq!(columns(line), 12, "{line:?}");
         }
+    }
+
+    #[test]
+    fn queue_row_shows_meta_for_sacd_tracks() {
+        let mut state = sample();
+        let path = std::path::PathBuf::from("/music/disc.iso#sacd:stereo:1");
+        state.queue = vec![path.clone()];
+        state.queue_meta.insert(
+            path,
+            dsdamp_control::QueueMeta::new("Opening", Some("Soloist".to_owned()), Duration::from_secs(125)),
+        );
+        let mut ui = Ui::default();
+        let frame = draw(&mut ui, &state, &Visualiser::default(), 80, 24);
+        let row = frame.lines.iter().find(|line| line.contains("Soloist - Opening")).expect("sacd row");
+        assert!(row.contains("(2:05)"), "{row}");
     }
 }

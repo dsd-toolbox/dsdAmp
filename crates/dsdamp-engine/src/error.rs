@@ -10,6 +10,9 @@ pub enum Error {
     /// A file could not be opened.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// The read-ahead reader failed or stopped.
+    #[error("read-ahead: {0}")]
+    Feed(String),
     /// The file holds something this build can't play.
     #[error("unsupported: {0}")]
     Unsupported(String),

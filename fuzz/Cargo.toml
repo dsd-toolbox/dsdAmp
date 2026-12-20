@@ -15,6 +15,7 @@ libfuzzer-sys = "0.4"
 # Same pin as the workspace (Cargo.toml): the seed generator writes files with its writers.
 dsd2pcm = { version = "=0.2.1", default-features = false, features = ["flac"] }
 dsdamp-engine = { path = "../crates/dsdamp-engine" }
+dsdamp-control = { path = "../crates/dsdamp-control" }
 dsdamp-sink = { path = "../crates/dsdamp-sink" }
 dsdamp-netout = { path = "../crates/dsdamp-netout" }
 dsdamp-net = { path = "../crates/dsdamp-net" }
@@ -58,8 +59,29 @@ doc = false
 bench = false
 
 [[bin]]
+name = "slimproto_packet"
+path = "fuzz_targets/slimproto_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "airplay_reply"
+path = "fuzz_targets/airplay_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "resampler_rate"
 path = "fuzz_targets/resampler_rate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "control_remote"
+path = "fuzz_targets/control_remote.rs"
 test = false
 doc = false
 bench = false
@@ -72,8 +94,29 @@ doc = false
 bench = false
 
 [[bin]]
+name = "playlist_file"
+path = "fuzz_targets/playlist_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "source_read"
 path = "fuzz_targets/source_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sacd_iso"
+path = "fuzz_targets/sacd_iso.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mpd_line"
+path = "fuzz_targets/mpd_line.rs"
 test = false
 doc = false
 bench = false
