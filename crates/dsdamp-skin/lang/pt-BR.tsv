@@ -1,0 +1,429 @@
+# Gamp in pt-BR: English<TAB>translation, one per line. \n is a line break;
+# {} are filled in, in order ({0}, {1}… to change the order).
+VOLUME: {}%	VOLUME: {}%
+BALANCE: CENTER	BALANÇO: CENTRO
+BALANCE: {}% LEFT	BALANÇO: {}% ESQ.
+BALANCE: {}% RIGHT	BALANÇO: {}% DIR.
+STOPPED AFTER THE TRACK	PAROU APÓS A FAIXA
+CAN'T PLAY: {}	NÃO TOCA: {}
+STOP AFTER THIS TRACK: ON	PARAR APÓS ESTA FAIXA: SIM
+STOP AFTER THIS TRACK: OFF	PARAR APÓS ESTA FAIXA: NÃO
+SLEEP TIMER: {} MINUTES	TIMER: {} MINUTOS
+SLEEP TIMER: OFF	TIMER: DESLIGADO
+SLEEP TIMER: GOOD NIGHT	TIMER: BOA NOITE
+SEEK TO: {}/{} ({}%)	IR PARA: {}/{} ({}%)
+Internet Radio › Search	Rádio na internet › Buscar
+Generate HTML playlist	Gerar playlist em HTML
+Read extended info on selected files	Ler informações dos arquivos selecionados
+From file…	Do arquivo…
+HTML PLAYLIST: {} TRACKS	PLAYLIST HTML: {} FAIXAS
+COULDN'T WRITE {}: {}	NÃO GRAVOU {}: {}
+READ INFO ON {} FILE	INFO LIDA DE {} ARQUIVO
+READ INFO ON {} FILES	INFO LIDA DE {} ARQUIVOS
+SAVED PLAYLIST: {}	PLAYLIST SALVA: {}
+CAN'T SAVE: {}	NÃO SALVOU: {}
+Spectrum analyzer	Analisador de espectro
+Oscilloscope	Osciloscópio
+Off	Desligado
+Load skin…	Carregar skin…
+Skin Museum…	Skin Museum…
+Keep this skin	Manter esta skin
+Original skin (GAMP Classic)	Skin original (GAMP Classic)
+About Gamp…	Sobre o Gamp…
+Report a problem… ({})	Relatar um problema… ({})
+Report a problem…	Relatar um problema…
+Play file…	Tocar arquivo…
+Play folder…	Tocar pasta…
+Jump to file…	Ir para arquivo…
+File info…	Informações do arquivo…
+Main window	Janela principal
+Playlist editor	Editor de playlist
+Equalizer	Equalizador
+G-Drop visualizer	Visualizador G-Drop
+Media Library	Biblioteca de mídia
+Gather windows	Juntar janelas
+Options	Opções
+Always on top	Sempre visível
+Double size	Tamanho duplo
+Stop after current track	Parar após a faixa atual
+{} minutes	{} minutos
+Time elapsed	Tempo decorrido
+Time remaining	Tempo restante
+Language	Idioma (Language)
+Same as the system	Igual ao sistema
+Playback	Reprodução
+Previous	Anterior
+Pause	Pausar
+Stop	Parar
+Next	Próxima
+Back 5 seconds	Voltar 5 segundos
+Left	Esquerda
+Forward 5 seconds	Avançar 5 segundos
+Right	Direita
+Repeat	Repetir
+Shuffle	Aleatório
+Visualization	Visualização
+Update to Gamp {}…	Atualizar para o Gamp {}…
+Check for updates…	Procurar atualizações…
+Exit	Sair
+Sleep timer ({} min left)	Timer ({} min restantes)
+Sleep timer	Timer para dormir
+Flat (reset)	Plano (redefinir)
+Load	Carregar
+Save…	Salvar…
+Reset	Redefinir
+NOT AN EQUALIZER PRESET FILE	NÃO É UM PRESET DE EQUALIZADOR
+PRESET: {}	PRESET: {}
+ADDED {} PRESETS	{} PRESETS ADICIONADOS
+SAVED PRESET: {}	PRESET SALVO: {}
+COULDN'T SAVE THE PRESET: {}	NÃO SALVOU O PRESET: {}
+REPORT: FILL IN WHAT HAPPENED IN YOUR BROWSER	RELATO: PREENCHA O QUE HOUVE NO NAVEGADOR
+SKIN: ORIGINAL	SKIN: ORIGINAL
+SKIN KEPT IN THE SKINS MENU	SKIN GUARDADA NO MENU SKINS
+Gamp Equalizer	Equalizador do Gamp
+Gamp Playlist	Playlist do Gamp
+Gamp Media Library	Biblioteca de mídia do Gamp
+Gamp Jump to File	Gamp: ir para arquivo
+Gamp File Info	Gamp: informações do arquivo
+SEEKING...	BUSCANDO POSIÇÃO...
+SIZE: {}%	TAMANHO: {}%
+Normal (100%)	Normal (100%)
+CAN'T OPEN: {}	NÃO ABRE: {}
+Double (200%)	Duplo (200%)
+EMPTY PLAYLIST	PLAYLIST VAZIA
+NOT A SKIN: {}	NÃO É SKIN: {}
+Open files	Abrir arquivos
+Audio and playlists	Áudio e playlists
+Winamp skins	Skins do Winamp
+Save playlist	Salvar playlist
+M3U playlist	Playlist M3U
+My playlist	Minha playlist
+Save equalizer preset	Salvar preset do equalizador
+Winamp EQ preset	Preset de EQ do Winamp
+My preset	Meu preset
+A new Gamp is out	Saiu um novo Gamp
+Update now	Atualizar agora
+Later	Depois
+G-DROP: CYCLES PRESETS	G-DROP: ALTERNA PRESETS
+G-DROP: STAYS ON THIS PRESET	G-DROP: FICA NESTE PRESET
+Leave full screen (Esc)	Sair da tela cheia (Esc)
+Full screen (F)	Tela cheia (F)
+Next preset (Space)	Próximo preset (Space)
+Previous preset (←)	Preset anterior (←)
+Random preset (H)	Preset aleatório (H)
+Presets	Presets
+Cycle presets (R)	Alternar presets (R)
+Year	Ano
+Track	Faixa
+Comment	Comentário
+NOTHING TO SHOW	NADA PARA MOSTRAR
+Source	Origem
+Internet stream	Transmissão da internet
+Network track	Faixa da rede
+Can't save: {}	Não foi possível salvar: {}
+{} channels	{} canais
+Size	Tamanho
+Type part of a title	Digite parte de um título
+{} of {}	{} de {}
+Music folders and network drives	Pastas de música e unidades de rede
+No folders yet.	Nenhuma pasta ainda.
+Search	Buscar
+Remove	Remover
+Scanning… {} files, {} tracks	Examinando… {} arquivos, {} faixas
+{} tracks	{} faixas
+Add folder…	Adicionar pasta…
+Rescan	Reexaminar
+Add path	Adicionar caminho
+Connect to share	Conectar ao compartilhamento
+Media servers (at home or over the internet)	Servidores de mídia (em casa ou pela internet)
+Plex, Jellyfin, Navidrome and other Subsonic servers, Synology Audio Station, WebDAV and Nextcloud. DLNA servers on your network appear by themselves.	Plex, Jellyfin, Navidrome e outros servidores Subsonic, Synology Audio Station, WebDAV e Nextcloud. Servidores DLNA da sua rede aparecem sozinhos.
+Sign in with Plex	Entrar com o Plex
+Adds every Plex server on your account.	Adiciona todos os servidores Plex da sua conta.
+Type: {} ›	Tipo: {} ›
+Accept a self-signed certificate	Aceitar certificado autoassinado
+Add server	Adicionar servidor
+Search the network again	Buscar na rede de novo
+Dropbox, Google Drive and OneDrive	Dropbox, Google Drive e OneDrive
+Disconnect	Desconectar
+Install the Dropbox, Google Drive or OneDrive app and sign in: its folder shows up under Network & Cloud by itself. Songs download as you play them.	Instale o app do Dropbox, Google Drive ou OneDrive e entre na conta: a pasta dele aparece sozinha em Rede e nuvem. As músicas são baixadas conforme você toca.
+Get Dropbox	Baixar o Dropbox
+Look again	Procurar de novo
+None on this computer yet	Nenhum neste computador ainda
+Found: {}	Encontrado: {}
+Spotify (Premium)	Spotify (Premium)
+Sign in once in your web browser. Your Liked Songs, playlists and search then show here, and songs play through Gamp's equalizer and visualizers.	Entre uma vez no navegador. Suas músicas curtidas, playlists e a busca aparecem aqui, e as músicas tocam pelo equalizador e visualizadores do Gamp.
+Disconnect Spotify	Desconectar o Spotify
+Connect Spotify	Conectar o Spotify
+Connected	Conectado
+Not connected	Não conectado
+No account needed: search SoundCloud, or paste any track, playlist or artist link into Search. For your likes and playlists, add your profile's address (they need to be public).	Não precisa de conta: busque no SoundCloud ou cole qualquer link de faixa, playlist ou artista em Buscar. Para suas curtidas e playlists, adicione o endereço do seu perfil (elas precisam ser públicas).
+Save	Salvar
+Internet radio, podcasts and the Internet Archive	Rádio na internet, podcasts e o Internet Archive
+Nothing to set up: they're under Internet. Paste any stream address into Internet Radio › Search to play it.	Nada a configurar: estão em Internet. Cole qualquer endereço de transmissão em Rádio na internet › Buscar para tocar.
+Skins	Skins
+Local Media › Audio	Mídia local › Áudio
+Scanning…	Examinando…
+Connecting. Then add the share's folder.	Conectando. Depois adicione a pasta do compartilhamento.
+Connecting…	Conectando…
+Looking for DLNA servers…	Procurando servidores DLNA…
+SKIN: {}	SKIN: {}
+Connect…	Conectar…
+Local Media	Mídia local
+Network & Cloud	Rede e nuvem
+Media servers	Servidores de mídia
+Add a server…	Adicionar servidor…
+Internet	Internet
+Settings	Configurações
+Type a station or genre, or paste a stream address	Digite uma estação ou gênero, ou cole um endereço de transmissão
+Type a podcast name, or paste a feed address	Digite o nome de um podcast, ou cole o endereço do feed
+Paste a SoundCloud link (track, playlist or artist), or search	Cole um link do SoundCloud (faixa, playlist ou artista), ou busque
+Search Spotify: songs, artists, your playlists	Buscar no Spotify: músicas, artistas, suas playlists
+Search the Skin Museum: a band, a game, a colour, a name	Buscar no Skin Museum: uma banda, um jogo, uma cor, um nome
+Type and press Enter to search	Digite e tecle Enter para buscar
+Loading…	Carregando…
+Artist	Artista
+Genre	Gênero
+Album	Álbum
+Format	Formato
+Length	Duração
+Items	Itens
+Posted	Publicado
+Plays	Plays
+Likes	Curtidas
+Skin	Skin
+File	Arquivo
+Name	Nome
+Station	Estação
+Title	Título
+Use skin	Usar skin
+Surprise me	Me surpreenda
+Original skin	Skin original
+Play	Tocar
+Enqueue	Enfileirar
+Play all	Tocar tudo
+scanning… {} files	examinando… {} arquivos
+{} items	{} itens
+Jellyfin or Emby	Jellyfin ou Emby
+Synology Audio Station	Synology Audio Station
+Plex (address and token)	Plex (endereço e token)
+{} (preview)	{} (prévia)
+Open it to play what's inside.	Abra para tocar o que tem dentro.
+Add to playlist (Shift+Enter)	Adicionar à playlist (Shift+Enter)
+Latest from {}	Novidades de {}
+FETCHING SKIN…	BAIXANDO SKIN…
+Skin Museum › Most popular	Skin Museum › Mais populares
+SoundCloud › Search	SoundCloud › Buscar
+Select some tracks first.	Selecione algumas faixas primeiro.
+Select a skin first.	Selecione uma skin primeiro.
+Select something first.	Selecione algo primeiro.
+Name (optional)	Nome (opcional)
+User name	Nome de usuário
+Loading	Carregando
+Searching	Buscando
+Connecting	Conectando
+Scanning	Examinando
+Password	Senha
+Two-step code (if you use one)	Código de duas etapas (se usar)
+Or type a path	Ou digite um caminho
+Searching…	Buscando…
+Sort list by title	Ordenar por título
+Sort list by filename	Ordenar por nome do arquivo
+Sort list by path and filename	Ordenar por caminho e nome do arquivo
+Reverse list	Inverter lista
+Randomize list	Embaralhar lista
+What's new:	Novidades:
+Gamp {} is out (you have {}). Update now? Gamp closes, updates and opens again.	Saiu o Gamp {} (você tem o {}). Atualizar agora? O Gamp fecha, atualiza e abre de novo.
+GAMP {} IS OUT - RIGHT-CLICK › UPDATE	GAMP {} SAIU - BOTÃO DIREITO › ATUALIZAR
+GAMP {} IS UP TO DATE	GAMP {} ESTÁ ATUALIZADO
+CAN'T CHECK FOR UPDATES: {}	NÃO VERIFICOU ATUALIZAÇÕES: {}
+DOWNLOADING UPDATE {}%	BAIXANDO ATUALIZAÇÃO {}%
+Add folders in Settings › Music folders.	Adicione pastas em Configurações › Pastas de música.
+Files	Arquivos
+Playlists	Playlists
+Liked Songs	Músicas curtidas
+Skin Museum	Skin Museum
+Most popular	Mais populares
+No folders or music here.	Nenhuma pasta ou música aqui.
+That cloud folder isn't on this computer any more	Essa pasta da nuvem não está mais neste computador
+From the Winamp Skin Museum, skins.webamp.org	Do Winamp Skin Museum, skins.webamp.org
+SoundCloud only allows a 30-second preview of this track	O SoundCloud só permite uma prévia de 30 segundos desta faixa
+That link isn't a SoundCloud track, playlist or artist	Esse link não é uma faixa, playlist ou artista do SoundCloud
+No such SoundCloud profile	Esse perfil do SoundCloud não existe
+SoundCloud only plays this on soundcloud.com	O SoundCloud só toca isto em soundcloud.com
+SoundCloud has no stream for this track	O SoundCloud não tem transmissão para esta faixa
+SoundCloud changed its web player; Gamp needs an update to play links	O SoundCloud mudou o player da web; o Gamp precisa de uma atualização para tocar links
+SoundCloud doesn't have that (or it's private)	O SoundCloud não tem isso (ou é privado)
+SoundCloud refused	O SoundCloud recusou
+No playable audio in this item.	Nenhum áudio reproduzível neste item.
+Nothing here.	Nada aqui.
+Your Dropbox app needs the files.metadata.read and files.content.read permissions (Permissions tab), then connect again	Seu app do Dropbox precisa das permissões files.metadata.read e files.content.read (aba Permissions); depois conecte de novo
+Paste your Dropbox app key in Settings first	Cole a chave do seu app do Dropbox em Configurações primeiro
+This Dropbox sign-in expired. Try again.	Este login do Dropbox expirou. Tente de novo.
+Mark songs or albums as favourites on your server to see them here.	Marque músicas ou álbuns como favoritos no seu servidor para vê-los aqui.
+Wrong user name or password	Usuário ou senha incorretos
+The server didn't sign you in	O servidor não fez seu login
+Type the server's address	Digite o endereço do servidor
+That kind of source is added another way	Esse tipo de origem é adicionado de outro jeito
+Starred	Com estrela
+Recently Added	Adicionados recentemente
+Artists	Artistas
+Favorites	Favoritos
+All Songs	Todas as músicas
+Albums	Álbuns
+Folders	Pastas
+Browse	Navegar
+Top Stations	Estações mais ouvidas
+Genres	Gêneros
+Countries	Países
+Subscriptions	Inscrições
+Top Podcasts	Podcasts mais ouvidos
+Live Music Archive	Live Music Archive
+78 RPM Records	Discos de 78 RPM
+Netlabels	Netlabels
+Old Time Radio	Rádio antiga
+Select something first	Selecione algo primeiro
+Nothing to do here	Nada a fazer aqui
+it refused (sign in again in Settings)	recusou (entre de novo em Configurações)
+Internet Radio	Rádio na internet
+Podcasts	Podcasts
+Internet Archive	Internet Archive
+No host in the stream address	Sem host no endereço da transmissão
+The station took too long to answer	A estação demorou demais para responder
+The station sent no audio	A estação não enviou áudio
+Signed in, but this Plex account has no servers	Login feito, mas esta conta do Plex não tem servidores
+Use Sign in with Plex, or put your X-Plex-Token in the password box	Use Entrar com o Plex, ou coloque seu X-Plex-Token no campo de senha
+plex.tv didn't start a sign-in	O plex.tv não iniciou um login
+This Plex sign-in expired. Try again.	Este login do Plex expirou. Tente de novo.
+Plex didn't finish the sign-in	O Plex não concluiu o login
+Unsubscribe	Cancelar inscrição
+Search for a podcast (or paste its feed address), select it and press Subscribe.	Busque um podcast (ou cole o endereço do feed), selecione-o e clique em Inscrever-se.
+Subscribe	Inscrever-se
+This podcast has no episodes to play.	Este podcast não tem episódios para tocar.
+That playlist lists no streams	Essa playlist não lista transmissões
+No radio directory	Sem diretório de rádio
+Select stations anywhere in Internet Radio and press Add to Favorites. You can also paste a stream address into Search.	Selecione estações em qualquer lugar de Rádio na internet e clique em Adicionar aos favoritos. Você também pode colar um endereço de transmissão em Buscar.
+Add to Favorites	Adicionar aos favoritos
+Type your user name	Digite seu nome de usuário
+Star songs or albums on your server to see them here.	Marque músicas ou álbuns com estrela no seu servidor para vê-los aqui.
+Type your DSM user name	Digite seu nome de usuário do DSM
+wrong user name or password	usuário ou senha incorretos
+this account is disabled	esta conta está desativada
+this account can't use Audio Station	esta conta não pode usar o Audio Station
+type your two-step code too (it's asked for once)	digite também seu código de duas etapas (é pedido uma vez)
+that two-step code didn't work	esse código de duas etapas não funcionou
+this address is blocked by the NAS after too many tries	este endereço foi bloqueado pelo NAS após muitas tentativas
+Audio Station isn't installed on this NAS	O Audio Station não está instalado neste NAS
+Audio Station isn't installed on this NAS (Package Center › Audio Station)	O Audio Station não está instalado neste NAS (Central de Pacotes › Audio Station)
+No folders or music files here.	Nenhuma pasta ou arquivo de música aqui.
+This Spotify sign-in expired. Try again.	Este login do Spotify expirou. Tente de novo.
+Connect Spotify in Settings.	Conecte o Spotify em Configurações.
+Copy	Copiar
+Cancel	Cancelar
+File Info	Info do arquivo
+Close	Fechar
+Jump to File	Ir para arquivo
+‹ Back	‹ Voltar
+Copied	Copiado
+Saved	Salvo
+mono	mono
+stereo	estéreo
+Audio	Áudio
+Add a music folder	Adicionar uma pasta de música
+DOWNLOADING UPDATE…	BAIXANDO ATUALIZAÇÃO…
+GAMP {} DIDN'T INSTALL	GAMP {} NÃO FOI INSTALADO
+OPENED GAMP {} IN YOUR SOFTWARE INSTALLER	GAMP {} ABERTO NO INSTALADOR
+OPENED THE DOWNLOAD PAGE	PÁGINA DE DOWNLOAD ABERTA
+Open a folder	Abrir uma pasta
+UPDATE FAILED ({})	ATUALIZAÇÃO FALHOU ({})
+Winamp EQ presets	Presets de EQ do Winamp
+{} - OPENED THE DOWNLOAD PAGE	{} - PÁGINA DE DOWNLOAD ABERTA
+Your profile: soundcloud.com/you	Seu perfil: soundcloud.com/voce
+Add any folder. Network drives work once mounted in Finder (Go › Connect to Server, or use Connect below); they appear under /Volumes.	Adicione qualquer pasta. Unidades de rede funcionam depois de conectadas no Finder (Ir › Conectar ao Servidor, ou use Conectar abaixo); elas aparecem em /Volumes.
+Add any folder, a mapped drive, or a \\server\share path.	Adicione qualquer pasta, uma unidade mapeada ou um caminho \\servidor\compartilhamento.
+Add any folder, including network shares mounted under /mnt or /media.	Adicione qualquer pasta, incluindo compartilhamentos de rede montados em /mnt ou /media.
+Finder is connecting. Then Add folder… › /Volumes.	O Finder está conectando. Depois, Adicionar pasta… › /Volumes.
+QuickConnect ID, or http://diskstation:5000	ID do QuickConnect ou http://diskstation:5000
+GAMP IN YOUR BROWSER: DROP MUSIC FILES OR A WINAMP SKIN HERE, OR PRESS EJECT	GAMP NO NAVEGADOR: SOLTE AQUI ARQUIVOS DE MÚSICA OU UMA SKIN DO WINAMP, OU APERTE EJETAR
+THAT ONE IS IN THE DESKTOP APP	ISSO ESTÁ NO APP PARA COMPUTADOR
+CAN'T PLAY THAT FILE IN A BROWSER	O NAVEGADOR NÃO TOCA ESSE ARQUIVO
+THAT ISN'T A WINAMP SKIN	NÃO É UMA SKIN DO WINAMP
+NEW SKIN ON	SKIN NOVA ATIVA
+Remove from Favorites	Remover dos Favoritos
+Right-click anything in the library and choose Add to Favorites.	Clique com o botão direito em qualquer item da biblioteca e escolha Adicionar aos favoritos.
+Internet radio, podcasts, the Internet Archive and Audius	Rádio na internet, podcasts, o Internet Archive e o Audius
+Trending	Em alta
+Underground Trending	Em alta no underground
+Search again	Buscar de novo
+More	Mais
+Donate…	Doar…
+Donate	Doar
+Hide this	Ocultar isto
+Help…	Ajuda…
+Delete my data…	Excluir meus dados…
+Delete my data	Excluir meus dados
+Delete	Excluir
+Usage and problem reports	Relatórios de uso e de problemas
+To make Gamp better, it counts each time it opens (with its version, your system and language) and sends a short report when something goes wrong: the error message, Gamp's version and your system. Never your music, file names, accounts or addresses, and nothing that says who sent it. Problem reports are kept for 30 days.	Para melhorar, o Gamp conta cada vez que abre (com a versão, seu sistema e idioma) e envia um breve relatório quando algo dá errado: a mensagem de erro, a versão do Gamp e seu sistema. Nunca suas músicas, nomes de arquivos, contas ou endereços, nem nada que diga quem enviou. Relatórios de problemas ficam guardados por 30 dias.
+Options › Help improve Gamp: send usage and problem reports turns this off, and Options › Delete my data… erases what Gamp keeps on this computer.	Opções › Ajude a melhorar o Gamp: enviar relatórios de uso e de problemas desliga isso, e Opções › Excluir meus dados… exclui o que o Gamp guarda neste computador.
+Got it	Entendi
+Turn off	Desligar
+Help improve Gamp: send usage and problem reports	Ajude a melhorar o Gamp: enviar relatórios de uso e de problemas
+Gamp will forget everything on this computer: settings, sign-ins, playlists and skins, then close. This can't be undone.	O Gamp vai esquecer tudo neste computador: configurações, logins, playlists e skins, e depois fechar. Isso não pode ser desfeito.
+ListenBrainz: {}	ListenBrainz: {}
+Last.fm: {}	Last.fm: {}
+Approve Gamp on the Last.fm page, then press Finish sign-in.	Autorize o Gamp na página do Last.fm e depois clique em Concluir login.
+ListenBrainz: signed in as {}	ListenBrainz: conectado como {}
+Last.fm: signed in as {}	Last.fm: conectado como {}
+{} seconds	{} segundos
+Level {} dB	Nível {} dB
+CROSSFADE: OFF	TRANSICAO: DESLIGADA
+SPEED: {}X	VELOCIDADE: {}X
+CROSSFADE: {} SECONDS	TRANSICAO: {} SEGUNDOS
+REPLAYGAIN LEVEL: {} DB	NIVEL REPLAYGAIN: {} DB
+REPLAYGAIN: OFF	REPLAYGAIN: DESLIGADO
+REPLAYGAIN: TRACK	REPLAYGAIN: FAIXA
+REPLAYGAIN: ALBUM	REPLAYGAIN: ALBUM
+Crossfade	Transição suave
+ReplayGain	ReplayGain
+Back 30 seconds	Voltar 30 segundos
+Forward 30 seconds	Avançar 30 segundos
+Speed (podcasts and audiobooks)	Velocidade (podcasts e audiolivros)
+Show what's playing in Discord	Mostrar no Discord o que está tocando
+Audiobooks	Audiolivros
+Audiobooks show here: .m4b files, and books in a folder named Audiobooks or tagged Audiobook.	Os audiolivros aparecem aqui: arquivos .m4b e livros em uma pasta chamada Audiobooks ou com o gênero Audiobook.
+Scrobbling	Scrobbling
+Send what you listen to ListenBrainz or Last.fm (music only: not radio, podcasts or audiobooks).	Envie o que você ouve ao ListenBrainz ou ao Last.fm (só música: sem rádio, podcasts ou audiolivros).
+ListenBrainz user token	Token de usuário do ListenBrainz
+Finish sign-in	Concluir login
+Start again	Começar de novo
+Connect Last.fm	Conectar Last.fm
+Connect	Conectar
+Paste your ListenBrainz user token first.	Cole primeiro seu token de usuário do ListenBrainz.
+ListenBrainz didn't accept that token.	O ListenBrainz não aceitou esse token.
+Sign in to Last.fm again.	Entre de novo no Last.fm.
+Approve Gamp on the Last.fm page first, then try again.	Autorize primeiro o Gamp na página do Last.fm e tente de novo.
+Last.fm isn't available in this build of Gamp.	O Last.fm não está disponível nesta versão do Gamp.
+Windows	Janelas
+None	Nenhum
+Find a command	Procurar um comando
+Reset all to defaults	Restaurar tudo
+Change	Alterar
+Clear	Limpar
+Click Change, then press the new keys (Esc cancels). The keyboard's and headphones' media keys always work.	Clique em Alterar e pressione as novas teclas (Esc cancela). As teclas de mídia do teclado e dos fones sempre funcionam.
+{}: press the new keys…	{}: pressione as novas teclas…
+{} is used by {}.	{} já é usado por {}.
+Use it here instead	Usar aqui
+{} belongs to the system. Try another.	{} é do sistema. Tente outra.
+Keyboard shortcuts	Atalhos de teclado
+Keyboard shortcuts…	Atalhos de teclado…
+Play / Pause	Reproduzir / Pausar
+Fade out and stop	Esmaecer e parar
+Volume up	Aumentar volume
+Volume down	Diminuir volume
+Bigger	Maior
+Smaller	Menor
+Normal size	Tamanho normal
+Time elapsed / remaining	Tempo decorrido / restante
+Let AI assistants control Gamp	Permitir que assistentes de IA controlem o Gamp
+Update Gamp	Atualizar Gamp
+Update	Atualizar

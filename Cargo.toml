@@ -12,6 +12,7 @@ members = [
     "crates/dsdamp-net",
     "crates/dsdamp-endpoint",
     "crates/dsdamp-cli",
+    "crates/dsdamp-skin",
     "crates/dsdamp-quality",
     "crates/dsdamp",
 ]
@@ -48,6 +49,13 @@ libflac-sys = { version = "0.3.4", default-features = false, features = ["build-
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 serde_json = "1"
 mdns-sd = { version = "0.23.1", default-features = false }
+# Skins (dsdamp-skin): BMP/PNG sheets in zip archives (read by its own bounded reader), text.
+image = { version = "0.25.9", default-features = false, features = ["bmp", "png"] }
+# Same release as png (image) uses, so the tree keeps one.
+miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
+serde = { version = "1.0.230", features = ["derive"] }
+skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
+ab_glyph_rasterizer = "0.1.10"
 
 [workspace.lints.rust]
 missing_debug_implementations = "warn"
