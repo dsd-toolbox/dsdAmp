@@ -69,8 +69,10 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   `Cancelled` variant; cancellation is a caller-owned `Arc<AtomicBool>`.
 - Every change goes through a pull request: the `main` ruleset requires the CI checks and a
   branch up to date with `main`. `unsafe`, parsers, untrusted input, workflows and release
-  paths get a security review first. Every change updates README, docs and CHANGELOG where
-  needed. Major decisions get a row in docs/design.md and in the toolbox's DECISIONS.md.
+  paths get a security review first. Every change updates README and docs where needed and
+  adds a changelog fragment, `changelog.d/<issue>.<section>.md` (changelog.d/README.md),
+  instead of editing `CHANGELOG.md`; only the release pull request folds the fragments in
+  (`.github/scripts/changelog.py fold`). CI fails a code change without a fragment. Major decisions get a row in docs/design.md and in the toolbox's DECISIONS.md.
 
 ## Working an issue: agent identifiers
 

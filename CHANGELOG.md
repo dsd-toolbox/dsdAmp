@@ -5,6 +5,8 @@ All notable changes to this project are documented here. The format follows
 [semantic versioning](https://semver.org/). Output is deterministic within a release (the
 same version, input and settings give the same bytes on every platform and build profile);
 every change to output is listed here with its measured effect.
+Entries for changes not yet released are fragments in [changelog.d/](changelog.d/README.md)
+until the release pull request folds them in.
 
 ## Unreleased
 
