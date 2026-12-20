@@ -101,6 +101,24 @@ The two-hour stereo DSD256 run over gigabit, on aarch64 hardware, is
 the capture path. `--alsa` needs the same ALSA development files as the system output, and it
 is Linux only.
 
+### The skinned window
+
+The classic main, equalizer and playlist windows, docked in one window:
+
+<!-- docs-run: skip="opens a window" -->
+```sh
+cargo run --release -p dsdamp -- "01 - Track.dsf" "02 - Track.flac"
+cargo run --release -p dsdamp -- --skin MySkin.wsz --zoom 1 --output sonos --device "Living Room"
+```
+
+It takes the same `--output` and `--device` as `dsdamp-cli`. Drop files on the window to play
+them. Play, pause, stop, previous, next and the position bar work; the title bar moves the
+window, and the EQ and PL buttons and the shade buttons open, close and roll up the windows.
+Volume, balance, shuffle, repeat, the equalizer and playlist editing wait for the control API
+(#114); until then they say so. `--skin` loads a classic `.wsz` skin, and `--zoom` sets the
+size (2, Winamp's double size, by default). Playlist text uses the system's Liberation Sans,
+Arial or DejaVu Sans. On Linux it runs on Wayland or X11, loading their libraries at run time.
+
 ## Documentation
 
 - [Design and decisions](docs/design.md): the crates, the architecture and each decision with its reason

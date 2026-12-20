@@ -431,3 +431,31 @@ consumption edge case, neither on the one-shot inflate with a limit used here.
 ### serde and serde_json
 
 Already in the tree (the network outputs). Used once, to parse the compiled-in sprite table.
+
+## GUI crates (dsdamp)
+
+Checked on 19 December 2026 for the skinned window (#15). Program-only dependencies of
+`dsdamp` (GPL-3.0-or-later). `make deny` passed with new `skip` entries in `deny-programs.toml`,
+each naming the winit 0.30 platform crate that pulls in the older release.
+
+### winit 0.30.13
+
+**Verdict: adopt.** Apache-2.0. The standard Rust windowing crate (rust-windowing). 0.30.13 is
+the newest release within the workspace MSRV; the 0.31 betas need Rust 1.86 to 1.88. The
+tracker is large and busy: 549 open issues (the oldest from 2016), 183 labelled bugs, 41 pull
+requests merged since 1 October 2026. Open crash reports are platform-specific (mostly macOS,
+iOS and Wayland compositors); none touches the plain undecorated window used here. Default
+features are off: X11 and Wayland, loaded at run time, and no client-side decoration crate
+(`sctk-adwaita` would bring ttf-parser, which is unmaintained).
+
+### softbuffer 0.4.8
+
+**Verdict: adopt.** MIT OR Apache-2.0, rust-windowing. Shows a CPU-drawn pixel buffer in a
+winit window, which is all the skin renderer needs. 22 open issues, the oldest a 2022 colour
+space request; quiet since its December 2025 release. X11 and Wayland only, loaded at run time.
+
+### Not used yet
+
+tiny-skia (named in docs/design.md) is not needed: `dsdamp-skin` draws every pixel itself.
+rfd (native file pickers) waits for its own pull request: its Linux backends bring either
+GTK 3 development files at build time or an async D-Bus stack, and both need vetting first.
