@@ -9,10 +9,18 @@
 //!
 //! The PCM path of the listenable prototype is [`pcm`]: an interleaved `f32` stream fed through
 //! a lock-free ring, and [`pcm::NullSink`], which plays into nothing for tests and headless runs.
+//! On Linux, the `alsa` module opens one named playback device for the network endpoint.
+//! [`reserve`] decides whether an owner released that device, and [`quirk`] is the text for a
+//! USB DAC missing from the kernel's DSD table. Native DSD in the player and a D-Bus
+//! reservation call are not here yet.
 
+#[cfg(target_os = "linux")]
+pub mod alsa;
 pub mod dsd;
 pub mod error;
 pub mod pcm;
+pub mod quirk;
+pub mod reserve;
 #[cfg(feature = "cpal")]
 pub mod system;
 

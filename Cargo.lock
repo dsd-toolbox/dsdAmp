@@ -657,6 +657,7 @@ version = "0.1.0-beta.1"
 dependencies = [
  "alsa",
  "dsdamp-net",
+ "dsdamp-sink",
  "thiserror 2.0.21",
 ]
 
@@ -711,6 +712,7 @@ dependencies = [
 name = "dsdamp-sink"
 version = "0.1.0-beta.1"
 dependencies = [
+ "alsa",
  "cpal",
  "rtrb",
  "thiserror 2.0.21",

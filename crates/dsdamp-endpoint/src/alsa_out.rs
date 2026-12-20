@@ -1,10 +1,11 @@
 //! ALSA playback. Linux only. Silence for a short period is `0x69` and stays on the device.
+//!
+//! Opening and writing the PCM goes through `dsdamp-sink`. This file maps the endpoint's
+//! packing onto that opener and pads a short period with `0x69`.
 
-use std::io::ErrorKind;
-
-use alsa::pcm::{Access, Format, HwParams, PCM};
-use alsa::{Direction, ValueOr};
+use alsa::pcm::{Access, Format, HwParams};
 use dsdamp_net::{AudioOut, Caps, Error, OpenOut, Packing, RATES, Result, StreamFormat};
+use dsdamp_sink::alsa::{StreamHw, Writer, open_device};
 
 /// Opens `device` once the player hello is accepted.
 #[derive(Debug)]
@@ -28,36 +29,25 @@ impl OpenOut for AlsaOpen {
 }
 
 struct AlsaOut {
-    pcm: PCM,
-    stride: usize,
+    writer: Writer,
     buf: Vec<u8>,
 }
 
 impl AlsaOut {
     fn open(device: &str, format: &StreamFormat, period: usize) -> Result<Self> {
-        let pcm = open_pcm(device)?;
-        let params = HwParams::any(&pcm).map_err(dev)?;
-        params.set_rate_resample(false).map_err(dev)?;
-        params.set_access(Access::RWInterleaved).map_err(dev)?;
-        params.set_format(alsa_format(format.packing())).map_err(dev)?;
-        params.set_channels(u32::from(format.channels())).map_err(dev)?;
-        let rate = format.alsa_rate();
-        params.set_rate(rate, ValueOr::Nearest).map_err(dev)?;
-        if params.get_rate().map_err(dev)? != rate {
-            return Err(Error::Device(format!("ALSA cannot use rate {rate}")));
-        }
         let stride = format.stride();
-        if stride == 0 || period % stride != 0 {
-            return Err(Error::Device("period is not a whole number of frames".to_owned()));
-        }
-        let frames = alsa::pcm::Frames::try_from(period / stride)
-            .map_err(|_| Error::Device("period does not fit an ALSA frame count".to_owned()))?;
-        params.set_period_size_near(frames, ValueOr::Nearest).map_err(dev)?;
-        params.set_buffer_size_near(frames.saturating_mul(4)).map_err(dev)?;
-        pcm.hw_params(&params).map_err(dev)?;
-        drop(params);
-        pcm.prepare().map_err(dev)?;
-        Ok(Self { pcm, stride, buf: vec![0x69; period] })
+        let writer = Writer::open(
+            device,
+            StreamHw {
+                format: alsa_format(format.packing()),
+                channels: u32::from(format.channels()),
+                rate: format.alsa_rate(),
+                period_bytes: period,
+                stride,
+            },
+        )
+        .map_err(sink_err)?;
+        Ok(Self { writer, buf: vec![0x69; period] })
     }
 }
 
@@ -68,24 +58,20 @@ impl AudioOut for AlsaOut {
         }
         self.buf[..audio.len()].copy_from_slice(audio);
         self.buf[audio.len()..].fill(0x69);
-        write_period(&self.pcm, &self.buf, self.stride)
+        self.writer.write(&self.buf).map_err(sink_err)
     }
 
     fn abort(&mut self) -> Result<()> {
-        let _ = self.pcm.drop();
-        Ok(())
+        self.writer.abort().map_err(sink_err)
     }
 
     fn finish(&mut self) -> Result<()> {
-        if self.pcm.drain().is_err() {
-            let _ = self.pcm.drop();
-        }
-        Ok(())
+        self.writer.finish().map_err(sink_err)
     }
 }
 
 fn probe(device: &str) -> Result<Caps> {
-    let pcm = open_pcm(device)?;
+    let pcm = open_device(device).map_err(sink_err)?;
     let params = HwParams::any(&pcm).map_err(dev)?;
     let _ = params.set_access(Access::RWInterleaved);
     let mut packing_mask = 0u8;
@@ -117,49 +103,6 @@ fn probe(device: &str) -> Result<Caps> {
     Ok(Caps { packing_mask, rate_mask, channels_max })
 }
 
-fn open_pcm(device: &str) -> Result<PCM> {
-    if device.is_empty() || device.as_bytes().contains(&0) {
-        return Err(Error::Device("invalid ALSA device name".to_owned()));
-    }
-    PCM::new(device, Direction::Playback, false).map_err(dev)
-}
-
-fn write_period(pcm: &PCM, buf: &[u8], stride: usize) -> Result<bool> {
-    let mut off = 0;
-    let mut fault = false;
-    let mut recovered = false;
-    while off < buf.len() {
-        let wrote = {
-            let io = pcm.io_bytes();
-            io.writei(&buf[off..])
-        };
-        match wrote {
-            Ok(0) => return Err(Error::Device("ALSA write returned no frames".to_owned())),
-            Ok(frames) => {
-                let bytes = frames
-                    .checked_mul(stride)
-                    .ok_or_else(|| Error::Device("ALSA frame count overflowed".to_owned()))?;
-                if bytes == 0 || bytes > buf.len() - off {
-                    return Err(Error::Device("ALSA wrote an unexpected frame count".to_owned()));
-                }
-                off += bytes;
-            }
-            Err(err) if is_xrun(&err) && !recovered => {
-                pcm.prepare().map_err(dev)?;
-                recovered = true;
-                fault = true;
-                off = 0;
-            }
-            Err(err) => return Err(dev(err)),
-        }
-    }
-    Ok(fault)
-}
-
-fn is_xrun(err: &alsa::Error) -> bool {
-    std::io::Error::from_raw_os_error(err.errno()).kind() == ErrorKind::BrokenPipe
-}
-
 fn alsa_format(packing: Packing) -> Format {
     match packing {
         Packing::U8 => Format::DSDU8,
@@ -171,6 +114,10 @@ fn alsa_format(packing: Packing) -> Format {
 }
 
 fn dev(err: alsa::Error) -> Error {
+    Error::Device(err.to_string())
+}
+
+fn sink_err(err: dsdamp_sink::Error) -> Error {
     Error::Device(err.to_string())
 }
 
