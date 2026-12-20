@@ -20,6 +20,6 @@ fuzz_target!(|data: &[u8]| {
         let _ = attribute(tag, "UUID");
     }
     let _ = parse_description(s, "h:1");
-    let _ = coordinator_in(s, "RINCON_X");
+    let _ = coordinator_in(s, "RINCON_X", &[]);
     let _ = parse_clock(s);
 });

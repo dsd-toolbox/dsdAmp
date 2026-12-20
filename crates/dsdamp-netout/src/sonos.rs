@@ -111,7 +111,11 @@ fn fetch_descriptions(urls: &[http::HttpUrl], deadline: Instant, workers: usize)
 
 /// The speaker named `name` (case-insensitive), or the only one if `name` is `None`.
 pub fn find(name: Option<&str>, wait: Duration) -> Result<SonosDevice> {
-    let all = discover(wait)?;
+    find_among(&discover(wait)?, name)
+}
+
+/// The speaker in `all` named `name` (case-insensitive), or the only one if `name` is `None`.
+pub fn find_among(all: &[SonosDevice], name: Option<&str>) -> Result<SonosDevice> {
     let names = || all.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ");
     match name {
         Some(n) => all
@@ -126,8 +130,10 @@ pub fn find(name: Option<&str>, wait: Duration) -> Result<SonosDevice> {
 }
 
 /// In a `GetZoneGroupState` reply, the `host:port` of the coordinator of the group that
-/// `uuid` belongs to.
-pub fn coordinator_in(zone_state: &str, uuid: &str) -> Option<String> {
+/// `uuid` belongs to, if that coordinator is one of the `known` speakers (same UUID, same
+/// address). Any other coordinator is ignored: a speaker's reply must not send our commands
+/// to a host that discovery did not find.
+pub fn coordinator_in(zone_state: &str, uuid: &str, known: &[SonosDevice]) -> Option<String> {
     let groups = tags(zone_state, "ZoneGroup");
     for (i, &(tag, after)) in groups.iter().enumerate() {
         // A group runs to the start of the next one, so every byte is scanned once.
@@ -142,18 +148,20 @@ pub fn coordinator_in(zone_state: &str, uuid: &str) -> Option<String> {
             .find(|(m, _)| attribute(m, "UUID").as_deref() == Some(coord.as_str()))
             .and_then(|(m, _)| attribute(m, "Location"))?;
         // Like a reply's own URL, the coordinator's must be on the local network.
-        return http::lan_url(&location).map(|u| u.authority);
+        let authority = http::lan_url(&location)?.authority;
+        return known.iter().any(|k| k.uuid == coord && k.authority == authority).then_some(authority);
     }
     None
 }
 
 /// Where AVTransport commands for `d` go: the coordinator of its group (a grouped speaker
-/// refuses them itself), or `d` when that can't be told.
-fn transport_authority(d: &SonosDevice) -> String {
+/// refuses them itself) when it is `d` or one of the discovered `speakers`, otherwise `d`.
+fn transport_authority(d: &SonosDevice, speakers: &[SonosDevice]) -> String {
+    let known: Vec<SonosDevice> = std::iter::once(d).chain(speakers).cloned().collect();
     upnp::soap(&d.authority, ZONE_CONTROL, ZONE_TOPOLOGY, "GetZoneGroupState", &[], TIMEOUT)
         .ok()
         .and_then(|xml| element_text(&xml, "ZoneGroupState"))
-        .and_then(|state| coordinator_in(&state, &d.uuid))
+        .and_then(|state| coordinator_in(&state, &d.uuid, &known))
         .unwrap_or_else(|| d.authority.clone())
 }
 
@@ -227,9 +235,18 @@ pub struct SonosRenderer {
 }
 
 impl SonosRenderer {
-    /// A renderer for `device`.
+    /// A renderer for `device`. A grouped speaker plays through its group only when the
+    /// group's coordinator is `device` itself; use [`SonosRenderer::with_speakers`] with the
+    /// discovered speakers to allow the others.
     pub fn new(device: SonosDevice) -> SonosRenderer {
-        let transport = transport_authority(&device);
+        SonosRenderer::with_speakers(device, &[])
+    }
+
+    /// A renderer for `device` that sends its commands to the coordinator of the speaker's
+    /// group when that coordinator is one of `speakers` (from [`discover`]), and to `device`
+    /// otherwise.
+    pub fn with_speakers(device: SonosDevice, speakers: &[SonosDevice]) -> SonosRenderer {
+        let transport = transport_authority(&device, speakers);
         SonosRenderer { device, transport, server: None, dir: None, current: None, tracks: 0 }
     }
 
@@ -383,6 +400,16 @@ mod tests {
         );
     }
 
+    /// A discovered speaker.
+    fn known(uuid: &str, authority: &str) -> SonosDevice {
+        SonosDevice {
+            name: uuid.to_owned(),
+            model: "Sonos One".to_owned(),
+            authority: authority.to_owned(),
+            uuid: uuid.to_owned(),
+        }
+    }
+
     #[test]
     fn group_coordinators() {
         let state = "<ZoneGroupState><ZoneGroups>\
@@ -390,16 +417,35 @@ mod tests {
             <ZoneGroupMember UUID=\"RINCON_B\" Location=\"http://10.0.0.6:1400/xml/device_description.xml\" ZoneName=\"Hall\"/></ZoneGroup>\
             <ZoneGroup Coordinator=\"RINCON_C\" ID=\"g2\"><ZoneGroupMember UUID=\"RINCON_C\" Location=\"http://10.0.0.7:1400/x.xml\"/></ZoneGroup>\
             </ZoneGroups></ZoneGroupState>";
-        assert_eq!(coordinator_in(state, "RINCON_B").as_deref(), Some("10.0.0.5:1400"));
-        assert_eq!(coordinator_in(state, "RINCON_C").as_deref(), Some("10.0.0.7:1400"));
-        assert_eq!(coordinator_in(state, "RINCON_Z"), None);
+        let all = [known("RINCON_A", "10.0.0.5:1400"), known("RINCON_C", "10.0.0.7:1400")];
+        assert_eq!(coordinator_in(state, "RINCON_B", &all).as_deref(), Some("10.0.0.5:1400"));
+        assert_eq!(coordinator_in(state, "RINCON_C", &all).as_deref(), Some("10.0.0.7:1400"));
+        assert_eq!(coordinator_in(state, "RINCON_Z", &all), None);
+    }
+
+    #[test]
+    fn only_a_discovered_speaker_is_accepted_as_coordinator() {
+        // RINCON_B says its coordinator is RINCON_X at another LAN address.
+        let state = "<ZoneGroup Coordinator=\"RINCON_X\"><ZoneGroupMember UUID=\"RINCON_X\" Location=\"http://10.0.0.9:80/x\"/>\
+                     <ZoneGroupMember UUID=\"RINCON_B\" Location=\"http://10.0.0.6:1400/x\"/></ZoneGroup>";
+        // Not discovered at all.
+        assert_eq!(coordinator_in(state, "RINCON_B", &[known("RINCON_B", "10.0.0.6:1400")]), None);
+        // Discovered, but the reply names another address for it.
+        assert_eq!(coordinator_in(state, "RINCON_B", &[known("RINCON_X", "10.0.0.9:1400")]), None);
+        // Another speaker at that address.
+        assert_eq!(coordinator_in(state, "RINCON_B", &[known("RINCON_Y", "10.0.0.9:80")]), None);
+        // Discovered with the same UUID and address.
+        assert_eq!(
+            coordinator_in(state, "RINCON_B", &[known("RINCON_X", "10.0.0.9:80")]).as_deref(),
+            Some("10.0.0.9:80")
+        );
     }
 
     #[test]
     fn group_coordinators_are_found_in_linear_time() {
         let state = "<ZoneGroup Coordinator=\"a\">".repeat(1_000_000 / 26);
         let t = Instant::now();
-        assert_eq!(coordinator_in(&state, "RINCON_X"), None);
+        assert_eq!(coordinator_in(&state, "RINCON_X", &[known("a", "10.0.0.5:1400")]), None);
         let limit = if cfg!(debug_assertions) { Duration::from_secs(2) } else { Duration::from_millis(100) };
         assert!(t.elapsed() < limit, "took {:?}", t.elapsed());
     }
@@ -412,7 +458,8 @@ mod tests {
                  <ZoneGroupMember UUID=\"RINCON_B\" Location=\"http://10.0.0.6:1400/x\"/></ZoneGroup>"
             )
         };
-        assert!(coordinator_in(&state("http://10.0.0.5:1400/x"), "RINCON_B").is_some());
+        let all = [known("RINCON_A", "10.0.0.5:1400")];
+        assert!(coordinator_in(&state("http://10.0.0.5:1400/x"), "RINCON_B", &all).is_some());
         for bad in [
             "http://8.8.8.8:1400/x",
             "http://127.0.0.1:631/x",
@@ -420,7 +467,8 @@ mod tests {
             "http://10.0.0.5:1400/a b",
             "http://10.0.0.5:1400/a&#10;GET /",
         ] {
-            assert_eq!(coordinator_in(&state(bad), "RINCON_B"), None, "{bad}");
+            let all = [known("RINCON_A", "10.0.0.5:1400"), known("RINCON_A", "127.0.0.1:631")];
+            assert_eq!(coordinator_in(&state(bad), "RINCON_B", &all), None, "{bad}");
         }
     }
 
