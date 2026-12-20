@@ -678,7 +678,16 @@ mod tests {
                     Ok(0) => break,
                     Ok(n) => {
                         buf.extend_from_slice(&b[..n]);
-                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        // Read the whole request, body included: closing with unread bytes
+                        // makes the socket send a reset, which Windows reports to the
+                        // client as an aborted connection instead of this reply.
+                        let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                        let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                        let len: usize = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .map_or(0, |v| v.trim().parse().unwrap_or(0));
+                        if buf.len() >= end + 4 + len {
                             break;
                         }
                     }
