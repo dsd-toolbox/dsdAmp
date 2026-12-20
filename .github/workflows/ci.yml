@@ -6,6 +6,7 @@ name: ci
 
 on:
   pull_request:
+  merge_group:  # the merge queue tests each pull request on top of main once
   push:
     branches: [main]
   workflow_dispatch:
@@ -137,8 +138,13 @@ jobs:
         run: cargo test --workspace --locked --release
 
   # macOS arm64 and Windows x86_64, on the runners' own rustup.
+  # macOS and Windows runners are scarce (the organisation shares about 20 runners, 5 of them
+  # macOS), so these tests run once per pull request, in the merge queue, and on main; not on
+  # every pull request push. On a pull request the job below reports the same check names as
+  # passed without running them (#152).
   test-other:
     needs: changes
+    if: github.event_name != 'pull_request'
     name: tests (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -171,3 +177,16 @@ jobs:
       - name: Tests (release)
         if: needs.changes.outputs.code == 'true'
         run: cargo test --workspace --locked --release
+
+  # Stands in for test-other on pull requests, under the same check names, so the required checks
+  # report; the real macOS and Windows runs happen in the merge queue before anything reaches main.
+  test-other-deferred:
+    if: github.event_name == 'pull_request'
+    name: tests (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        name: [aarch64-macos, x86_64-windows]
+    steps:
+      - name: Deferred to the merge queue
+        run: echo "macOS and Windows tests run in the merge queue and on main, not on pull request pushes."
