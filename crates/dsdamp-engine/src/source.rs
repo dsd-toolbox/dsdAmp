@@ -87,6 +87,11 @@ pub struct TrackInfo {
     pub frames: u64,
     /// Whether the delivered PCM was converted from DSD (never bit-perfect).
     pub converted: bool,
+    /// Bits per sample the file declares. `Some(1)` for DSD. `None` when the header cannot say.
+    pub bit_depth: Option<u16>,
+    /// Uncompressed bits per second: sample rate × channels × [`Self::bit_depth`]. DSD uses the
+    /// DSD rate. `None` when the depth is unknown.
+    pub bit_rate_bps: Option<u64>,
 }
 
 impl TrackInfo {
@@ -163,6 +168,37 @@ fn sniff(path: &Path) -> Result<Container> {
     })
 }
 
+fn encoding_rate(rate: u32, channels: u16, depth: u16) -> Option<u64> {
+    u64::from(rate).checked_mul(u64::from(channels))?.checked_mul(u64::from(depth))
+}
+
+/// Bits the WAV or FLAC header declares. A second open of the concrete reader: `open_input`
+/// boxes the trait and does not expose the depth.
+fn header_depth(path: &Path, container: Container) -> Option<u16> {
+    let file = File::open(path).ok()?;
+    match container {
+        Container::Wav => wav_depth(file),
+        Container::Flac => flac_depth(file),
+        Container::Dsf | Container::Dff => None,
+    }
+}
+
+fn wav_depth(file: File) -> Option<u16> {
+    let reader = dsd2pcm::wav::WavReader::new(file).ok()?;
+    match reader.format() {
+        dsd2pcm::wav::WavFormat::I16 => Some(16),
+        dsd2pcm::wav::WavFormat::I24 => Some(24),
+        dsd2pcm::wav::WavFormat::I32 | dsd2pcm::wav::WavFormat::F32 => Some(32),
+        dsd2pcm::wav::WavFormat::F64 => Some(64),
+        _ => None,
+    }
+}
+
+fn flac_depth(file: File) -> Option<u16> {
+    let reader = dsd2pcm::flac::FlacReader::new(file).ok()?;
+    u16::try_from(reader.bits_per_sample()).ok()
+}
+
 /// DSD64 converted to PCM at 88.2 kHz.
 struct DsdSource {
     reader: Box<dyn DsdRead + Send>,
@@ -224,6 +260,8 @@ impl DsdSource {
                 rate: rate.hz(),
                 frames,
                 converted: true,
+                bit_depth: Some(1),
+                bit_rate_bps: encoding_rate(d.sample_rate, d.channels, 1),
             },
             channels: usize::from(channels),
             queue: VecDeque::new(),
@@ -373,6 +411,7 @@ impl fmt::Debug for PcmSource {
 impl PcmSource {
     fn new(reader: Box<dyn PcmRead + Send>, path: &Path, title: String, container: Container) -> PcmSource {
         let p = reader.info();
+        let depth = header_depth(path, container);
         PcmSource {
             chan: vec![Vec::new(); usize::from(p.channels)],
             reader,
@@ -385,6 +424,8 @@ impl PcmSource {
                 rate: p.sample_rate,
                 frames: p.frames,
                 converted: false,
+                bit_depth: depth,
+                bit_rate_bps: depth.and_then(|bits| encoding_rate(p.sample_rate, p.channels, bits)),
             },
             pos: 0,
             stash: Vec::new(),
@@ -399,20 +440,32 @@ impl Source for PcmSource {
     }
 
     fn read(&mut self, out: &mut Vec<f32>) -> Result<usize> {
-        let ch = self.chan.len().max(1);
-        if self.stash_off < self.stash.len() {
-            let slice = &self.stash[self.stash_off..];
-            let frames = slice.len() / ch;
-            out.extend_from_slice(slice);
+        let left = self.info.frames.saturating_sub(self.pos);
+        if left == 0 {
             self.stash.clear();
             self.stash_off = 0;
+            return Ok(0);
+        }
+        let max = usize::try_from(left).unwrap_or(usize::MAX);
+        let ch = self.chan.len().max(1);
+        if self.stash_off < self.stash.len() {
+            let avail = (self.stash.len() - self.stash_off) / ch;
+            let frames = avail.min(max);
+            let end = self.stash_off + frames * ch;
+            out.extend_from_slice(&self.stash[self.stash_off..end]);
+            self.stash_off = end;
+            if self.stash_off >= self.stash.len() || frames == max {
+                self.stash.clear();
+                self.stash_off = 0;
+            }
             self.pos += frames as u64;
             return Ok(frames);
         }
         for c in &mut self.chan {
             c.clear();
         }
-        let n = self.reader.read_frames(PCM_CHUNK, &mut self.chan)?;
+        let want = max.min(PCM_CHUNK);
+        let n = self.reader.read_frames(want, &mut self.chan)?.min(want);
         out.reserve(n * ch);
         for i in 0..n {
             out.extend(self.chan.iter().map(|c| c.get(i).copied().unwrap_or(0.0) as f32));
@@ -461,9 +514,11 @@ impl Source for PcmSource {
             } else {
                 let drop = skip as usize;
                 self.pos += skip;
+                let left = usize::try_from(self.info.frames.saturating_sub(self.pos)).unwrap_or(usize::MAX);
+                let end = n.min(drop.saturating_add(left));
                 self.stash.clear();
-                self.stash.reserve((n - drop) * ch);
-                for i in drop..n {
+                self.stash.reserve((end - drop) * ch);
+                for i in drop..end {
                     self.stash.extend(self.chan.iter().map(|c| c.get(i).copied().unwrap_or(0.0) as f32));
                 }
                 self.stash_off = 0;

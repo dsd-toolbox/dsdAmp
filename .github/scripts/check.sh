@@ -33,7 +33,10 @@ doc_no_warnings() {
 
 scripts_parse() {
     local f
-    for f in .github/scripts/*.sh; do bash -n "$f" || return 1; done
+    for f in .github/scripts/*.sh scripts/*.sh; do
+        [[ -f "$f" ]] || continue
+        bash -n "$f" || return 1
+    done
 }
 
 # Allowed licences, deny configs and per-crate licence texts: one list
@@ -48,6 +51,7 @@ step "cargo clippy"        cargo clippy --workspace --all-targets --locked -- -D
 step "cargo doc"           doc_no_warnings
 step "crate licences"      licences
 step "shell scripts parse" scripts_parse
+step "changelog fragments" python3 -I .github/scripts/changelog.py lint
 step "unit tests"          cargo test --workspace --lib --bins --locked
 
 if [[ $failed -ne 0 ]]; then echo "make check: FAILED"; exit 1; fi

@@ -22,7 +22,7 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Cmd {
     /// Play files in order. Type a key and Enter while playing:
-    /// p or Space pause or resume, c pause, x play, s or v stop, n next, b or z previous, f forward 10 s, r back 10 s, R repeat (not available yet), S shuffle (not available yet), q quit, Enter show the position.
+    /// p or Space pause or resume, c pause, x play, s or v stop, n next, b or z previous, f forward 10 s, r back 10 s, R repeat, S shuffle, q quit, Enter show the position.
     Play {
         /// Where to play.
         #[arg(long, short, value_enum, default_value_t = Output::System)]
@@ -144,6 +144,8 @@ fn play(
     });
     session.send(Command::Open(files))?;
     let mut failed = false;
+    let mut stdin_closed = false;
+    let mut output_lost = false;
     loop {
         while let Ok(e) = events.try_recv() {
             match e {
@@ -151,6 +153,10 @@ fn play(
                 Event::TrackFailed { path, error } => {
                     failed = true;
                     eprintln!("skipped {}: {error}", path.display());
+                }
+                Event::OutputLost { error } => {
+                    output_lost = true;
+                    eprintln!("{error}");
                 }
                 Event::QueueEnded => {
                     return Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS });
@@ -164,8 +170,13 @@ fn play(
                     return Ok(ExitCode::SUCCESS);
                 }
             }
-            Ok(Input::Closed) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {}
+            Ok(Input::Closed) => stdin_closed = true,
+            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {}
+        }
+        // A script has no terminal to retry from. Leave instead of waiting for a
+        // queue-ended event that will not come.
+        if output_lost && stdin_closed {
+            return Ok(ExitCode::FAILURE);
         }
     }
 }
@@ -198,6 +209,8 @@ fn command(transport: keys::Transport) -> Command {
         keys::Transport::Stop => Command::Stop,
         keys::Transport::Next => Command::Next,
         keys::Transport::Previous => Command::Previous,
+        keys::Transport::CycleRepeat => Command::CycleRepeat,
+        keys::Transport::ToggleShuffle => Command::ToggleShuffle,
     }
 }
 

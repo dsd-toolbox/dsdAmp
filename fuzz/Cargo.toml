@@ -16,6 +16,7 @@ libfuzzer-sys = "0.4"
 dsd2pcm = { version = "=0.2.1", default-features = false, features = ["flac"] }
 dsdamp-engine = { path = "../crates/dsdamp-engine" }
 dsdamp-netout = { path = "../crates/dsdamp-netout" }
+dsdamp-net = { path = "../crates/dsdamp-net" }
 dsdamp-skin = { path = "../crates/dsdamp-skin" }
 # Same version as the workspace (Cargo.toml): the seed generator writes the skins' bitmaps.
 image = { version = "0.25.9", default-features = false, features = ["bmp", "png"] }
@@ -51,6 +52,13 @@ bench = false
 [[bin]]
 name = "resampler_rate"
 path = "fuzz_targets/resampler_rate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "net_message"
+path = "fuzz_targets/net_message.rs"
 test = false
 doc = false
 bench = false

@@ -8,6 +8,8 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   `-D warnings`, crate licences, script syntax, unit tests; `.github/scripts/check.sh`; CI's lint
   job runs the same). CI also runs the tests on Linux x86_64 and aarch64, macOS arm64 and
   Windows x86_64, MSRV, cargo-deny (`make deny`), CodeQL and zizmor.
+  The unsigned Windows installer and portable zip are `.github/workflows/windows-packaging.yml`
+  (nightly, version tags and manual dispatch), not part of `make check`.
   A pull request that changes only documentation (Markdown, `docs/`, licence texts) skips the
   build, test, MSRV, cargo-deny and CodeQL work (`.github/scripts/changes.sh`); the required
   checks still report as passed. Workflow changes always run everything.
@@ -19,7 +21,7 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   then each front end exposes it.
 - **Licence boundary.** Library crates are MIT OR Apache-2.0, except `dsdamp-skin`, which is MIT
   only and keeps g-amp's notice (it is forked from g-amp's MIT crates); the programs (`dsdamp`,
-  `dsdamp-cli`, `dsdamp-quality`, later `dsdamp-endpoint`) and the ASIO backend (`dsdamp-asio`) are
+  `dsdamp-cli`, `dsdamp-quality`, `dsdamp-endpoint`) and the ASIO backend (`dsdamp-asio`) are
   GPL-3.0-or-later. No GPL or LGPL code, tables or coefficients in a library, and no library
   depends on a GPL crate (`deny.toml` enforces it; `deny-programs.toml` checks the GPL crates).
   Which licence is allowed, which config it uses and which texts the crate directory must
@@ -67,8 +69,10 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   `Cancelled` variant; cancellation is a caller-owned `Arc<AtomicBool>`.
 - Every change goes through a pull request: the `main` ruleset requires the CI checks and a
   branch up to date with `main`. `unsafe`, parsers, untrusted input, workflows and release
-  paths get a security review first. Every change updates README, docs and CHANGELOG where
-  needed. Major decisions get a row in docs/design.md and in the toolbox's DECISIONS.md.
+  paths get a security review first. Every change updates README and docs where needed and
+  adds a changelog fragment, `changelog.d/<issue>.<section>.md` (changelog.d/README.md),
+  instead of editing `CHANGELOG.md`; only the release pull request folds the fragments in
+  (`.github/scripts/changelog.py fold`). CI fails a code change without a fragment. Major decisions get a row in docs/design.md and in the toolbox's DECISIONS.md.
 
 ## Working an issue: agent identifiers
 

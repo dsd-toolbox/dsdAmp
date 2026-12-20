@@ -5,11 +5,30 @@ All notable changes to this project are documented here. The format follows
 [semantic versioning](https://semver.org/). Output is deterministic within a release (the
 same version, input and settings give the same bytes on every platform and build profile);
 every change to output is listed here with its measured effect.
+Entries for changes not yet released are fragments in [changelog.d/](changelog.d/README.md)
+until the release pull request folds them in.
 
 ## Unreleased
 
+### Added
+
+- Network endpoint (#68): `dsdamp-net` (MIT OR Apache-2.0) and `dsdamp-endpoint` (GPL-3.0-or-later). The player sends packed DSD over TCP; the endpoint writes an ALSA device or a capture file and reports buffer underruns and clock underruns separately. Loopback tests compare the capture file with the source. The two-hour stereo DSD256 gigabit run on aarch64 hardware is `scripts/endpoint-soak.sh` and is not part of this change. Protocol version 1 (`docs/net-protocol.md`) is the software contract the tests check; the hardware run can still change it.
+- Windows packaging (#63): an unsigned per-user MSI and a portable zip of
+  `dsdamp-cli`, built on Windows nightly, on `vMAJOR.MINOR.PATCH` tags and
+  when the workflow is started by hand. Artifact names end in `-unsigned`.
+  A winget manifest template is in `packaging/winget` and is not submitted.
+  No audio output changes.
+
 ### Fixed
 
+- An unreachable output stops the queue once (#94). The player reports that and stays
+  on the current track, instead of failing every later entry. A file that cannot be
+  read is still skipped. No audio output changes.
+- Sonos and Cast check that the speaker can be reached before encoding a track (#94).
+  A failed connection, TLS handshake or timeout stops the queue once. A speaker that
+  answers and then refuses the track, or sends a reply the player does not accept,
+  fails that track only. No audio output changes.
+- Sinc resampler THD (#111): the windowed-sinc backend builds its coefficients and accumulates the 256-tap kernel in `f64`, then stores `f32`. The window (squared Blackman-Harris), the length and the cubic phase-table interpolation are unchanged. dsd-measure 0.1.3, gate profile, 44,100 Hz to 48,000 Hz. Before: THD -151.298 dB (FFT -156.715 dB, +5.418 dB, repeatability 1.5 dB). After: THD -158.913 dB (-2.197 dB against the FFT). SINAD 133.840 dB to 137.251 dB, A-weighted THD+N -136.005 dB to -138.952 dB, peak SINAD 128.350 dB to 129.072 dB. Dynamic range, both noise figures, gain error and the lowest level stay on the FFT figures. The worst alias image stays at -165.7 dB. Gapless and seek are unchanged.
 - Seeking while the output callback is slow or stalled no longer discards the audio decoded
   after the seek. The callback drops only samples committed before the seek (atomics, no lock
   or allocation on the callback) and keeps samples pushed after that mark. The seek still waits
@@ -39,8 +58,8 @@ every change to output is listed here with its measured effect.
 - Playback keys (#92): one keymap table (`crates/dsdamp-cli/keymap.toml`) drives the command
   line and the help text, and lists the terminal UI and the skin window for when they are
   built. The command line keeps `b` previous, `s` stop and `f`/`r` seek 10 s, and gains `z`
-  previous, `v` stop, `x` play and `c` pause. `R` repeat and `S` shuffle are recognized and
-  reported as not available yet. Space then Enter toggles pause. No audio output changes.
+  previous, `v` stop, `x` play and `c` pause. `R` cycles repeat and `S` toggles shuffle.
+  Space then Enter toggles pause. No audio output changes.
 - Network outputs (Sonos, Cast): hardened input handling. Device text is bounded and has control
   characters removed; description and coordinator URLs are checked; discovery runs in parallel
   under one deadline; the media server limits head time and connections per peer; track files
@@ -48,16 +67,28 @@ every change to output is listed here with its measured effect.
 
 ### Added
 
-- The skinned window (`dsdamp`, part of #15): the main, equalizer and playlist windows drawn
-  with `dsdamp-skin` in a winit window through softbuffer, a client of the control API. It
-  handles transport, seeking, drag-and-drop, the window shade and EQ/PL toggles, and `--skin`.
-  Controls the API lacks show a note; they are requested in #114. No audio output changes.
-- `dsdamp-skin` (#14): classic Winamp 2.x skins, forked from g-amp's MIT `gamp-skin` and
-  `gamp-ui` crates. Loads `.wsz` skins within size limits through a bounded zip reader of its
-  own, draws and hit-tests the main, equalizer, playlist and generic windows headless, and
-  draws its built-in skin from code. A new fuzz target (`wsz_skin`) and golden renders cover
-  it. New dependencies: image, skrifa, ab_glyph_rasterizer, miniz_oxide and serde
-  (docs/crates.md). No audio output changes.
+- Control API version 2 (#114): equalizer (on, preamp, ten bands, five built-in presets) and a
+  visualiser tap. Both are PCM and conversion only; native DSD pass-through and network
+  speakers keep the settings and do not apply them. Off, or every equalizer gain at 0 dB,
+  skips the filters, so the default path (equalizer off, 0 dB, centre, mute off) still copies
+  samples without multiplying and the resampler quality gate was not re-run. Any other
+  equalizer gain ramps for about 20 ms, then snaps, and the callback clips to full scale only
+  on frames it shapes. The visualiser is not part of `State`: the callback stores a decimated
+  window of 2 048 frames (about 50 ms, allocated when the stream opens) with atomics and
+  without allocating or locking, and `Session::visualiser` computes 16 band levels on the
+  caller thread. The contract is `docs/control-api.md`.
+
+- Control API version 1 (#114): `PlayIndex`, `Enqueue`, `Remove` and `Move` edit the queue
+  without restarting the current entry. `SetVolume` (−80 to 0 dB), `SetBalance`, `SetMute`,
+  shuffle and repeat. `TrackInfo` gains `bit_depth` and `bit_rate_bps`. `State` reports
+  volume, balance, mute, whether engine gain applies, shuffle and repeat. `OutputInfo`
+  reports PCM or DSD delivery. At 0 dB, centre balance and mute off the output callback
+  copies samples and does not multiply them, so that path is unchanged and the resampler
+  quality gate was not re-run. Any other setting multiplies in the callback (no allocation,
+  no lock) after a ramp of about 20 ms that then snaps to the target. Native DSD
+  pass-through and network speakers report gain unavailable. The command line `R` cycles
+  repeat and `S` toggles shuffle. The contract is `docs/control-api.md`.
+
 - Resampler quality gate (#96): `dsdamp-quality` and `.github/workflows/quality.yml` measure four paths with dsd-measure 0.1.3 on generated signals. Every path decodes to 88,200 Hz and FFT-downsamples to 44,100 Hz. The FFT, gapless and seek paths then resample 44,100 Hz to 48,000 Hz with the FFT backend. The sinc path forces the windowed-sinc backend on that same pair (playback would select the FFT; a 44,101 Hz source was not used, because reaching that rate moves the figures on its own). FFT reference: SINAD 133.940 dB, THD -156.715 dB, A-weighted THD+N -135.624 dB, peak SINAD 128.416 dB, dynamic range (A) 144.318 dB, noise (A) -151.149 dB, noise -149.117 dB, gain error 0.001, lowest level -126.021 dB, worst alias -165.735 dB. The sinc backend matches those figures within dsd-measure's repeatability except THD, which is -151.298 dB (+5.418 dB, repeatability 1.5 dB). The repeatability was not raised. The THD gap is #111. Gapless matches the FFT path in every figure and in the samples (maximum absolute difference 0). Seek at 1 s stays within repeatability (SINAD 134.163 dB, THD -156.130 dB) and matched the FFT samples on the generated noise signal.
 
 - Crate notes (#28): `docs/crates.md` records the vetting of cpal 0.18.2, rtrb 0.4.1, symphonia

@@ -9,6 +9,8 @@ members = [
     "crates/dsdamp-engine",
     "crates/dsdamp-control",
     "crates/dsdamp-netout",
+    "crates/dsdamp-net",
+    "crates/dsdamp-endpoint",
     "crates/dsdamp-cli",
     "crates/dsdamp-skin",
     "crates/dsdamp-quality",
@@ -34,6 +36,7 @@ dsdamp-sink = { path = "crates/dsdamp-sink" }
 dsdamp-engine = { path = "crates/dsdamp-engine" }
 dsdamp-control = { path = "crates/dsdamp-control" }
 dsdamp-netout = { path = "crates/dsdamp-netout" }
+dsdamp-net = { path = "crates/dsdamp-net" }
 dsd2pcm = { version = "=0.2.1", default-features = false, features = ["flac"] }
 rtrb = "0.4.1"
 cpal = { version = "0.18.2", default-features = false }

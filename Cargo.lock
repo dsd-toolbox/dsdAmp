@@ -514,6 +514,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsdamp-endpoint"
+version = "0.0.0"
+dependencies = [
+ "alsa",
+ "dsdamp-net",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "dsdamp-engine"
 version = "0.0.0"
 dependencies = [
@@ -521,6 +530,14 @@ dependencies = [
  "dsd2pcm",
  "dsdamp-sink",
  "rubato",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "dsdamp-net"
+version = "0.0.0"
+dependencies = [
+ "rtrb",
  "thiserror 2.0.21",
 ]
 

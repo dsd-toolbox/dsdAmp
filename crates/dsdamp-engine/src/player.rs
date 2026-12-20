@@ -3,8 +3,11 @@
 //! [`Renderer`].
 
 use crate::error::{Error, Result};
-use crate::renderer::{OutputInfo, Renderer};
+use crate::queue::{Playlist, Transport};
+use crate::renderer::{Delivery, OutputInfo, Renderer};
 use crate::source::{self, TrackInfo};
+pub use dsdamp_sink::pcm::{EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB};
+use dsdamp_sink::pcm::{EqSettings, Gain, Visualiser};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -17,8 +20,65 @@ const TICK: Duration = Duration::from_millis(20);
 /// How often a position event is sent while playing.
 const POSITION_EVERY: Duration = Duration::from_millis(500);
 
+/// Lowest engine volume, in decibels. Silence is [`Command::SetMute`], not this floor.
+pub const VOLUME_MIN_DB: f32 = -80.0;
+/// Highest engine volume, in decibels. Unity, and the loudest the engine will play.
+pub const VOLUME_MAX_DB: f32 = 0.0;
+
+/// What happens after the current entry ends, or when the listener asks.
+pub use crate::queue::Repeat;
+
+/// A built-in equalizer curve. Applying one turns the equalizer on and sets the ten bands.
+/// The preamp is left as it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Preset {
+    /// Every band at 0 dB.
+    #[default]
+    Flat,
+    /// Lifted lows and highs, a little less in the low mids.
+    Rock,
+    /// A smaller lift in the lows and the presence band.
+    Pop,
+    /// A little warmth and a little air.
+    Jazz,
+    /// A gentle rise toward the top bands.
+    Classical,
+}
+
+impl Preset {
+    /// The ten band gains, in decibels, low frequency first.
+    pub fn bands(self) -> [f32; EQ_BANDS] {
+        match self {
+            Preset::Flat => [0.0; EQ_BANDS],
+            Preset::Rock => [4.0, 3.0, 1.0, -1.0, -1.0, 1.0, 3.0, 4.0, 4.0, 3.0],
+            Preset::Pop => [3.0, 2.0, 0.0, 0.0, 1.0, 2.0, 3.0, 2.0, 1.0, 0.0],
+            Preset::Jazz => [2.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 1.0],
+            Preset::Classical => [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0],
+        }
+    }
+}
+
+/// Equalizer the front end draws. Off, or every gain at 0 dB, does not filter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Equalizer {
+    /// Whether the equalizer is on. The gains are kept while it is off.
+    pub on: bool,
+    /// Decibels, clamped to [`EQ_MIN_DB`]..=[`EQ_MAX_DB`]. `0` is unity.
+    pub preamp_db: f32,
+    /// Decibels per band, low frequency first. Same clamp as the preamp.
+    pub bands_db: [f32; EQ_BANDS],
+}
+
+impl Default for Equalizer {
+    fn default() -> Equalizer {
+        Equalizer { on: false, preamp_db: 0.0, bands_db: [0.0; EQ_BANDS] }
+    }
+}
+
 /// A request to the player.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Command {
     /// Replace the queue with these files and play the first.
@@ -29,7 +89,7 @@ pub enum Command {
     Pause,
     /// Pause when playing, play otherwise.
     TogglePause,
-    /// Stop and release the output.
+    /// Stop and release the output. The queue and the current index stay.
     Stop,
     /// The next track in the queue.
     Next,
@@ -37,6 +97,46 @@ pub enum Command {
     Previous,
     /// Seek within the current track to this position from its start.
     Seek(Duration),
+    /// Play this queue entry from the start, including when playback is stopped.
+    PlayIndex(usize),
+    /// Append files. Does not start playback and does not interrupt the current entry.
+    Enqueue(Vec<PathBuf>),
+    /// Remove these entries. Unknown indexes are ignored.
+    Remove(Vec<usize>),
+    /// Move one entry. `to` is the index after the entry is taken out.
+    Move {
+        /// Index to take out.
+        from: usize,
+        /// Index to insert at, after the removal.
+        to: usize,
+    },
+    /// Engine volume in decibels, clamped to [`VOLUME_MIN_DB`]..=[`VOLUME_MAX_DB`].
+    SetVolume(f32),
+    /// Balance, `-1` (left) through `0` (centre) to `1` (right).
+    SetBalance(f32),
+    /// Silence. The decibel value is kept.
+    SetMute(bool),
+    /// Shuffle on or off.
+    SetShuffle(bool),
+    /// Flip shuffle.
+    ToggleShuffle,
+    /// Repeat mode.
+    SetRepeat(Repeat),
+    /// `Off` → `All` → `One` → `Off`.
+    CycleRepeat,
+    /// Equalizer on or off. The gains are kept.
+    SetEqEnabled(bool),
+    /// Equalizer preamp in decibels, clamped to [`EQ_MIN_DB`]..=[`EQ_MAX_DB`].
+    SetPreamp(f32),
+    /// One equalizer band, `0` the lowest. An unknown band is ignored.
+    SetEqBand {
+        /// Band index, `0..`[`EQ_BANDS`].
+        band: u8,
+        /// Decibels, clamped to [`EQ_MIN_DB`]..=[`EQ_MAX_DB`].
+        db: f32,
+    },
+    /// Apply a built-in curve and turn the equalizer on. The preamp is unchanged.
+    SetEqPreset(Preset),
 }
 
 /// The transport state.
@@ -53,12 +153,12 @@ pub enum Status {
 }
 
 /// What the player is doing.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct State {
     /// The transport state.
     pub status: Status,
-    /// The queue.
+    /// The queue, in file order. Shuffle does not reorder this list.
     pub queue: Vec<PathBuf>,
     /// The current position in the queue.
     pub index: Option<usize>,
@@ -70,11 +170,52 @@ pub struct State {
     pub position: Duration,
     /// The renderer's name.
     pub renderer: String,
+    /// Engine volume in decibels. `0` is unity.
+    pub volume_db: f32,
+    /// Balance, `-1` (left) through `0` to `1` (right).
+    pub balance: f32,
+    /// Silence. [`Self::volume_db`] is kept.
+    pub muted: bool,
+    /// Whether the engine is applying volume on the current output. False for native DSD
+    /// and for a renderer that owns volume itself. True when nothing is playing on a local
+    /// renderer, so a front end can draw the control as active.
+    pub gain_applied: bool,
+    /// Shuffle is on.
+    pub shuffle: bool,
+    /// What happens at the end of an entry.
+    pub repeat: Repeat,
+    /// Equalizer settings. Applied on PCM only, under the same rule as [`Self::gain_applied`].
+    pub equalizer: Equalizer,
+}
+
+impl Default for State {
+    fn default() -> State {
+        State {
+            status: Status::Stopped,
+            queue: Vec::new(),
+            index: None,
+            track: None,
+            output: None,
+            position: Duration::ZERO,
+            renderer: String::new(),
+            volume_db: 0.0,
+            balance: 0.0,
+            muted: false,
+            gain_applied: true,
+            shuffle: false,
+            repeat: Repeat::Off,
+            equalizer: Equalizer::default(),
+        }
+    }
 }
 
 /// Something the player tells its front ends.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "front ends match State by value; boxing it would change every binding"
+)]
 pub enum Event {
     /// The state changed (other than the position).
     State(State),
@@ -87,6 +228,11 @@ pub enum Event {
         /// Why.
         error: String,
     },
+    /// The output cannot be reached. The queue has stopped on the current track.
+    OutputLost {
+        /// Why the output cannot be reached.
+        error: String,
+    },
     /// The end of the queue was reached.
     QueueEnded,
 }
@@ -94,6 +240,15 @@ pub enum Event {
 enum Msg {
     Command(Command),
     Quit,
+}
+
+/// Whether a [`Transport::Goto`] starts playback.
+#[derive(Clone, Copy, Debug)]
+enum PlayPolicy {
+    /// Start playback even when stopped.
+    Always,
+    /// Start only when something is already playing or paused. Stopped only moves the index.
+    IfRunning,
 }
 
 type Subscribers = Arc<Mutex<Vec<Sender<Event>>>>;
@@ -104,6 +259,8 @@ pub struct Player {
     tx: Sender<Msg>,
     state: Arc<Mutex<State>>,
     subscribers: Subscribers,
+    /// PCM stream the callback is filling. The audio thread never locks this.
+    live: Arc<Mutex<Option<Arc<dsdamp_sink::pcm::Shared>>>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -126,17 +283,33 @@ impl Player {
         let (tx, rx) = mpsc::channel();
         let state = Arc::new(Mutex::new(State { renderer: renderer.name(), ..State::default() }));
         let subscribers: Subscribers = Arc::default();
+        let live = Arc::new(Mutex::new(None));
         let mut core = Core {
             renderer,
             state: lock(&state).clone(),
             shared: Arc::clone(&state),
             subscribers: Arc::clone(&subscribers),
+            live: Arc::clone(&live),
             last_position: Instant::now(),
             queued_tracks: VecDeque::new(),
+            playlist: Playlist::new(),
+            volume_db: 0.0,
+            balance: 0.0,
+            muted: false,
+            equalizer: Equalizer::default(),
         };
         let thread =
             std::thread::Builder::new().name("dsdamp-player".to_owned()).spawn(move || core.run(&rx))?;
-        Ok(Player { tx, state, subscribers, thread: Some(thread) })
+        Ok(Player { tx, state, subscribers, live, thread: Some(thread) })
+    }
+
+    /// The latest visualiser window. Empty when nothing is playing on a PCM stream.
+    /// Levels are computed on this thread.
+    pub fn visualiser(&self) -> Visualiser {
+        let Some(shared) = lock(&self.live).clone() else {
+            return Visualiser::default();
+        };
+        shared.copy_visualiser()
     }
 
     /// Sends a command; it runs on the player's thread.
@@ -173,9 +346,15 @@ struct Core {
     state: State,
     shared: Arc<Mutex<State>>,
     subscribers: Subscribers,
+    live: Arc<Mutex<Option<Arc<dsdamp_sink::pcm::Shared>>>>,
     last_position: Instant,
     /// Track metadata for tracks already handed to the renderer for gapless playback.
     queued_tracks: VecDeque<(usize, TrackInfo)>,
+    playlist: Playlist,
+    volume_db: f32,
+    balance: f32,
+    muted: bool,
+    equalizer: Equalizer,
 }
 
 impl Core {
@@ -189,29 +368,37 @@ impl Core {
             self.tick();
         }
         self.renderer.stop();
+        *lock(&self.live) = None;
     }
 
     fn emit(&self, event: &Event) {
         lock(&self.subscribers).retain(|s| s.send(event.clone()).is_ok());
     }
 
+    fn sync_controls(&mut self) {
+        self.state.queue.clear();
+        self.state.queue.extend_from_slice(self.playlist.entries());
+        self.state.index = self.playlist.current();
+        self.state.shuffle = self.playlist.shuffling();
+        self.state.repeat = self.playlist.repeating();
+        self.state.equalizer = self.equalizer;
+        self.state.volume_db = self.volume_db;
+        self.state.balance = self.balance;
+        self.state.muted = self.muted;
+        let dsd = self.state.output.as_ref().is_some_and(|out| out.delivery == Delivery::Dsd);
+        self.state.gain_applied = self.renderer.engine_gain() && !dsd;
+    }
+
     fn publish(&mut self) {
+        self.sync_controls();
         *lock(&self.shared) = self.state.clone();
         self.emit(&Event::State(self.state.clone()));
     }
 
-    fn command(&mut self, c: Command) {
-        match c {
-            Command::Open(paths) => {
-                self.renderer.stop();
-                self.state.queue = paths;
-                self.play_from(0);
-            }
-            Command::Play => match self.state.status {
-                Status::Paused => self.set_paused(false),
-                Status::Stopped => self.play_from(self.state.index.unwrap_or(0)),
-                Status::Playing => {}
-            },
+    fn command(&mut self, command: Command) {
+        match command {
+            Command::Open(paths) => self.open(paths),
+            Command::Play => self.play(),
             Command::Pause => {
                 if self.state.status == Status::Playing {
                     self.set_paused(true);
@@ -220,12 +407,104 @@ impl Core {
             Command::TogglePause => match self.state.status {
                 Status::Playing => self.set_paused(true),
                 Status::Paused => self.set_paused(false),
-                Status::Stopped => self.play_from(self.state.index.unwrap_or(0)),
+                Status::Stopped => self.play(),
             },
             Command::Stop => self.stop(),
-            Command::Next => self.step(1),
-            Command::Previous => self.step(-1),
+            Command::Next => {
+                let effect = self.playlist.next();
+                self.apply(effect, PlayPolicy::IfRunning);
+            }
+            Command::Previous => {
+                let effect = self.playlist.previous();
+                self.apply(effect, PlayPolicy::IfRunning);
+            }
             Command::Seek(pos) => self.seek(pos),
+            Command::PlayIndex(index) => {
+                let effect = self.playlist.play_index(index);
+                self.apply(effect, PlayPolicy::Always);
+            }
+            Command::Enqueue(paths) => {
+                let effect = self.playlist.enqueue(paths);
+                self.apply(effect, PlayPolicy::IfRunning);
+            }
+            Command::Remove(indexes) => self.remove(&indexes),
+            Command::Move { from, to } => {
+                let effect = self.playlist.relocate(from, to);
+                self.apply(effect, PlayPolicy::IfRunning);
+            }
+            Command::SetVolume(db) => self.set_volume(db),
+            Command::SetBalance(balance) => self.set_balance(balance),
+            Command::SetMute(muted) => self.set_muted(muted),
+            Command::SetShuffle(on) => {
+                let effect = self.playlist.set_shuffle(on);
+                self.apply(effect, PlayPolicy::IfRunning);
+            }
+            Command::ToggleShuffle => {
+                let on = !self.playlist.shuffling();
+                let effect = self.playlist.set_shuffle(on);
+                self.apply(effect, PlayPolicy::IfRunning);
+            }
+            Command::SetRepeat(mode) => {
+                let effect = self.playlist.set_repeat(mode);
+                self.apply(effect, PlayPolicy::IfRunning);
+            }
+            Command::CycleRepeat => {
+                let effect = self.playlist.cycle_repeat();
+                self.apply(effect, PlayPolicy::IfRunning);
+            }
+            Command::SetEqEnabled(on) => self.set_eq_enabled(on),
+            Command::SetPreamp(db) => self.set_preamp(db),
+            Command::SetEqBand { band, db } => self.set_eq_band(band, db),
+            Command::SetEqPreset(preset) => self.set_eq_preset(preset),
+        }
+    }
+
+    fn open(&mut self, paths: Vec<PathBuf>) {
+        self.renderer.stop();
+        *lock(&self.live) = None;
+        self.queued_tracks.clear();
+        let effect = self.playlist.open(paths);
+        self.apply(effect, PlayPolicy::Always);
+    }
+
+    fn play(&mut self) {
+        match self.state.status {
+            Status::Paused => self.set_paused(false),
+            Status::Playing => {}
+            Status::Stopped => {
+                if self.playlist.entries().is_empty() {
+                    self.end_queue();
+                    return;
+                }
+                let index = self.playlist.current().unwrap_or(0);
+                self.playlist.confirm(index);
+                self.play_from(index);
+            }
+        }
+    }
+
+    fn remove(&mut self, indexes: &[usize]) {
+        let effect = self.playlist.remove(indexes);
+        let policy =
+            if matches!(effect, Transport::Goto(_)) { PlayPolicy::Always } else { PlayPolicy::IfRunning };
+        self.apply(effect, policy);
+    }
+
+    fn apply(&mut self, effect: Transport, policy: PlayPolicy) {
+        match effect {
+            Transport::None => {}
+            Transport::Keep { successor_changed } => {
+                if successor_changed {
+                    self.refresh_gapless();
+                }
+                self.publish();
+            }
+            Transport::Goto(index) => match policy {
+                PlayPolicy::Always => self.play_from(index),
+                PlayPolicy::IfRunning if self.state.status == Status::Stopped => self.publish(),
+                PlayPolicy::IfRunning => self.play_from(index),
+            },
+            Transport::Stop => self.end_queue(),
         }
     }
 
@@ -253,6 +532,7 @@ impl Core {
 
     fn stop(&mut self) {
         self.renderer.stop();
+        *lock(&self.live) = None;
         self.queued_tracks.clear();
         self.state.status = Status::Stopped;
         self.state.track = None;
@@ -261,68 +541,179 @@ impl Core {
         self.publish();
     }
 
-    /// Moves `by` tracks; plays there unless stopped.
-    fn step(&mut self, by: isize) {
-        let Some(i) = self.state.index.and_then(|i| i.checked_add_signed(by)) else {
+    fn end_queue(&mut self) {
+        self.playlist.clear_current();
+        self.stop();
+        self.emit(&Event::QueueEnded);
+    }
+
+    fn set_volume(&mut self, db: f32) {
+        if !db.is_finite() {
+            return;
+        }
+        self.volume_db = db.clamp(VOLUME_MIN_DB, VOLUME_MAX_DB);
+        self.push_gain(false);
+        self.publish();
+    }
+
+    fn set_balance(&mut self, balance: f32) {
+        if !balance.is_finite() {
+            return;
+        }
+        self.balance = balance.clamp(-1.0, 1.0);
+        self.push_gain(false);
+        self.publish();
+    }
+
+    fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+        self.push_gain(false);
+        self.publish();
+    }
+
+    fn set_eq_enabled(&mut self, on: bool) {
+        self.equalizer.on = on;
+        self.push_eq(false);
+        self.publish();
+    }
+
+    fn set_preamp(&mut self, db: f32) {
+        if !db.is_finite() {
+            return;
+        }
+        self.equalizer.preamp_db = db.clamp(EQ_MIN_DB, EQ_MAX_DB);
+        self.push_eq(false);
+        self.publish();
+    }
+
+    fn set_eq_band(&mut self, band: u8, db: f32) {
+        if !db.is_finite() {
+            return;
+        }
+        let Some(slot) = self.equalizer.bands_db.get_mut(usize::from(band)) else {
             return;
         };
-        if i >= self.state.queue.len() {
-            return;
-        }
-        if self.state.status == Status::Stopped {
-            self.state.index = Some(i);
-            self.publish();
+        *slot = db.clamp(EQ_MIN_DB, EQ_MAX_DB);
+        self.push_eq(false);
+        self.publish();
+    }
+
+    fn set_eq_preset(&mut self, preset: Preset) {
+        self.equalizer.on = true;
+        self.equalizer.bands_db = preset.bands();
+        self.push_eq(false);
+        self.publish();
+    }
+
+    fn push_gain(&mut self, snap: bool) {
+        let enabled = self.gain_enabled();
+        self.renderer.set_gain(
+            Gain { volume_db: self.volume_db, balance: self.balance, muted: self.muted, enabled },
+            snap,
+        );
+    }
+
+    fn push_eq(&mut self, snap: bool) {
+        let enabled = self.gain_enabled();
+        let eq = if enabled && self.equalizer.on {
+            EqSettings { preamp_db: self.equalizer.preamp_db, bands_db: self.equalizer.bands_db }
         } else {
-            self.play_from(i);
+            EqSettings::default()
+        };
+        self.renderer.set_eq(eq, snap);
+    }
+
+    fn gain_enabled(&self) -> bool {
+        let dsd = self.state.output.as_ref().is_some_and(|out| out.delivery == Delivery::Dsd);
+        self.renderer.engine_gain() && !dsd
+    }
+
+    fn attach_meter(&mut self) {
+        let show = self.gain_enabled() && self.state.status != Status::Stopped;
+        if show {
+            if let Some(shared) = self.renderer.pcm_shared() {
+                shared.set_meter(true);
+                *lock(&self.live) = Some(shared);
+                return;
+            }
         }
+        if let Some(shared) = self.renderer.pcm_shared() {
+            shared.set_meter(false);
+        }
+        *lock(&self.live) = None;
     }
 
     /// Plays the first track from `index` on that opens; stops at the end of the queue.
     fn play_from(&mut self, mut index: usize) {
         self.queued_tracks.clear();
-        while let Some(path) = self.state.queue.get(index).cloned() {
-            match source::open(&path).and_then(|s| {
-                let info = s.info().clone();
-                let next = self.open_gapless_candidate(index + 1);
-                let next_info = next.as_ref().map(|n| n.info().clone());
-                self.renderer.start_gapless(s, next).map(|(out, queued)| (info, out, queued, next_info))
-            }) {
-                Ok((info, out, queued, next_info)) => {
-                    self.state.index = Some(index);
-                    self.state.status = Status::Playing;
-                    self.state.track = Some(info);
-                    self.state.output = Some(out);
-                    self.state.position = Duration::ZERO;
-                    if queued {
-                        if let Some(ni) = next_info {
-                            self.queued_tracks.push_back((index + 1, ni));
-                        }
-                    }
-                    self.publish();
+        while let Some(path) = self.playlist.entry(index).cloned() {
+            self.playlist.confirm(index);
+            let next_index = self.playlist.successor();
+            match self.start_at(&path, next_index) {
+                Ok(()) => return,
+                Err(e) if e.is_output_level() => {
+                    self.output_lost(Some(index), &e);
                     return;
                 }
                 Err(e) => self.emit(&Event::TrackFailed { path, error: e.to_string() }),
             }
-            index += 1;
+            match self.playlist.skip_broken(index) {
+                Some(next) => index = next,
+                None => break,
+            }
         }
-        self.state.index = None;
-        self.stop();
-        self.emit(&Event::QueueEnded);
+        self.end_queue();
     }
 
-    /// Tries to open `index` for gapless pre-queuing; leaves errors to be reported only when
-    /// playback actually reaches `index`.
-    fn open_gapless_candidate(&self, index: usize) -> Option<Box<dyn source::Source>> {
-        let path = self.state.queue.get(index)?;
+    fn start_at(&mut self, path: &std::path::Path, next_index: Option<usize>) -> Result<()> {
+        let source = source::open(path)?;
+        let info = source.info().clone();
+        let next = next_index.and_then(|i| self.open_index(i));
+        let next_info = next.as_ref().map(|n| n.info().clone());
+        let (out, queued) = self.renderer.start_gapless(source, next)?;
+        self.state.status = Status::Playing;
+        self.state.track = Some(info);
+        self.state.output = Some(out);
+        self.state.position = Duration::ZERO;
+        self.queued_tracks.clear();
+        if queued {
+            if let (Some(ni), Some(ninfo)) = (next_index, next_info) {
+                self.queued_tracks.push_back((ni, ninfo));
+            }
+        }
+        self.push_gain(true);
+        self.push_eq(true);
+        self.attach_meter();
+        self.publish();
+        Ok(())
+    }
+
+    /// Tries to open `index` for gapless pre-queuing. Errors are reported only when playback
+    /// reaches that entry.
+    fn open_index(&self, index: usize) -> Option<Box<dyn source::Source>> {
+        let path = self.playlist.entry(index)?;
         source::open(path).ok()
+    }
+
+    fn refresh_gapless(&mut self) {
+        if self.state.status == Status::Stopped {
+            return;
+        }
+        self.renderer.drop_pending();
+        self.queued_tracks.clear();
+        self.try_queue_next();
     }
 
     /// Pre-queues the next track after the last currently queued (or playing) track if compatible.
     fn try_queue_next(&mut self) {
-        let next_index =
-            self.queued_tracks.back().map(|(i, _)| i + 1).or_else(|| self.state.index.map(|i| i + 1));
+        let next_index = self
+            .queued_tracks
+            .back()
+            .map(|(index, _)| *index)
+            .and_then(|index| self.playlist.after(index))
+            .or_else(|| self.playlist.successor());
         let Some(next_index) = next_index else { return };
-        let Some(next_src) = self.open_gapless_candidate(next_index) else { return };
+        let Some(next_src) = self.open_index(next_index) else { return };
         let next_info = next_src.info().clone();
         if self.renderer.queue_next(next_src).unwrap_or(false) {
             self.queued_tracks.push_back((next_index, next_info));
@@ -330,10 +721,27 @@ impl Core {
     }
 
     fn fail(&mut self, e: &Error) {
+        if e.is_output_level() {
+            self.output_lost(self.state.index, e);
+            return;
+        }
         if let Some(path) = self.state.track.as_ref().map(|t| t.path.clone()) {
             self.emit(&Event::TrackFailed { path, error: e.to_string() });
         }
-        self.play_from(self.state.index.map_or(0, |i| i + 1));
+        let failed = self.playlist.current().unwrap_or(0);
+        match self.playlist.skip_broken(failed) {
+            Some(next) => self.play_from(next),
+            None => self.end_queue(),
+        }
+    }
+
+    /// Stops on `index` and reports the output failure once. The queue is not advanced.
+    fn output_lost(&mut self, index: Option<usize>, e: &Error) {
+        if let Some(index) = index {
+            self.state.index = Some(index);
+        }
+        self.stop();
+        self.emit(&Event::OutputLost { error: e.to_string() });
     }
 
     fn tick(&mut self) {
@@ -341,36 +749,47 @@ impl Core {
             return;
         }
         match self.renderer.poll() {
-            Ok(p) => {
-                let mut state_changed = false;
-                if p.advanced {
-                    if let Some((next_idx, next_info)) = self.queued_tracks.pop_front() {
-                        self.state.index = Some(next_idx);
-                        self.state.track = Some(next_info);
-                        state_changed = true;
-                    }
-                }
-                if let Some(out) = p.output {
-                    self.state.output = Some(out);
-                    state_changed = true;
-                }
-                self.state.position = p.position;
-                if state_changed {
-                    self.publish();
-                } else {
-                    lock(&self.shared).position = p.position;
-                }
-                if p.advanced && !p.finished {
-                    self.try_queue_next();
-                }
-                if p.finished {
-                    self.play_from(self.state.index.map_or(0, |i| i + 1));
-                } else if self.last_position.elapsed() >= POSITION_EVERY {
-                    self.last_position = Instant::now();
-                    self.emit(&Event::Position(p.position));
-                }
-            }
+            Ok(progress) => self.on_progress(progress),
             Err(e) => self.fail(&e),
+        }
+    }
+
+    fn on_progress(&mut self, progress: crate::renderer::Progress) {
+        let mut state_changed = false;
+        if progress.advanced {
+            if let Some((next_idx, next_info)) = self.queued_tracks.pop_front() {
+                self.playlist.observe(next_idx);
+                self.state.track = Some(next_info);
+                state_changed = true;
+            }
+        }
+        if let Some(out) = progress.output {
+            self.state.output = Some(out);
+            state_changed = true;
+            self.attach_meter();
+        }
+        self.state.position = progress.position;
+        if state_changed {
+            self.publish();
+        } else {
+            lock(&self.shared).position = progress.position;
+        }
+        if progress.advanced && !progress.finished {
+            self.try_queue_next();
+        }
+        if progress.finished {
+            self.finish_entry();
+        } else if self.last_position.elapsed() >= POSITION_EVERY {
+            self.last_position = Instant::now();
+            self.emit(&Event::Position(progress.position));
+        }
+    }
+
+    fn finish_entry(&mut self) {
+        match self.playlist.natural_end() {
+            Transport::Goto(index) => self.play_from(index),
+            Transport::Stop => self.end_queue(),
+            Transport::None | Transport::Keep { .. } => {}
         }
     }
 }
