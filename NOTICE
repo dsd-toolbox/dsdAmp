@@ -11,7 +11,7 @@ This product includes code copied from:
 
 - dsd2pcm-rs (https://github.com/dsd-toolbox/dsd2pcm-rs), Copyright (c) 2026 The
   dsd2pcm-rs authors, MIT OR Apache-2.0: CI scripts (.github/scripts/rust-setup.sh,
-  .github/scripts/fuzz-smoke.sh).
+  .github/requirements/zizmor.txt, .github/scripts/fuzz-smoke.sh).
 
 - g-amp (https://github.com/gworkshopapps/g-amp), Copyright (c) 2026 Fill in the Blank, LLC,
   MIT: the gamp-skin and gamp-ui crates and the skin-gen tool, forked as crates/dsdamp-skin.

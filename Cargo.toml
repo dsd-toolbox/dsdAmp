@@ -1,8 +1,9 @@
 [workspace]
 resolver = "3"
 # Libraries are MIT OR Apache-2.0; the programs (and later the ASIO backend) are
-# GPL-3.0-or-later. Each crate states its own licence; .github/scripts/deny.sh checks the
-# libraries with deny.toml (permissive only) and the programs with deny-programs.toml.
+# GPL-3.0-or-later. Each crate states its own licence. .github/scripts/crate-policies.py
+# is the one list: deny.toml for the permissive crates, deny-programs.toml for the GPL
+# crates, and the licence texts that must sit beside each manifest.
 members = [
     "crates/dsdamp-sink",
     "crates/dsdamp-engine",
