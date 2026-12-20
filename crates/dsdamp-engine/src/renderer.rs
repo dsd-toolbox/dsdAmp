@@ -17,6 +17,17 @@ use std::time::Duration;
 /// Delay before retrying once when reopening the sink after a device or format change.
 const REBUILD_RETRY_DELAY: Duration = Duration::from_millis(50);
 
+/// How samples reach the device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Delivery {
+    /// PCM, including PCM converted from DSD. Engine volume applies.
+    #[default]
+    Pcm,
+    /// Native DSD pass-through. Engine volume, balance and the equalizer do not apply.
+    Dsd,
+}
+
 /// What a renderer reports about the output of the current track.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -31,6 +42,8 @@ pub struct OutputInfo {
     pub resampled_from: Option<u32>,
     /// What is known about resampling in the operating system's mixer behind this output.
     pub mixer: MixerResampling,
+    /// PCM or native DSD. Volume applies on PCM only.
+    pub delivery: Delivery,
 }
 
 impl OutputInfo {
@@ -42,6 +55,7 @@ impl OutputInfo {
             rate: None,
             resampled_from: None,
             mixer: MixerResampling::None,
+            delivery: Delivery::Pcm,
         }
     }
 
@@ -124,6 +138,17 @@ pub trait Renderer: Send + fmt::Debug {
     fn stop(&mut self);
     /// How far the current track has got; an error if playing failed.
     fn poll(&mut self) -> Result<Progress>;
+    /// Whether this renderer applies engine volume. A network speaker owns its own volume.
+    fn engine_gain(&self) -> bool {
+        true
+    }
+    /// Sets the engine volume. `snap` jumps there; otherwise the stream ramps. A no-op when
+    /// this renderer does not apply engine volume.
+    fn set_gain(&mut self, gain: dsdamp_sink::pcm::Gain, snap: bool) {
+        let _ = (gain, snap);
+    }
+    /// Drops a gapless track that has been opened and not yet started.
+    fn drop_pending(&mut self) {}
 }
 
 /// Plays through a local [`PcmSink`]: a decoder thread reads the source(s), runs the resampler
@@ -132,6 +157,7 @@ pub trait Renderer: Send + fmt::Debug {
 pub struct LocalRenderer<S: PcmSink> {
     sink: S,
     current: Option<Playing>,
+    gain: dsdamp_sink::pcm::Gain,
 }
 
 struct Playing {
@@ -181,7 +207,15 @@ impl fmt::Debug for PcmStreamGuard {
 impl<S: PcmSink> LocalRenderer<S> {
     /// A renderer playing through `sink`.
     pub fn new(sink: S) -> LocalRenderer<S> {
-        LocalRenderer { sink, current: None }
+        LocalRenderer { sink, current: None, gain: dsdamp_sink::pcm::Gain::default() }
+    }
+
+    fn apply_gain(shared: &Shared, gain: dsdamp_sink::pcm::Gain, snap: bool) {
+        if snap {
+            shared.install_gain(gain);
+        } else {
+            shared.retarget_gain(gain);
+        }
     }
 
     fn open_with_retry(&mut self, spec: StreamSpec) -> Result<dsdamp_sink::pcm::PcmStream> {
@@ -221,6 +255,7 @@ impl<S: PcmSink> LocalRenderer<S> {
         let queued = next_pair.is_some();
 
         let shared = Arc::clone(stream.shared());
+        Self::apply_gain(&shared, self.gain, true);
         let cancel = Arc::new(AtomicBool::new(false));
         let pushed = Arc::new(AtomicU64::new(u64::MAX));
         let boundaries = Arc::new(Mutex::new(VecDeque::new()));
@@ -291,6 +326,7 @@ impl<S: PcmSink> LocalRenderer<S> {
         let new_info = new_stream.info.clone();
         let new_shared = Arc::clone(new_stream.shared());
         new_shared.set_paused(was_paused);
+        Self::apply_gain(&new_shared, self.gain, true);
         let (producer, guard) = new_stream.into_parts();
         let (ack_tx, ack_rx) = mpsc::channel();
         p.cmds
@@ -435,6 +471,23 @@ impl<S: PcmSink> Renderer for LocalRenderer<S> {
             output,
         })
     }
+
+    fn engine_gain(&self) -> bool {
+        true
+    }
+
+    fn set_gain(&mut self, gain: dsdamp_sink::pcm::Gain, snap: bool) {
+        self.gain = gain;
+        if let Some(playing) = &self.current {
+            Self::apply_gain(&playing.stream, gain, snap);
+        }
+    }
+
+    fn drop_pending(&mut self) {
+        if let Some(playing) = &self.current {
+            let _ = playing.cmds.send(DecoderCmd::DropPending);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -449,6 +502,7 @@ mod tests {
             rate: Some(44_100),
             resampled_from: None,
             mixer: MixerResampling::None,
+            delivery: Delivery::Pcm,
         };
         assert_eq!(direct.describe(), "PCM 44.1 kHz, 2 ch");
 
@@ -458,6 +512,7 @@ mod tests {
             rate: Some(48_000),
             resampled_from: Some(44_100),
             mixer: MixerResampling::None,
+            delivery: Delivery::Pcm,
         };
         assert_eq!(engine_only.describe(), "PCM 48 kHz, 2 ch, resampled from 44.1 kHz");
 
@@ -467,6 +522,7 @@ mod tests {
             rate: Some(48_000),
             resampled_from: Some(44_100),
             mixer: MixerResampling::Known { rate: 48_000 },
+            delivery: Delivery::Pcm,
         };
         assert_eq!(mixer_same.describe(), "PCM 48 kHz, 2 ch, resampled from 44.1 kHz, OS mixer at 48 kHz");
 
@@ -476,6 +532,7 @@ mod tests {
             rate: Some(44_100),
             resampled_from: None,
             mixer: MixerResampling::Known { rate: 48_000 },
+            delivery: Delivery::Pcm,
         };
         assert_eq!(mixer_diff.describe(), "PCM 44.1 kHz, 2 ch, OS mixer resamples to 48 kHz");
 
@@ -485,6 +542,7 @@ mod tests {
             rate: Some(44_100),
             resampled_from: None,
             mixer: MixerResampling::MayResample,
+            delivery: Delivery::Pcm,
         };
         assert_eq!(mixer_unknown.describe(), "PCM 44.1 kHz, 2 ch, OS mixer may resample");
     }

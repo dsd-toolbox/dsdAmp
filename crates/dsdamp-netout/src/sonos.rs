@@ -324,6 +324,10 @@ impl Renderer for SonosRenderer {
         format!("Sonos {}", self.device.name)
     }
 
+    fn engine_gain(&self) -> bool {
+        false
+    }
+
     fn start(&mut self, source: Box<dyn Source>) -> dsdamp_engine::Result<OutputInfo> {
         self.stop();
         self.begin(source).map_err(|e| {

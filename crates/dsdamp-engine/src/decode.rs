@@ -69,6 +69,8 @@ pub(crate) enum DecoderCmd {
         resume_in_frame: u64,
         ack: Sender<Result<RebuildAck>>,
     },
+    /// Drop the track opened for gapless playback and not yet started. The current push continues.
+    DropPending,
 }
 
 /// Parameters to start a decoder thread.
@@ -216,7 +218,7 @@ impl Decoder {
 
     fn on_eof(&mut self) -> Result<()> {
         while let Ok(cmd) = self.cmds.try_recv() {
-            let interrupts = !matches!(cmd, DecoderCmd::QueueNext { .. });
+            let interrupts = !matches!(cmd, DecoderCmd::QueueNext { .. } | DecoderCmd::DropPending);
             self.handle_cmd(cmd)?;
             if interrupts || self.shared.needs_rebuild() {
                 return Ok(());
@@ -313,6 +315,10 @@ impl Decoder {
                 let _ = ack.send(res);
                 Ok(())
             }
+            DecoderCmd::DropPending => {
+                self.next_queue.clear();
+                Ok(())
+            }
         }
     }
 
@@ -406,7 +412,7 @@ impl Decoder {
                 return Ok(false);
             }
             while let Ok(cmd) = self.cmds.try_recv() {
-                let interrupts = !matches!(cmd, DecoderCmd::QueueNext { .. });
+                let interrupts = !matches!(cmd, DecoderCmd::QueueNext { .. } | DecoderCmd::DropPending);
                 self.handle_cmd(cmd)?;
                 if interrupts {
                     return Ok(false);
@@ -441,6 +447,7 @@ pub(crate) fn output_info_for(stream_info: &StreamInfo, source_rate: u32) -> Out
         rate: Some(stream_info.rate),
         resampled_from: (stream_info.rate != source_rate).then_some(source_rate),
         mixer: stream_info.mixer,
+        delivery: crate::renderer::Delivery::Pcm,
     }
 }
 

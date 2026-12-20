@@ -4,14 +4,14 @@
 use dsd2pcm::dsf::DsfWriter;
 use dsd2pcm::io::DsdWrite as _;
 use dsd2pcm::wav::{WavFormat, WavWriter};
-use dsdamp_engine::player::{Command, Event, Player, Status};
-use dsdamp_engine::renderer::{LocalRenderer, MixerResampling};
-use dsdamp_engine::source::{self, Container, Encoding};
+use dsdamp_engine::player::{Command, Event, Player, Repeat, Status, VOLUME_MAX_DB, VOLUME_MIN_DB};
+use dsdamp_engine::renderer::{Delivery, LocalRenderer, MixerResampling, OutputInfo, Renderer};
+use dsdamp_engine::source::{self, Container, Encoding, Source};
 use dsdamp_sink::pcm::{NullSink, Pace, PcmSink, PcmStream, Shared, StreamInfo, StreamSpec, fill, ring_for};
 use std::f64::consts::TAU;
 use std::fs::File;
 use std::io::BufWriter;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -299,6 +299,8 @@ fn dsd64_converts_to_the_right_pcm() {
     assert!(info.converted);
     assert_eq!((info.channels, info.rate, info.frames), (2, 88_200, 88_200));
     assert_eq!(info.describe(), "DSF, DSD64, 2 ch, converted to PCM 88.2 kHz");
+    assert_eq!(info.bit_depth, Some(1));
+    assert_eq!(info.bit_rate_bps, Some(2_822_400 * 2));
     let mut pcm = Vec::new();
     while src.read(&mut pcm).unwrap() > 0 {}
     assert_eq!(pcm.len(), 2 * 88_200);
@@ -739,4 +741,252 @@ fn device_format_change_mid_track_rebuilds_at_new_rate_and_keeps_position() {
 
     player.send(Command::Stop).unwrap();
     let _ = std::fs::remove_dir_all(dir);
+}
+
+fn wait_status(events: &Receiver<Event>, pred: impl Fn(&dsdamp_engine::player::State) -> bool) {
+    wait_for(events, |e| matches!(e, Event::State(s) if pred(s)));
+}
+
+#[test]
+fn format_fields_and_controls_round_trip() {
+    let dir = scratch("format");
+    let wav = dir.join("tone.wav");
+    write_wav(&wav, 8_000);
+    let info = source::open(&wav).unwrap().info().clone();
+    assert_eq!(info.bit_depth, Some(16));
+    assert_eq!(info.bit_rate_bps, Some(44_100 * 2 * 16));
+
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::RealTime)))).unwrap();
+    let fresh = player.state();
+    assert_eq!(fresh.volume_db, 0.0);
+    assert_eq!(fresh.balance, 0.0);
+    assert!(!fresh.muted);
+    assert!(fresh.gain_applied);
+    assert!(!fresh.shuffle);
+    assert_eq!(fresh.repeat, Repeat::Off);
+
+    let events = player.subscribe();
+    player.send(Command::SetVolume(f32::NAN)).unwrap();
+    player.send(Command::SetVolume(-100.0)).unwrap();
+    wait_status(&events, |s| s.volume_db == VOLUME_MIN_DB);
+    player.send(Command::SetVolume(3.0)).unwrap();
+    wait_status(&events, |s| s.volume_db == VOLUME_MAX_DB);
+    player.send(Command::SetBalance(f32::NAN)).unwrap();
+    player.send(Command::SetBalance(4.0)).unwrap();
+    wait_status(&events, |s| s.balance == 1.0);
+    player.send(Command::SetMute(true)).unwrap();
+    wait_status(&events, |s| s.muted && s.gain_applied && s.volume_db == VOLUME_MAX_DB);
+    player.send(Command::CycleRepeat).unwrap();
+    wait_status(&events, |s| s.repeat == Repeat::All);
+    player.send(Command::ToggleShuffle).unwrap();
+    wait_status(&events, |s| s.shuffle);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn queue_edits_do_not_restart_a_paused_track() {
+    let dir = scratch("edits");
+    let paths: Vec<_> = (0..4).map(|n| dir.join(format!("{n}.wav"))).collect();
+    for path in &paths {
+        write_wav(path, 44_100 * 3);
+    }
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::RealTime)))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(paths[..3].to_vec())).unwrap();
+    wait_status(&events, |s| s.status == Status::Playing);
+    player.send(Command::Pause).unwrap();
+    wait_status(&events, |s| s.status == Status::Paused);
+    let held = player.state().position;
+    player.send(Command::Enqueue(vec![paths[3].clone()])).unwrap();
+    wait_status(&events, |s| s.queue.len() == 4 && s.status == Status::Paused);
+    let after = player.state();
+    assert_eq!(after.index, Some(0));
+    assert_eq!(after.position, held);
+    player.send(Command::Remove(vec![2])).unwrap();
+    wait_status(&events, |s| s.queue.len() == 3 && s.status == Status::Paused);
+    assert_eq!(player.state().index, Some(0));
+    assert_eq!(player.state().position, held);
+    player.send(Command::Move { from: 1, to: 2 }).unwrap();
+    wait_status(&events, |s| s.queue.len() == 3 && s.index == Some(0) && s.status == Status::Paused);
+    assert_eq!(player.state().position, held);
+    player.send(Command::PlayIndex(2)).unwrap();
+    wait_status(&events, |s| s.index == Some(2) && s.status == Status::Playing);
+    assert!(player.state().position < Duration::from_millis(500));
+    player.send(Command::PlayIndex(9)).unwrap();
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(player.state().index, Some(2));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn removing_the_current_entry_starts_the_next() {
+    let dir = scratch("remove-current");
+    let a = dir.join("a.wav");
+    let b = dir.join("b.wav");
+    write_wav(&a, 44_100 * 3);
+    write_wav(&b, 44_100 * 3);
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::RealTime)))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![a, b.clone()])).unwrap();
+    wait_status(&events, |s| s.status == Status::Playing && s.index == Some(0));
+    player.send(Command::Remove(vec![0])).unwrap();
+    wait_status(&events, |s| s.status == Status::Playing && s.track.as_ref().is_some_and(|t| t.path == b));
+    assert_eq!(player.state().index, Some(0));
+    assert_eq!(player.state().queue.len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn shuffle_previous_retraces_and_repeat_one_holds() {
+    let dir = scratch("shuffle");
+    let paths: Vec<_> = (0..3).map(|n| dir.join(format!("{n}.wav"))).collect();
+    for path in &paths {
+        write_wav(path, 44_100 * 3);
+    }
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::RealTime)))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(paths.clone())).unwrap();
+    wait_status(&events, |s| s.status == Status::Playing);
+    player.send(Command::Pause).unwrap();
+    wait_status(&events, |s| s.status == Status::Paused);
+    player.send(Command::SetShuffle(true)).unwrap();
+    wait_status(&events, |s| s.shuffle && s.index == Some(0) && s.status == Status::Paused);
+    player.send(Command::Next).unwrap();
+    wait_status(&events, |s| s.status == Status::Playing && s.index != Some(0));
+    let first = player.state().index;
+    player.send(Command::Next).unwrap();
+    wait_status(&events, |s| s.index != first);
+    let second = player.state().index;
+    player.send(Command::Previous).unwrap();
+    wait_status(&events, |s| s.index == first);
+    player.send(Command::Previous).unwrap();
+    wait_status(&events, |s| s.index == Some(0));
+    player.send(Command::Next).unwrap();
+    wait_status(&events, |s| s.index == first);
+    assert_ne!(second, first);
+    drop(player);
+
+    let short = dir.join("short.wav");
+    write_wav(&short, 4_000);
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::Unpaced)))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::SetRepeat(Repeat::One)).unwrap();
+    player.send(Command::Open(vec![short])).unwrap();
+    wait_status(&events, |s| s.status == Status::Playing && s.repeat == Repeat::One);
+    let deadline = Instant::now() + Duration::from_millis(400);
+    while Instant::now() < deadline {
+        if let Ok(Event::QueueEnded) = events.recv_timeout(Duration::from_millis(20)) {
+            panic!("repeat one ended the queue");
+        }
+    }
+    assert_eq!(player.state().status, Status::Playing);
+    player.send(Command::SetRepeat(Repeat::Off)).unwrap();
+    wait_for(&events, |e| *e == Event::QueueEnded);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn volume_scales_pcm_and_is_unavailable_for_dsd_delivery() {
+    let dir = scratch("volume");
+    let wav = dir.join("sine.wav");
+    write_wav_sine(&wav, 44_100, 440.0, 0, 4_000);
+    let unity = capture(&wav, |player| {
+        player.send(Command::SetVolume(0.0)).unwrap();
+    });
+    let quiet = capture(&wav, |player| {
+        player.send(Command::SetVolume(-6.0)).unwrap();
+    });
+    let scale = 10f32.powf(-6.0 / 20.0);
+    let mut compared = 0;
+    for (full, scaled) in unity.iter().zip(quiet.iter()) {
+        if full.abs() > 1e-3 {
+            assert!((scaled / full - scale).abs() < 1e-3, "{scaled} / {full}");
+            compared += 1;
+        }
+    }
+    assert!(compared > 100, "only compared {compared} samples");
+
+    let muted = capture(&wav, |player| {
+        player.send(Command::SetMute(true)).unwrap();
+    });
+    assert!(muted.iter().all(|s| s.abs() < 1e-5));
+
+    let sided = capture(&wav, |player| {
+        player.send(Command::SetBalance(1.0)).unwrap();
+    });
+    let left: Vec<_> = sided.iter().step_by(2).copied().collect();
+    let right: Vec<_> = sided.iter().skip(1).step_by(2).copied().collect();
+    assert!(left.iter().all(|s| s.abs() < 1e-5));
+    assert!(right.iter().any(|s| s.abs() > 1e-2));
+
+    let player =
+        Player::spawn(Box::new(DsdDelivery { inner: LocalRenderer::new(NullSink::new(Pace::RealTime)) }))
+            .unwrap();
+    let events = player.subscribe();
+    player.send(Command::SetVolume(-6.0)).unwrap();
+    player.send(Command::Open(vec![wav])).unwrap();
+    wait_status(&events, |s| s.status == Status::Playing);
+    let state = player.state();
+    assert!(!state.gain_applied);
+    assert_eq!(state.volume_db, -6.0);
+    assert_eq!(state.output.as_ref().map(|o| o.delivery), Some(Delivery::Dsd));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn capture(path: &Path, prepare: impl FnOnce(&Player)) -> Vec<f32> {
+    let (sink, captured, _) = CaptureSink::new(44_100, Pace::Unpaced);
+    let player = Player::spawn(Box::new(LocalRenderer::new(sink))).unwrap();
+    let events = player.subscribe();
+    prepare(&player);
+    player.send(Command::Open(vec![path.to_path_buf()])).unwrap();
+    wait_for(&events, |e| *e == Event::QueueEnded);
+    captured.lock().unwrap().clone()
+}
+
+/// Reports every local stream as native DSD so gain is stored and not applied.
+#[derive(Debug)]
+struct DsdDelivery {
+    inner: LocalRenderer<NullSink>,
+}
+
+impl Renderer for DsdDelivery {
+    fn name(&self) -> String {
+        self.inner.name()
+    }
+
+    fn start(&mut self, source: Box<dyn Source>) -> dsdamp_engine::Result<OutputInfo> {
+        let mut info = self.inner.start(source)?;
+        info.delivery = Delivery::Dsd;
+        Ok(info)
+    }
+
+    fn start_gapless(
+        &mut self,
+        source: Box<dyn Source>,
+        next: Option<Box<dyn Source>>,
+    ) -> dsdamp_engine::Result<(OutputInfo, bool)> {
+        let (mut info, queued) = self.inner.start_gapless(source, next)?;
+        info.delivery = Delivery::Dsd;
+        Ok((info, queued))
+    }
+
+    fn set_paused(&mut self, paused: bool) -> dsdamp_engine::Result<()> {
+        self.inner.set_paused(paused)
+    }
+
+    fn stop(&mut self) {
+        self.inner.stop();
+    }
+
+    fn poll(&mut self) -> dsdamp_engine::Result<dsdamp_engine::renderer::Progress> {
+        let mut progress = self.inner.poll()?;
+        if let Some(info) = &mut progress.output {
+            info.delivery = Delivery::Dsd;
+        }
+        Ok(progress)
+    }
+
+    fn set_gain(&mut self, gain: dsdamp_sink::pcm::Gain, snap: bool) {
+        self.inner.set_gain(gain, snap);
+    }
 }

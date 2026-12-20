@@ -8,6 +8,9 @@
 //! The first slice (milestone L1) is in-process: start a [`Session`] on a renderer, send it
 //! [`Command`]s, read its [`State`] and subscribe to its [`Event`]s.
 //!
+//! Version 1 adds queue editing, volume, balance, mute, shuffle, repeat and format fields.
+//! The contract is docs/control-api.md.
+//!
 //! ```
 //! use dsdamp_control::{Command, Session, Status, outputs};
 //!
@@ -17,8 +20,8 @@
 //! # Ok::<(), dsdamp_control::Error>(())
 //! ```
 
-pub use dsdamp_engine::player::{Command, Event, State, Status};
-pub use dsdamp_engine::renderer::{MixerResampling, OutputInfo, Renderer};
+pub use dsdamp_engine::player::{Command, Event, Repeat, State, Status, VOLUME_MAX_DB, VOLUME_MIN_DB};
+pub use dsdamp_engine::renderer::{Delivery, MixerResampling, OutputInfo, Renderer};
 pub use dsdamp_engine::source::{Container, Encoding, TrackInfo};
 pub use dsdamp_engine::{Error, Result};
 
@@ -27,7 +30,7 @@ use std::path::Path;
 use std::sync::mpsc::Receiver;
 
 /// The version of this API. It changes when a command, state field or event changes meaning.
-pub const API_VERSION: u32 = 0;
+pub const API_VERSION: u32 = 1;
 
 /// A running core: a player on one renderer.
 #[derive(Debug)]

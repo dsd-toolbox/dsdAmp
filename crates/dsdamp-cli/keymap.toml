@@ -14,7 +14,7 @@ single_key_shortcuts = true
 
 # --- Command line (type a key, then Enter) ---
 # b stays previous and s stays stop. f and r stay the 10 s seek keys.
-# Repeat and shuffle are named; the core has no command for them yet.
+# R cycles repeat and S toggles shuffle.
 
 [[binding]]
 front = "cli"
@@ -71,14 +71,12 @@ front = "cli"
 keys = ["R"]
 action = "repeat"
 help = "repeat"
-available = false
 
 [[binding]]
 front = "cli"
 keys = ["S"]
 action = "shuffle"
 help = "shuffle"
-available = false
 
 [[binding]]
 front = "cli"

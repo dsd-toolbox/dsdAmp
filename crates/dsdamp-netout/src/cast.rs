@@ -687,6 +687,10 @@ impl Renderer for CastRenderer {
         format!("Cast {}", self.device.name)
     }
 
+    fn engine_gain(&self) -> bool {
+        false
+    }
+
     fn start(&mut self, source: Box<dyn Source>) -> dsdamp_engine::Result<OutputInfo> {
         self.release();
         self.begin(source).map_err(|e| {
