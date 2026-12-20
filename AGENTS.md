@@ -8,6 +8,8 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   `-D warnings`, crate licences, script syntax, unit tests; `.github/scripts/check.sh`; CI's lint
   job runs the same). CI also runs the tests on Linux x86_64 and aarch64, macOS arm64 and
   Windows x86_64, MSRV, cargo-deny (`make deny`), CodeQL and zizmor.
+  The unsigned Windows installer and portable zip are `.github/workflows/windows-packaging.yml`
+  (nightly, version tags and manual dispatch), not part of `make check`.
   A pull request that changes only documentation (Markdown, `docs/`, licence texts) skips the
   build, test, MSRV, cargo-deny and CodeQL work (`.github/scripts/changes.sh`); the required
   checks still report as passed. Workflow changes always run everything.
@@ -19,7 +21,7 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   then each front end exposes it.
 - **Licence boundary.** Library crates are MIT OR Apache-2.0, except `dsdamp-skin`, which is MIT
   only and keeps g-amp's notice (it is forked from g-amp's MIT crates); the programs (`dsdamp`,
-  `dsdamp-cli`, later `dsdamp-endpoint`) and the ASIO backend (`dsdamp-asio`) are
+  `dsdamp-cli`, `dsdamp-quality`, later `dsdamp-endpoint`) and the ASIO backend (`dsdamp-asio`) are
   GPL-3.0-or-later. No GPL or LGPL code, tables or coefficients in a library, and no library
   depends on a GPL crate (`deny.toml` enforces it; `deny-programs.toml` checks the GPL crates).
   Which licence is allowed, which config it uses and which texts the crate directory must
@@ -48,7 +50,11 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   stream encoder through libflac-sys).
 - **Audio quality gate.** Any change that alters audio output (conversion, volume, filters,
   packers) passes a dsd-measure run at a pinned dsd-measure version, with the measured effect in
-  the CHANGELOG; the version is bumped only in its own pull request.
+  the CHANGELOG; the version is bumped only in its own pull request. The resampler paths are
+  measured by `.github/workflows/quality.yml` (`.github/scripts/quality.sh`) with dsd-measure
+  0.1.3, commit `8010bbab950091cabffb20fb25e8a6a744569a6d`. A figure worse than the FFT path by
+  more than that release's repeatability fails the job. The repeatability is not raised to make
+  a run pass.
 - **Real-time path.** The sink thread or callback only copies prepared frames from an SPSC ring:
   no allocation, no locks, no I/O.
 - **Untrusted input** (audio files, `.wsz` skins, playlists, network streams): bounds-checked,

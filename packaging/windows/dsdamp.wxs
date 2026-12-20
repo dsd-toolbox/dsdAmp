@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later
+     Unsigned per-user installer for dsdamp-cli (#63).
+     Build: wix build packaging/windows/dsdamp.wxs -arch x64 -d Version=X.Y.Z
+       -d Exe=PATH\dsdamp-cli.exe -d Copying=COPYING -d Notice=NOTICE
+       -d SourceNote=PATH\SOURCE.txt -o dsdamp-X.Y.Z-x86_64-windows-unsigned.msi
+     WiX 4.0.5, the same command sacdfs uses. The GUI is not installed.
+     No administrator rights: files go under Local AppData and the user PATH.
+     The installed command is dsdamp-cli. Version must be at least 0.0.1. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="dsdamp" Manufacturer="dsd-toolbox" Version="$(Version)"
+           UpgradeCode="7abebe95-2f6f-431c-9e6b-0e8df72f0d30" Scope="perUser"
+           InstallerVersion="500">
+    <MajorUpgrade DowngradeErrorMessage="A newer dsdamp is already installed."
+                  AllowSameVersionUpgrades="yes" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="dsdamp">
+        <Component Id="Program" Guid="699278dd-bd9a-43b0-b773-050d51159a14">
+          <File Id="DsdampCli" Source="$(Exe)" KeyPath="yes" />
+          <!-- Removed again on uninstall. User PATH, so a per-user install needs no administrator. -->
+          <Environment Id="Path" Name="PATH" Value="[INSTALLFOLDER]" Action="set" Part="last"
+                       System="no" Permanent="no" />
+        </Component>
+
+        <Component Id="Notices" Guid="4ae0be5d-b8d0-47c9-9604-6f63a5d5ed39">
+          <File Id="Copying" Source="$(Copying)" KeyPath="yes" />
+          <File Id="Notice" Source="$(Notice)" />
+        </Component>
+
+        <Component Id="SourceNote" Guid="cad56952-5a9a-4abf-8c17-d801802ba46d">
+          <File Id="SourceTxt" Source="$(SourceNote)" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Main" Level="1">
+      <ComponentRef Id="Program" />
+      <ComponentRef Id="Notices" />
+      <ComponentRef Id="SourceNote" />
+    </Feature>
+  </Package>
+</Wix>

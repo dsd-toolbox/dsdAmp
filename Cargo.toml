@@ -10,6 +10,7 @@ members = [
     "crates/dsdamp-control",
     "crates/dsdamp-netout",
     "crates/dsdamp-cli",
+    "crates/dsdamp-quality",
     "crates/dsdamp",
 ]
 # Fuzz targets build with nightly and cargo-fuzz on their own (fuzz/Cargo.toml).

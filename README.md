@@ -19,6 +19,7 @@ as converted; nothing here is bit-perfect yet.
 | System | How | Guide |
 |---|---|---|
 | Linux, macOS, Windows | Built and tested in CI from source; no release yet (0.1 is planned after milestone M3) | [design](docs/design.md) |
+| Windows packages | Unsigned MSI and a portable `dsdamp-cli` zip, built nightly, on tags and when started by hand. Not a release, and not signed | [Windows packaging](docs/packaging-windows.md) |
 
 Native DSD output will be claimed only for DAC and OS pairs tested on real hardware.
 
@@ -43,7 +44,8 @@ with whether dsdamp resampled and what is known about OS-mixer resampling). Trac
 the device does not take are resampled (with a bounded FFT resampler for standard ratios and a
 windowed-sinc fallback for odd ratios); consecutive same-rate tracks play gaplessly through one
 resampler, seeking resets and pre-rolls the resampler, and a mid-track device or format change
-rebuilds the output at the new rate from the same position. A mono track plays on both channels
+rebuilds the output at the new rate from the same position. CI measures the sinc backend,
+gapless playback and seek against the FFT path with dsd-measure (the figures are in the changelog). A mono track plays on both channels
 of a stereo pair. Building needs the ALSA development files on Linux (`alsa-lib-devel` on Fedora
 and RHEL, `libasound2-dev` on Debian and Ubuntu). `--output null` plays into nothing, for tests.
 If the output cannot be reached, playback stops on the current track and reports that once;
@@ -68,6 +70,7 @@ needs cmake and a C and C++ compiler (libFLAC is built from source).
 ## Documentation
 
 - [Design and decisions](docs/design.md): the crates, the architecture and each decision with its reason
+- [Windows packaging](docs/packaging-windows.md): unsigned installer and portable zip
 - [Crate notes](docs/crates.md): licence, maintenance, advisories and the issues that matter for
   cpal, symphonia, ratatui and rtrb
 - [Rules for contributors and agents](AGENTS.md)
@@ -78,7 +81,7 @@ needs cmake and a C and C++ compiler (libFLAC is built from source).
 The library crates (`dsdamp-sink`, `dsdamp-engine`, `dsdamp-control`) are licensed under either
 of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option; `dsdamp-skin`, forked from
 g-amp, will be MIT only. The programs (`dsdamp`,
-`dsdamp-cli`) and, later, the ASIO backend `dsdamp-asio` are licensed under
+`dsdamp-cli`, `dsdamp-quality`) and, later, the ASIO backend `dsdamp-asio` are licensed under
 [GPL-3.0-or-later](COPYING). The documentation is licensed under
 [CC BY 4.0](LICENSES/CC-BY-4.0.txt). [NOTICE](NOTICE) and [PROVENANCE.md](PROVENANCE.md) list
 what comes from elsewhere.
