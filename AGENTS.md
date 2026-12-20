@@ -54,7 +54,8 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   function over 200 code lines. Local exceptions only as `#[expect(lint, reason = "...")]`.
 - **Unsafe code** lives only in named files (driver FFI, SIMD dispatch), listed here when they
   exist, each block with a `// SAFETY:` note: `crates/dsdamp-netout/src/flac.rs` (libFLAC's
-  stream encoder through libflac-sys).
+  stream encoder through libflac-sys), `crates/dsdamp-sink/src/wasapi_exclusive.rs` (WASAPI
+  exclusive mode through COM).
 - **Audio quality gate.** Any change that alters audio output (conversion, volume, filters,
   packers) passes a dsd-measure run at a pinned dsd-measure version, with the measured effect in
   the CHANGELOG; the version is bumped only in its own pull request. The resampler paths are

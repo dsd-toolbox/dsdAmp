@@ -1,0 +1,2 @@
+# No function over 200 code lines (lint `too_many_lines` in Cargo.toml).
+too-many-lines-threshold = 200

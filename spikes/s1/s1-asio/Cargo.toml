@@ -1,0 +1,17 @@
+[package]
+name = "s1-asio"
+description = "S1 spike: throwaway ASIO player on ndsd-asio-sys"
+license = "GPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# One author; binds ASIOFuture, which cpal's asio-sys does not (vetting note in docs/spikes/s1.md).
+ndsd-asio-sys = "=0.2.5"
+s1-sink.workspace = true

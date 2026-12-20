@@ -27,6 +27,7 @@ Wave64, A-law and mu-law were surveyed on 20 December 2026 and are not played. E
 | Linux, macOS, Windows | Built and tested in CI from source; no release yet (0.1 is planned after milestone M3) | [design](docs/design.md) |
 | Linux packages | Fedora RPM, two Flatpaks and a .deb, built in CI, not published | [packaging](docs/packaging.md) |
 | Windows packages | Unsigned MSI and a portable zip (`dsdamp.exe` and `dsdamp-cli.exe`), built nightly, on tags and when started by hand. Not a release, and not signed | [Windows packaging](docs/packaging-windows.md) |
+| Windows simulated output | Nightly and when started by hand: FlexASIO on a virtual render endpoint, and a DoP capture. Stands in for a DAC. A real DAC is issue #7 | [windows-sim](docs/windows-sim.md) |
 | macOS PCM | Nightly build of `dsdamp-cli` on macos-latest (CoreAudio). Not a release and not a DAC. DoP frames are not in this build yet | [design](docs/design.md) |
 
 Native DSD output will be claimed only for DAC and OS pairs tested on real hardware.
@@ -199,6 +200,7 @@ On Linux it runs on Wayland or X11, loading their libraries at run time.
 - [MPD protocol subset](docs/mpd-protocol.md)
 - [Linux packaging](docs/packaging.md): Fedora RPM, Flatpak bundles and a .deb
 - [Windows packaging](docs/packaging-windows.md): unsigned installer and portable zip
+- [Simulated Windows output](docs/windows-sim.md): FlexASIO on a virtual endpoint, not a DAC
 - [Crate notes](docs/crates.md): licence, maintenance, advisories and the issues that matter for
   cpal, symphonia, ratatui and rtrb, and the skin crates
 - [Rules for contributors and agents](AGENTS.md)

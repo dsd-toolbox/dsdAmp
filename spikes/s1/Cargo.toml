@@ -1,0 +1,54 @@
+# S1 feasibility spike (#5, #6, #26): throwaway code, kept out of the main workspace so that
+# none of it is mistaken for M1 code. It follows the same lints and licence split: the
+# library is MIT OR Apache-2.0, the two programs are GPL-3.0-or-later (s1-asio links the
+# ASIO SDK). Findings are in docs/spikes/s1.md.
+[workspace]
+resolver = "3"
+members = ["s1-sink", "s1-realtime", "s1-asio"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+repository = "https://github.com/dsd-toolbox/dsdamp"
+
+[workspace.dependencies]
+s1-sink = { path = "s1-sink" }
+# dsd-upsample's unreleased 0.3.0 (main), which breaks the 0.2 API (dsd2pcm 0.2, its own error
+# and io types): the spike measures what the engine will build on. Pinned to one commit; moves to
+# "=0.3.0" from crates.io once it is released.
+dsd-upsample = { git = "https://github.com/dsd-toolbox/dsd-upsample-rs", rev = "f7d43cc2caf20ea29582bf68fb9227d77eb02450" }
+rtrb = "0.4.1"
+
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+# unsafe lives in named files only (driver FFI, SIMD dispatch), each allowed there with
+# #[expect(unsafe_code, reason = "...")] and every block carrying a SAFETY comment.
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+# Panics on hostile input are bugs; these catch the common sources.
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+# Every unsafe block and unsafe impl says why it is sound, in a SAFETY comment.
+undocumented_unsafe_blocks = "deny"
+# No function over 200 code lines (clippy.toml).
+too_many_lines = "warn"
+# Local exceptions only as #[expect(lint, reason = "...")], never #[allow].
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+# Preventive performance lints.
+needless_collect = "warn"
+large_enum_variant = "warn"
+large_stack_arrays = "warn"
+large_futures = "warn"
+large_types_passed_by_value = "warn"
+
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+debug = "line-tables-only"

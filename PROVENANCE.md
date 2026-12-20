@@ -23,3 +23,5 @@ Recorded now so the boundary is decided before the code arrives (docs/design.md)
 | NeoAmp (https://github.com/BlakeGardner/NeoAmp) | Behaviour reference only: no licence, so no code is taken | — | — |
 | cliamp | TUI layout and keys, ideas only, no code | MIT | M4 |
 | `dsdamp-asio` | Steinberg ASIO SDK. Since late 2025 the SDK is GPL-3.0-or-later or proprietary; dsdamp takes the GPL route, so `dsdamp-asio` and the programs that use it are GPL-3.0-or-later. Steinberg's terms for the ASIO name and logo are still to be checked | GPL-3.0-or-later | M6b |
+| `spikes/s1/s1-asio` | `ndsd-asio-sys` 0.2.5 (Apache-2.0). Its build downloads the Steinberg ASIO SDK. Not a member of the root workspace | Apache-2.0 crate; SDK GPL-3.0-or-later | S1 spike only |
+| FlexASIO 1.10b and Scream 4.0 | Installed by `.github/scripts/flexasio-sim.sh` on the Windows runner. Not compiled into dsdAmp. FlexASIO is the software ASIO driver; Scream is the virtual render endpoint | FlexASIO MIT; Scream MS-PL | Simulated Windows output (`docs/windows-sim.md`). A real DAC is issue #7 |

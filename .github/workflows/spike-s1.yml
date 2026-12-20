@@ -1,0 +1,113 @@
+# S1 feasibility spike and the simulated Windows DAC (#17, #26, docs/spikes/s1.md,
+# docs/windows-sim.md).
+#
+# Not on pull requests. The benchmark and the virtual-audio install are too heavy for the
+# shared runner pool. Nightly, and when started by hand. Not a required check.
+#
+# The Windows job installs a virtual render endpoint and FlexASIO. That stands in for a DAC.
+# A real DAC (issue #7) is still required for native DSD mode, bit order and channel mapping.
+name: spike-s1
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # nightly, 03:17 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: spike-s1
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_STABLE: 1.100.0
+
+jobs:
+  linux:
+    name: bench (x86_64-linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      # UBI 10 (ubi10/ubi 10.3), pinned by digest.
+      image: registry.access.redhat.com/ubi10/ubi@sha256:1e9193f051ac70582821c8a941325c5053488c54c75cd0c31b577d871ac29dba
+    defaults:
+      run:
+        shell: bash
+        working-directory: spikes/s1
+    steps:
+      - name: Packages
+        working-directory: /
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc util-linux && dnf clean all
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust (.github/scripts/rust-setup.sh)
+        working-directory: .
+        run: .github/scripts/rust-setup.sh "$RUST_STABLE" rustfmt,clippy
+      - name: fmt, clippy, tests
+        run: |
+          cargo fmt --all --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+      - name: Benchmark (20 s per row)
+        run: |
+          cargo build --release --locked -p s1-realtime
+          {
+            echo "### s1-realtime on a GitHub-hosted Linux runner (simulated clock, not a DAC)"
+            ./target/release/s1-realtime --seconds 20
+            ./target/release/s1-realtime --seconds 20 --input pass --mult 2048 --no-header
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  windows:
+    name: ASIO + bench (x86_64-windows)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_STABLE" --profile minimal -c clippy
+          rustup default "$RUST_STABLE"
+      - name: Include path for the ASIO SDK
+        run: |
+          sdk=$(cygpath -m "$TEMP")/asio_sdk
+          echo "CXXFLAGS=/I$(cygpath -w "$TEMP")\\asio_sdk" >> "$GITHUB_ENV"
+          echo "BINDGEN_EXTRA_CLANG_ARGS=-I$sdk -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH" >> "$GITHUB_ENV"
+      - name: Build the ASIO spike
+        working-directory: spikes/s1
+        run: cargo build --release --locked -p s1-asio
+      - name: FlexASIO on a virtual render endpoint
+        timeout-minutes: 15
+        run: |
+          {
+            echo "### Simulated DAC: FlexASIO on a virtual render endpoint (not hardware)"
+            echo '```'
+            bash .github/scripts/flexasio-sim.sh spikes/s1/target/release/s1-asio.exe
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: WASAPI exclusive probe
+        env:
+          DSDAMP_REQUIRE_DEVICE: "1"
+        run: |
+          {
+            echo "### WASAPI exclusive on the virtual endpoint (not a DAC)"
+            echo '```'
+            cargo test -p dsdamp-sink --lib probe_exclusive -- --nocapture
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Benchmark (20 s per row)
+        working-directory: spikes/s1
+        run: |
+          cargo build --release --locked -p s1-realtime
+          {
+            echo "### s1-realtime on a GitHub-hosted Windows runner (simulated clock, not a DAC)"
+            ./target/release/s1-realtime.exe --seconds 20
+            ./target/release/s1-realtime.exe --seconds 20 --input pass --mult 2048 --no-header
+          } | tee -a "$GITHUB_STEP_SUMMARY"
