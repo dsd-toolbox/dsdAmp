@@ -274,8 +274,12 @@ they are ordinary TCP tests):
   the session.
 - The decoder is fuzzed (`fuzz/`, target `net_message`).
 
-The issue's two-hour DSD256 stereo run over gigabit, on aarch64 hardware, with no underruns
-and a byte-identical capture, is `scripts/endpoint-soak.sh`. CI does not run it.
+The two-hour DSD256 stereo run is `scripts/endpoint-soak.sh`. A nightly job on an aarch64
+runner plays both roles on one machine (`pair`), with the sleep clock, and compares the
+capture through a pipe so the 20,321,280,000 bytes are not stored. That job is a software
+stand-in for two machines on gigabit and for a DAC. A real DAC adds the device clock, USB
+bit order, channel mapping and a second machine (#7). A late wake is counted and does not
+fail the job. A buffer underrun or a byte mismatch does. Pull requests do not run it.
 
 ## What version 1 does not do
 

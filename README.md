@@ -162,10 +162,13 @@ cargo run --release -p dsdamp-endpoint -- send --connect 127.0.0.1:57055 --rate 
 cargo run --release -p dsdamp-endpoint -- check --capture capture.raw --rate 11289600 --channels 2 --packing DSD_U8 --seconds 1
 ```
 
-The two-hour stereo DSD256 run over gigabit, on aarch64 hardware, is
-[scripts/endpoint-soak.sh](scripts/endpoint-soak.sh). CI does not run it. Loopback tests cover
-the capture path. `--alsa` needs the same ALSA development files as the system output, and it
-is Linux only.
+The two-hour stereo DSD256 run is
+[scripts/endpoint-soak.sh](scripts/endpoint-soak.sh). A nightly job on an aarch64 runner
+plays both roles on one machine, with the sleep clock, and compares the capture as it is
+written. That job is a software stand-in: it is not two machines on gigabit and it is not a
+DAC. A real DAC adds the device clock, USB bit order, channel mapping and a second machine
+(#7). A late wake is reported and does not fail the job. Loopback tests cover the capture
+path. `--alsa` needs the same ALSA development files as the system output, and it is Linux only.
 
 ### The skinned window
 

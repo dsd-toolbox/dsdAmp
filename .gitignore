@@ -8,3 +8,5 @@ __pycache__/
 /fuzz/corpus
 /fuzz/artifacts
 /fuzz/coverage
+/soak-result.md
+/soak-comment.md
