@@ -226,6 +226,8 @@ impl Drop for Slot {
 struct Media {
     path: PathBuf,
     mime: &'static str,
+    /// Optional byte slice within `path` (offset, length); `None` serves the whole file.
+    slice: Option<(u64, u64)>,
     /// Set while the file may still be growing.
     growth: Option<Arc<Growth>>,
 }
@@ -273,6 +275,19 @@ impl MediaServer {
         self.publish_growing(path, mime, ext, None)
     }
 
+    /// Offers bytes `offset..offset + len` of `path` as `mime` under a new unguessable URL,
+    /// which it returns. Ranges are resolved relative to that slice.
+    pub fn publish_slice(
+        &self,
+        path: PathBuf,
+        mime: &'static str,
+        ext: &str,
+        offset: u64,
+        len: u64,
+    ) -> String {
+        self.publish_entry(Media { path, mime, slice: Some((offset, len)), growth: None }, ext)
+    }
+
     /// [`publish`](MediaServer::publish) for a file that is still being written: until
     /// `growth` says it is complete, a request for the whole file gets `200 OK` with no
     /// `Content-Length` and the bytes as they are written, then the connection closes. A
@@ -284,13 +299,14 @@ impl MediaServer {
         ext: &str,
         growth: Option<Arc<Growth>>,
     ) -> String {
+        self.publish_entry(Media { path, mime, slice: None, growth }, ext)
+    }
+
+    fn publish_entry(&self, media: Media, ext: &str) -> String {
         let n = self.counter.fetch_add(1, Ordering::Relaxed);
         let token = format!("{:016x}{n:x}", random_u64());
         let key = format!("/m/{token}.{ext}");
-        self.files
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key.clone(), Arc::new(Media { path, mime, growth }));
+        self.files.lock().unwrap_or_else(PoisonError::into_inner).insert(key.clone(), Arc::new(media));
         format!("http://{}{key}", self.addr)
     }
 
@@ -467,7 +483,14 @@ fn send_growing(out: &mut TcpStream, m: &Media, g: &Growth, head_only: bool) -> 
 
 fn send_file(out: &mut TcpStream, m: &Media, req: &Request, head_only: bool) -> std::io::Result<()> {
     let mut file = File::open(&m.path)?;
-    let len = file.metadata()?.len();
+    let file_len = file.metadata()?.len();
+    let (base, len) = match m.slice {
+        Some((off, n)) => {
+            let clamped = off.min(file_len);
+            (clamped, n.min(file_len.saturating_sub(clamped)))
+        }
+        None => (0, file_len),
+    };
     let conn = if req.close { "close" } else { "keep-alive" };
     let common = format!(
         "Content-Type: {}\r\nAccept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\nConnection: {conn}\r\n",
@@ -493,7 +516,7 @@ fn send_file(out: &mut TcpStream, m: &Media, req: &Request, head_only: bool) -> 
     head.push_str("\r\n");
     out.write_all(head.as_bytes())?;
     if !head_only && body > 0 {
-        file.seek(SeekFrom::Start(first))?;
+        file.seek(SeekFrom::Start(base + first))?;
         std::io::copy(&mut file.take(body), out)?;
     }
     out.flush()
@@ -950,6 +973,25 @@ mod tests {
         server.withdraw(&url);
         let r = request(&u.authority, "GET", &u.path, &[], b"", t).unwrap();
         assert_eq!(r.status, 404);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn serves_a_file_slice_with_relative_ranges() {
+        let dir = std::env::temp_dir().join(format!("dsdamp-netout-slice-{}", random_u64()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.wav");
+        std::fs::write(&path, b"HDR!0123456789END").unwrap();
+        let server = MediaServer::bind(IpAddr::from([127, 0, 0, 1])).unwrap();
+        let url = server.publish_slice(path, "audio/L16", "pcm", 4, 10);
+        let u = parse_url(&url).unwrap();
+        let t = Duration::from_secs(5);
+        let r = request(&u.authority, "GET", &u.path, &[], b"", t).unwrap();
+        assert_eq!((r.status, r.body.as_slice()), (200, &b"0123456789"[..]));
+        let r = request(&u.authority, "GET", &u.path, &[("Range", "bytes=2-5")], b"", t).unwrap();
+        assert_eq!((r.status, r.body.as_slice()), (206, &b"2345"[..]));
+        let r = request(&u.authority, "GET", &u.path, &[("Range", "bytes=10-")], b"", t).unwrap();
+        assert_eq!(r.status, 416);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

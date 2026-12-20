@@ -8,7 +8,7 @@ PackageName: dsdamp
 PackageUrl: https://github.com/dsd-toolbox/dsdAmp
 License: GPL-3.0-or-later
 LicenseUrl: https://github.com/dsd-toolbox/dsdAmp/blob/main/COPYING
-ShortDescription: Command-line player for DSD and PCM files
-Description: dsdamp's terminal program, dsdamp-cli. The manifest installs the unsigned per-user MSI. Signing is still to come.
+ShortDescription: Play DSD and PCM files in a skinned window or from the terminal
+Description: dsdamp provides the skinned window (dsdamp) and the terminal program (dsdamp-cli). The manifest installs the unsigned per-user MSI. Signing is still to come.
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

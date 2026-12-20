@@ -282,7 +282,7 @@ published sources, MSRV 1.85. The hold is the panics and the allocation, not the
 | WavPack, including DSD | `wavicle` 0.2.0, `oxideav-wavpack` 0.0.6 | later | `wavicle` is MPL-2.0, forbids `unsafe`, is fuzzed and bit-exact for PCM, and declares Rust 1.97. It rejects DSD. `oxideav-wavpack` declares Rust 1.95. [148](https://github.com/dsd-toolbox/dsdAmp/issues/148) |
 | Monkey's Audio | `ape-decoder` 0.3.2, `oxideav-ape` 0.0.6 | later | `ape-decoder` is MIT OR Apache-2.0, Rust 1.70, denies `unsafe`, and has fuzz targets. Last release commit 18 March 2026, no issue-response record. `oxideav-ape` declares Rust 1.95 and overflows on a hostile header ([OxideAV/oxideav-ape#8](https://github.com/OxideAV/oxideav-ape/issues/8)). [149](https://github.com/dsd-toolbox/dsdAmp/issues/149) |
 | TTA | `oxideav-tta` 0.0.5 | later | Only pure-Rust TTA crate found. MIT, Rust 1.95, 0.0.x. [150](https://github.com/dsd-toolbox/dsdAmp/issues/150) |
-| SACD ISO | none | not this round | Named in the engine overview and not opened. `scarletbook` is not a dependency. Not one of the candidates above. |
+| SACD ISO | `scarletbook` `=1.3.4` (`default-features = false`) | supported (shared DSD path) | MIT OR Apache-2.0, MSRV 1.85. Reads TOC title, artist and duration; streams plain DSD and DST decoded to DSD64 on the fly via `source::open_dsd` into the exact same DSD path as DSF and DFF (`source::pack_dsd` for native DSD/DoP packing, or the shared `DsdSource` on PCM outputs). No ISO-specific PCM conversion. Stereo by default; multichannel selectable via `SetSacdArea` / `--area multichannel`. Contiguous tracks share boundary frames for gapless PCM fallback without leaking bytes into raw DSD. Fuzz target `sacd_iso`. [207](https://github.com/dsd-toolbox/dsdAmp/issues/207) |
 
 C library bindings were not added. Opus via `opus` 0.4.0 and `opusic-sys` 0.7.9 (November 2026)
 needs a C toolchain and `unsafe` FFI. `audiopus` was last updated April 2021. WavPack via
@@ -481,6 +481,17 @@ consumption edge case, neither on the one-shot inflate with a limit used here.
 ### serde and serde_json
 
 Already in the tree (the network outputs). Used once, to parse the compiled-in sprite table.
+The control transport also uses them for its JSON frames.
+
+### getrandom 0.2.17
+
+**Verdict: adopt**, already in the tree through ring (the Cast TLS provider). `dsdamp-control`
+now depends on it directly so a pairing secret is drawn from the operating system. Stay on
+0.2.17. The 0.3 line would be a second copy, and `multiple-versions` is denied.
+
+**Licence.** MIT OR Apache-2.0. It is a small wrapper over the platform random source, not a
+parser of audio or of network payloads. The rust-random project maintains it; 0.2.17 is the
+current 0.2 release and is the copy ring 0.17.14 already links.
 
 ## GUI crates (dsdamp)
 

@@ -60,20 +60,47 @@ jobs:
           pattern: dsdamp-*
           path: assets
           merge-multiple: true
-      - name: Checksums and release notes
+      - name: Check packages, checksums and release notes
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm msitools flatpak ostree
           version=${TAG#v}
+          # Drop any per-job checksum file (windows-packaging uploads its own).
+          rm -f assets/SHA256SUMS
+          # GitHub Release asset uploads replace '~' with '.'. Rename first so
+          # local names and SHA256SUMS match the stored release assets (#206).
+          (
+            cd assets
+            for f in *~*; do
+              [[ -e $f ]] || continue
+              dest=${f//\~/.}
+              [[ ! -e $dest ]] || { echo "::error::renaming $f to $dest would overwrite an existing file"; exit 1; }
+              mv -- "$f" "$dest"
+            done
+          )
           ls -l assets
-          (cd assets && sha256sum -- * > SHA256SUMS)
+          .github/scripts/check-release-assets.sh assets
+          # Write SHA256SUMS outside assets/ so it never lists itself (#206).
+          (cd assets && sha256sum -- * > ../SHA256SUMS)
+          if grep -q '  SHA256SUMS$' SHA256SUMS; then
+            echo "::error::SHA256SUMS must not list itself"
+            exit 1
+          fi
+          if grep -q '~' SHA256SUMS; then
+            echo "::error::SHA256SUMS contains '~', which GitHub renames to '.'"
+            exit 1
+          fi
+          mv SHA256SUMS assets/SHA256SUMS
+          (cd assets && sha256sum -c SHA256SUMS)
           # The CHANGELOG section for this version, up to the next version heading.
           awk -v v="$version" '
             /^## / { if (found) exit; if ($0 ~ "^## \\[?" v "\\]?([^0-9A-Za-z.-]|$)") { found = 1; next } }
             found { print }
           ' CHANGELOG.md > notes.md
           test -s notes.md
-      - name: Create the draft release
+      - name: Create and verify the draft release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -82,3 +109,7 @@ jobs:
           [[ $TAG == *-* ]] && pre=(--prerelease)
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft "${pre[@]}" \
             --title "dsdamp ${TAG#v}" --notes-file notes.md --verify-tag assets/*
+          verify=$(mktemp -d)
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$verify"
+          (cd "$verify" && sha256sum -c SHA256SUMS)
+          rm -rf "$verify"

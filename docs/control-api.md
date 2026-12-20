@@ -150,7 +150,7 @@ and an unsmoothed coefficient swap can ring.
 
 ## Version 3
 
-Version 3 adds bit-perfect mode and a pause at format changes. Earlier commands and fields
+Version 3 adds bit-perfect mode, a pause at format changes and the read-ahead report. Earlier commands and fields
 keep their meaning.
 
 | Command | Effect |
@@ -187,12 +187,38 @@ starts, so the switch does not wait for opening, the DSD-to-PCM filters or the f
 A queue edit that changes the next entry drops it. A native DSD output, once one exists, uses its idle pattern (`0x69`) for the same
 pause; none exists yet (#175).
 
+## Read-ahead report
+
+Version 3 also adds `State.feed`, the read-ahead of the current track. Nothing new is sent: the
+player fills the report while a track is open.
+
+| Field | Meaning |
+|---|---|
+| `mount` | `Local`, `Smb`, `Nfs`, `Sacdfs` or `Other`, from the operating system's mount table. This is the filesystem of the path. A sacdfs mount that sits on another share is `Sacdfs`. |
+| `stalls` | Times playback waited because the buffer was empty. |
+| `stall_wait` | Time spent in those waits. |
+| `buffered_bytes` | Interleaved `f32` bytes in the buffer. |
+| `target` | How much audio the reader tries to keep. Five seconds. |
+| `byte_cap` | The hard cap, 32 MiB. It wins when five seconds would be larger. |
+
+SMB, NFS and sacdfs are paths the operating system has already mounted. The player does not
+speak those protocols. HTTP input is not in this version. While nothing is open, `feed` is
+the idle report: local, no stalls, and the same target and cap.
+
+The slow-source tests that exercise this buffer stand in for a long play from a NAS and for
+a DAC. They do not open a share and they do not play to hardware. A real soak, and a listen
+on a real DAC, are still open.
+
 ## From another app
 
 A subset of the MPD text protocol sends these same commands. The command list, the library
 directory and what the loopback tests stand in for are
 [the protocol note](mpd-protocol.md). The listener does not carry audio.
 
+## Over the network
+
+The same commands travel over TCP. Pairing, the frame layout and what the loopback tests stand
+in for are [the control transport](control-remote.md). The visualiser stays in-process.
 ## Terminal UI
 
 `dsdamp-cli tui` is a client of this API. It sends the commands above and draws `State`, plus the

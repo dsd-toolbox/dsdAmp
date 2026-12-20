@@ -271,6 +271,11 @@ version = "0.1.0-beta.1"
 dependencies = [
  "dsdamp-engine",
  "dsdamp-sink",
+ "getrandom 0.2.17",
+ "mdns-sd",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
@@ -281,6 +286,7 @@ dependencies = [
  "dsd2pcm",
  "dsdamp-sink",
  "rubato",
+ "scarletbook",
  "thiserror",
 ]
 
@@ -904,6 +910,15 @@ dependencies = [
  "ring",
  "rustls-pki-types",
  "untrusted",
+]
+
+[[package]]
+name = "scarletbook"
+version = "1.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d9bf1ee0915483cd1be88476c18c86067ec17c2d82ce04752576253362aa4410"
+dependencies = [
+ "thiserror",
 ]
 
 [[package]]

@@ -25,6 +25,7 @@ pub mod error;
 pub mod flac;
 pub mod http;
 mod mdns;
+pub mod slimproto;
 pub mod sonos;
 pub mod stream;
 pub mod upnp;

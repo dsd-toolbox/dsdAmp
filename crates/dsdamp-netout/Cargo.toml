@@ -1,6 +1,6 @@
 [package]
 name = "dsdamp-netout"
-description = "dsdamp's network outputs: speakers over HTTP (Sonos, Chromecast) and AirPlay 1 (RAOP)"
+description = "dsdamp's network outputs: speakers that pull a stream over HTTP (Sonos, Chromecast, UPnP renderers, squeezelite through SlimProto) and AirPlay 1 (RAOP)"
 license = "MIT OR Apache-2.0"
 version.workspace = true
 edition.workspace = true
