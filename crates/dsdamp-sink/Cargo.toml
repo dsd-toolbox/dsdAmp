@@ -18,5 +18,8 @@ cpal = { workspace = true, optional = true }
 rtrb.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+alsa = { workspace = true }
+
 [lints]
 workspace = true

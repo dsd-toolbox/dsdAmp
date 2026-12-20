@@ -15,10 +15,11 @@ path = "src/main.rs"
 
 [dependencies]
 dsdamp-net.workspace = true
+dsdamp-sink.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-alsa = "=0.11.0"
+alsa = { workspace = true }
 
 [lints]
 workspace = true

@@ -86,8 +86,8 @@ alsa, alsa-sys, libc, bitflags, cfg-if, dasp_sample, and pkg-config as a build d
 
 ## alsa 0.11.0
 
-**Verdict: pin `=0.11.0`.** cpal 0.18.2 already links this crate. `dsdamp-endpoint` uses the same
-version so the graph does not carry two. 0.12.0 and 0.12.1 were not taken. The lockfile checksum
+**Verdict: pin `=0.11.0`.** cpal 0.18.2 already links this crate. `dsdamp-sink` (Linux) and
+`dsdamp-endpoint` use the same version so the graph does not carry two. 0.12.0 and 0.12.1 were not taken. The lockfile checksum
 is `812947049edcd670a82cd5c73c3661d2e58468577ba8489de58e1a73c04cbd5d`.
 
 **Licence.** The published crate says `Apache-2.0/MIT`, which cargo-deny already accepts through

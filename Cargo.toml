@@ -40,6 +40,8 @@ dsdamp-net = { path = "crates/dsdamp-net" }
 dsd2pcm = { version = "=0.2.1", default-features = false, features = ["flac"] }
 rtrb = "0.4.1"
 cpal = { version = "0.18.2", default-features = false }
+# Same pin as cpal. A newer alsa crate would be a second copy.
+alsa = "=0.11.0"
 rubato = "=4.0.0"
 audioadapter-buffers = "=4.0.0"
 thiserror = "2"
