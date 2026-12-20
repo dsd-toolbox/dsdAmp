@@ -16,6 +16,7 @@ pub mod encode;
 pub mod error;
 pub mod flac;
 pub mod http;
+pub mod slimproto;
 pub mod sonos;
 pub mod upnp;
 mod workdir;

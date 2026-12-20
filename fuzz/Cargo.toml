@@ -58,6 +58,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "slimproto_packet"
+path = "fuzz_targets/slimproto_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "resampler_rate"
 path = "fuzz_targets/resampler_rate.rs"
 test = false

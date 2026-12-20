@@ -72,6 +72,20 @@ cargo run --release -p dsdamp-cli -- play --output sonos --device "Living Room" 
 For a Chromecast or other Cast device, use `--output cast --device "Kitchen speaker"`
 (`speakers` lists both kinds).
 
+For a squeezelite-compatible SlimProto player, use `--output slimproto` (add `--device` with
+the player name or MAC address when more than one connects; `speakers --slimproto` listens on
+port 3483 for 3 seconds to list them):
+
+<!-- docs-run: skip="needs a SlimProto player on the network" -->
+```sh
+cargo run --release -p dsdamp-cli -- play --output slimproto "01 - Track.flac"
+```
+
+dsdamp listens on TCP port 3483 (and answers extended UDP discovery probes on port 3483).
+FLAC and standard-rate integer WAV files are streamed bit-perfect over HTTP; float WAV,
+unsupported PCM rates and DSD tracks currently fall back to 24-bit FLAC encoding. Volume,
+balance and mute are sent with `audg`.
+
 Each track is converted to 24-bit FLAC (44.1 or 48 kHz for Sonos, up to 96 kHz for Cast), which
 the speaker fetches from dsdamp over HTTP, so it starts a few seconds after it is chosen; volume
 is the speaker's own. The player connects to the speaker before converting. If the connection,

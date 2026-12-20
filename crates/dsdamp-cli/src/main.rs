@@ -28,8 +28,8 @@ enum Cmd {
         /// Where to play.
         #[arg(long, short, value_enum, default_value_t = Output::System)]
         output: Output,
-        /// The Sonos room or Cast device name, for `--output sonos` or `--output cast`
-        /// (needed when there are several; `dsdamp-cli speakers` lists them).
+        /// The speaker name (Sonos room, Cast device, or SlimProto player name/MAC).
+        /// Needed when there are several; `dsdamp-cli speakers` lists them.
         #[arg(long, short)]
         device: Option<String>,
         /// DSF, DFF, WAV or FLAC files.
@@ -37,7 +37,11 @@ enum Cmd {
         files: Vec<PathBuf>,
     },
     /// List the Sonos speakers and Cast devices on the local network.
-    Speakers,
+    Speakers {
+        /// Also listen on SlimProto port 3483 for 3 seconds to list connecting players.
+        #[arg(long)]
+        slimproto: bool,
+    },
     /// Full-screen controls: transport, playlist, format and levels.
     /// Keys are the terminal rows of the keymap. The mouse clicks the transport,
     /// drags the progress bar and scrolls the playlist.
@@ -45,7 +49,7 @@ enum Cmd {
         /// Where to play.
         #[arg(long, short, value_enum, default_value_t = Output::System)]
         output: Output,
-        /// The Sonos room or Cast device name, for `--output sonos` or `--output cast`.
+        /// The speaker name (Sonos room, Cast device, or SlimProto player name/MAC).
         #[arg(long, short)]
         device: Option<String>,
         /// DSF, DFF, WAV or FLAC files. Omit them to open an empty queue.
@@ -67,6 +71,8 @@ enum Output {
     Sonos,
     /// A Chromecast or other Cast device on the local network (`--device` names it).
     Cast,
+    /// A SlimProto (squeezelite-compatible) player connecting on port 3483 (`--device` names it).
+    Slimproto,
     /// Play into nothing (for testing).
     Null,
 }
@@ -76,7 +82,7 @@ fn main() -> ExitCode {
     let r = match cli.command {
         Cmd::Play { output, device, files } => play(output, device.as_deref(), files),
         Cmd::Tui { output, device, files } => tui_session(output, device.as_deref(), files),
-        Cmd::Speakers => speakers(),
+        Cmd::Speakers { slimproto } => speakers(slimproto),
         Cmd::Info { files } => info(&files),
     };
     match r {
@@ -109,12 +115,25 @@ enum Input {
     Closed,
 }
 
-fn speakers() -> Result<ExitCode, Box<dyn std::error::Error>> {
+fn speakers(listen_slimproto: bool) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let cast = std::thread::spawn(outputs::cast_devices);
+    let slim = if listen_slimproto {
+        let addr = std::net::SocketAddr::from(([0, 0, 0, 0], 3483));
+        Some(outputs::SlimprotoServer::bind_with_discovery(addr, addr, "dsdamp")?)
+    } else {
+        None
+    };
     let sonos = outputs::sonos_speakers()?;
     let cast = cast.join().map_err(|_| "Cast discovery failed")??;
-    if sonos.is_empty() && cast.is_empty() {
-        eprintln!("no Sonos speaker or Cast device answered (same network? multicast allowed?)");
+    let slim_players = match slim {
+        Some(server) => {
+            std::thread::sleep(Duration::from_secs(3));
+            server.players()
+        }
+        None => Vec::new(),
+    };
+    if sonos.is_empty() && cast.is_empty() && slim_players.is_empty() {
+        eprintln!("no Sonos speaker, Cast device or SlimProto player answered");
         return Ok(ExitCode::FAILURE);
     }
     let mut out = std::io::stdout().lock();
@@ -123,6 +142,9 @@ fn speakers() -> Result<ExitCode, Box<dyn std::error::Error>> {
     }
     for d in cast {
         writeln!(out, "cast\t{}\t{}\t{}", d.name, d.model, d.addr)?;
+    }
+    for d in slim_players {
+        writeln!(out, "slimproto\t{}\t{}\t{}", d.name, d.model, d.mac)?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -206,6 +228,10 @@ fn renderer(output: Output, device: Option<&str>) -> Result<Box<dyn Renderer>, B
         Output::Cast => {
             eprintln!("looking for Cast devices...");
             outputs::cast(device)?
+        }
+        Output::Slimproto => {
+            eprintln!("waiting for SlimProto player on port 3483...");
+            outputs::slimproto(device)?
         }
         Output::Null => outputs::null(),
     })

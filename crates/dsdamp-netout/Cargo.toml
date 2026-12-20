@@ -1,6 +1,6 @@
 [package]
 name = "dsdamp-netout"
-description = "dsdamp's network outputs: speakers that pull a FLAC stream over HTTP (Sonos through UPnP, Chromecast through Cast)"
+description = "dsdamp's network outputs: speakers that pull a stream over HTTP (Sonos through UPnP, Chromecast through Cast, squeezelite through SlimProto)"
 license = "MIT OR Apache-2.0"
 version.workspace = true
 edition.workspace = true
@@ -11,6 +11,7 @@ readme.workspace = true
 
 [dependencies]
 dsdamp-engine.workspace = true
+dsdamp-sink.workspace = true
 libflac-sys.workspace = true
 mdns-sd.workspace = true
 rustls.workspace = true
