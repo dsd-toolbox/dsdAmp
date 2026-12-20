@@ -122,6 +122,6 @@ Dependabot updates the GitHub Actions pins, the Cargo dependencies and the hash-
 zizmor requirement (`.github/requirements/zizmor.txt`). It cannot bump the remaining pins,
 so when one of them moves, change the version and its checksum together: the UBI 10 digest
 in `.github/workflows/deny.yml` and `zizmor.yml`, the Fedora 44 digest in
-`.github/workflows/ci.yml` and `msrv.yml`, `DENY_VERSION` and `DENY_SHA256` in `deny.yml`,
+`.github/workflows/ci.yml`, `msrv.yml` and `packaging/flatpak/build.sh`, `DENY_VERSION` and `DENY_SHA256` in `deny.yml`,
 the rustup-init version and SHA-256 in `.github/scripts/rust-setup.sh`, and `RUST_STABLE`
 in `ci.yml`.

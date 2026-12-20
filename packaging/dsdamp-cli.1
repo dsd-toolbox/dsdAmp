@@ -1,0 +1,44 @@
+.TH DSDAMP-CLI 1
+.SH NAME
+dsdamp-cli \- play DSD and PCM files from the terminal
+.SH SYNOPSIS
+.B dsdamp-cli
+.I command
+.RI [ options ]
+.SH DESCRIPTION
+.B dsdamp-cli
+is the terminal program of dsdamp.
+It plays DSF, DFF, WAV and FLAC files.
+DSD is converted to PCM for the outputs this package provides, and the program says so.
+The graphical program is not in this package.
+.SH COMMANDS
+.TP
+.B play
+Play files in order.
+The default
+.B \-\-output
+is
+.BR system
+(the operating system's default device, including a device it routes over Bluetooth).
+.B \-\-output sonos
+and
+.B \-\-output cast
+play on a speaker on the local network;
+.B \-\-device
+selects it when more than one is found.
+.B \-\-output null
+plays into nothing.
+.TP
+.B speakers
+List Sonos speakers and Cast devices on the local network.
+.TP
+.B info
+Show what the given files are and how they would play.
+.SH FILES
+While
+.B play
+is running, type a key and Enter.
+The list is in
+.BR "dsdamp-cli play \-\-help" .
+.SH SEE ALSO
+.B dsdamp-cli \-\-help

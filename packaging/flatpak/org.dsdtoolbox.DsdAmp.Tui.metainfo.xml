@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="console-application">
+  <id>org.dsdtoolbox.DsdAmp.Tui</id>
+  <metadata_license>CC-BY-4.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>dsdamp</name>
+  <summary>Play DSD and PCM files from the terminal</summary>
+  <description>
+    <p>dsdamp-cli plays DSF, DFF, WAV and FLAC files through the system output or a network speaker.</p>
+    <p>DSD is converted to PCM for these outputs, and the program says so. The command is dsdamp-cli.</p>
+  </description>
+  <developer id="org.dsdtoolbox">
+    <name>DSD Toolbox</name>
+  </developer>
+  <url type="homepage">https://github.com/dsd-toolbox/dsdamp</url>
+  <url type="bugtracker">https://github.com/dsd-toolbox/dsdamp/issues</url>
+  <provides>
+    <binary>dsdamp-cli</binary>
+  </provides>
+  <releases>
+    <release version="0.0.0" date="2026-12-20" type="development"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>
