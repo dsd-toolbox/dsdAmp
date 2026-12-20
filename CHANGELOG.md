@@ -8,8 +8,21 @@ every change to output is listed here with its measured effect.
 
 ## Unreleased
 
+### Added
+
+- Network endpoint (#68): `dsdamp-net` (MIT OR Apache-2.0) and `dsdamp-endpoint` (GPL-3.0-or-later). The player sends packed DSD over TCP; the endpoint writes an ALSA device or a capture file and reports buffer underruns and clock underruns separately. Loopback tests compare the capture file with the source. The two-hour stereo DSD256 gigabit run on aarch64 hardware is `scripts/endpoint-soak.sh` and is not part of this change. Protocol version 1 (`docs/net-protocol.md`) is the software contract the tests check; the hardware run can still change it.
+- Windows packaging (#63): an unsigned per-user MSI and a portable zip of
+  `dsdamp-cli`, built on Windows nightly, on `vMAJOR.MINOR.PATCH` tags and
+  when the workflow is started by hand. Artifact names end in `-unsigned`.
+  A winget manifest template is in `packaging/winget` and is not submitted.
+  No audio output changes.
+
 ### Fixed
 
+- An unreachable output stops the queue once (#94). The player reports that and stays
+  on the current track, instead of failing every later entry. A file that cannot be
+  read is still skipped. No audio output changes.
+- Sinc resampler THD (#111): the windowed-sinc backend builds its coefficients and accumulates the 256-tap kernel in `f64`, then stores `f32`. The window (squared Blackman-Harris), the length and the cubic phase-table interpolation are unchanged. dsd-measure 0.1.3, gate profile, 44,100 Hz to 48,000 Hz. Before: THD -151.298 dB (FFT -156.715 dB, +5.418 dB, repeatability 1.5 dB). After: THD -158.913 dB (-2.197 dB against the FFT). SINAD 133.840 dB to 137.251 dB, A-weighted THD+N -136.005 dB to -138.952 dB, peak SINAD 128.350 dB to 129.072 dB. Dynamic range, both noise figures, gain error and the lowest level stay on the FFT figures. The worst alias image stays at -165.7 dB. Gapless and seek are unchanged.
 - Seeking while the output callback is slow or stalled no longer discards the audio decoded
   after the seek. The callback drops only samples committed before the seek (atomics, no lock
   or allocation on the callback) and keeps samples pushed after that mark. The seek still waits
@@ -39,8 +52,8 @@ every change to output is listed here with its measured effect.
 - Playback keys (#92): one keymap table (`crates/dsdamp-cli/keymap.toml`) drives the command
   line and the help text, and lists the terminal UI and the skin window for when they are
   built. The command line keeps `b` previous, `s` stop and `f`/`r` seek 10 s, and gains `z`
-  previous, `v` stop, `x` play and `c` pause. `R` repeat and `S` shuffle are recognized and
-  reported as not available yet. Space then Enter toggles pause. No audio output changes.
+  previous, `v` stop, `x` play and `c` pause. `R` cycles repeat and `S` toggles shuffle.
+  Space then Enter toggles pause. No audio output changes.
 - Network outputs (Sonos, Cast): hardened input handling. Device text is bounded and has control
   characters removed; description and coordinator URLs are checked; discovery runs in parallel
   under one deadline; the media server limits head time and connections per peer; track files

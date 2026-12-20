@@ -1,0 +1,14 @@
+# Template only. Not submitted to the winget package repository.
+PackageIdentifier: DsdToolbox.DsdAmp
+PackageVersion: 0.0.0
+PackageLocale: en-US
+Publisher: dsd-toolbox
+PublisherUrl: https://github.com/dsd-toolbox
+PackageName: dsdamp
+PackageUrl: https://github.com/dsd-toolbox/dsdAmp
+License: GPL-3.0-or-later
+LicenseUrl: https://github.com/dsd-toolbox/dsdAmp/blob/main/COPYING
+ShortDescription: Command-line player for DSD and PCM files
+Description: dsdamp's terminal program, dsdamp-cli. The manifest installs the unsigned per-user MSI. Signing is still to come.
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

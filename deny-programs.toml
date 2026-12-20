@@ -1,5 +1,5 @@
 # cargo-deny for the PROGRAM crates (GPL-3.0-or-later: dsdamp, dsdamp-cli,
-# dsdamp-quality, later dsdamp-endpoint) and the GPL library dsdamp-asio. Same rules as deny.toml, plus
+# dsdamp-quality, dsdamp-endpoint) and the GPL library dsdamp-asio. Same rules as deny.toml, plus
 # GPL-3.0-or-later for our own GPL crates. Libraries are checked with deny.toml.
 # .github/scripts/deny.sh runs both: `make deny` locally, the cargo-deny workflow in CI.
 
