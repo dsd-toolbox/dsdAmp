@@ -13,7 +13,6 @@ use std::f64::consts::TAU;
 use std::fs::File;
 use std::io::BufWriter;
 use std::io::ErrorKind;
-use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -755,25 +754,14 @@ fn queue_of_three(name: &str) -> (PathBuf, Vec<PathBuf>) {
     (dir, paths)
 }
 
-/// A loopback port with nothing listening. Probed so the test sees a real refusal.
-fn closed_loopback() -> SocketAddr {
-    for _ in 0..8 {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
-        match TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
-            Err(e) if e.kind() == ErrorKind::ConnectionRefused => return addr,
-            _ => {}
-        }
-    }
-    panic!("no closed loopback port");
-}
-
 /// How a stand-in network output fails.
 #[derive(Debug)]
 enum FakeNet {
-    /// `start_gapless` opens a TCP connection and the port refuses it.
-    Refusing { addr: SocketAddr },
+    /// `start_gapless` fails with a connection refusal, without opening a socket.
+    ///
+    /// A real connect to a closed loopback port is not refused at once on every OS, so the
+    /// test builds that error itself.
+    Refusing,
     /// The device accepts the track, then disappears on the next poll.
     Unplugged,
     /// The device answered and refused this track. Later tracks play.
@@ -789,7 +777,7 @@ struct FakeNetwork {
 
 impl FakeNetwork {
     fn refusing() -> (FakeNetwork, Arc<AtomicUsize>) {
-        Self::boxed(FakeNet::Refusing { addr: closed_loopback() })
+        Self::boxed(FakeNet::Refusing)
     }
 
     fn unplugged() -> (FakeNetwork, Arc<AtomicUsize>) {
@@ -804,17 +792,13 @@ impl FakeNetwork {
         let starts = Arc::new(AtomicUsize::new(0));
         (FakeNetwork { mode, starts: Arc::clone(&starts) }, starts)
     }
+}
 
-    /// TCP connect to the closed port. Only a refusal is an output-level error.
-    fn refuse_connection(&self, addr: SocketAddr) -> dsdamp_engine::Result<OutputInfo> {
-        match TcpStream::connect_timeout(&addr, Duration::from_secs(1)) {
-            Err(e) if e.kind() == ErrorKind::ConnectionRefused => {
-                Err(Error::OutputUnavailable(format!("speaker cannot be reached at {addr}: {e}")))
-            }
-            Err(e) => Err(Error::Renderer(format!("test speaker at {addr} failed: {e}"))),
-            Ok(_) => Err(Error::Renderer(format!("test speaker accepted a connection to {addr}"))),
-        }
-    }
+/// The refusal a closed control port would return, built here so the test does not wait
+/// on the operating system's connect timeout.
+fn refused_output() -> dsdamp_engine::Result<OutputInfo> {
+    let refused = std::io::Error::new(ErrorKind::ConnectionRefused, "connection refused");
+    Err(Error::OutputUnavailable(format!("speaker cannot be reached: {refused}")))
 }
 
 impl Renderer for FakeNetwork {
@@ -826,7 +810,7 @@ impl Renderer for FakeNetwork {
         let _ = source;
         let n = self.starts.fetch_add(1, Ordering::SeqCst);
         match self.mode {
-            FakeNet::Refusing { addr } => self.refuse_connection(addr),
+            FakeNet::Refusing => refused_output(),
             FakeNet::Unplugged => Ok(OutputInfo::new("usb", "PCM 44.1 kHz, 2 ch")),
             FakeNet::RefuseTrack if n == 0 => Err(Error::Renderer("the device refused the track".to_owned())),
             FakeNet::RefuseTrack => Ok(OutputInfo::new("speaker", "FLAC")),
@@ -854,7 +838,7 @@ impl Renderer for FakeNetwork {
                 Err(Error::Output(dsdamp_sink::Error::Device("the device was unplugged".to_owned())))
             }
             FakeNet::RefuseTrack => Ok(Progress::new(Duration::ZERO, true)),
-            FakeNet::Refusing { .. } => Ok(Progress::default()),
+            FakeNet::Refusing => Ok(Progress::default()),
         }
     }
 }
