@@ -19,7 +19,6 @@ dsdamp-control = { path = "../crates/dsdamp-control" }
 dsdamp-sink = { path = "../crates/dsdamp-sink" }
 dsdamp-netout = { path = "../crates/dsdamp-netout" }
 dsdamp-net = { path = "../crates/dsdamp-net" }
-dsdamp-control = { path = "../crates/dsdamp-control" }
 dsdamp-skin = { path = "../crates/dsdamp-skin" }
 # Same version as the workspace (Cargo.toml): the seed generator writes the skins' bitmaps.
 image = { version = "0.25.9", default-features = false, features = ["bmp", "png"] }
