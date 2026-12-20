@@ -665,7 +665,7 @@ impl CastRenderer {
         self.current =
             Some(Current { url: String::new(), file: file.clone(), paused: false, encoding: Some(encoding) });
         if self.server.is_none() {
-            let ip = crate::sonos::local_ip_for(&self.device.addr.to_string())?;
+            let ip = crate::upnp::local_ip_for(&self.device.addr.to_string())?;
             self.server = Some(MediaServer::bind(ip)?);
         }
         let url = self

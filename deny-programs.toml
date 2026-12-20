@@ -52,6 +52,22 @@ skip = [
     { crate = "windows-link@0.2", reason = "cpal's Windows backend and the windows crates use different windows-link releases" },
     # The network outputs (dsdamp-netout): rustls with the ring provider.
     { crate = "windows-sys@0.52", reason = "ring 0.17 (rustls's crypto provider, Cast control) uses windows-sys 0.52; the rest of the tree uses 0.61" },
+    # The GUI (dsdamp): winit 0.30, the last release within the workspace MSRV. Each is an older
+    # release winit's platform crates use next to the one cpal or the rest use; remove an entry
+    # when winit 0.31 is out and within the MSRV.
+    { crate = "bitflags@1", reason = "winit 0.30's macOS core-graphics crates use bitflags 1; the rest use 2" },
+    { crate = "objc2@0.5", reason = "winit 0.30 (macOS, iOS) uses objc2 0.5; cpal uses 0.6" },
+    { crate = "objc2-foundation@0.2", reason = "winit 0.30 uses objc2-foundation 0.2; cpal uses 0.3" },
+    { crate = "block2@0.5", reason = "the block crate of objc2 0.5, above" },
+    { crate = "rustix@0.38", reason = "winit 0.30's Wayland stack (calloop 0.13, smithay-client-toolkit 0.19) uses rustix 0.38; the rest use 1" },
+    { crate = "linux-raw-sys@0.4", reason = "rustix 0.38's syscall crate, above" },
+    { crate = "redox_syscall@0.4", reason = "winit 0.30 (Redox only) uses redox_syscall 0.4" },
+    { crate = "redox_syscall@0.5", reason = "softbuffer 0.4 (Redox only) uses redox_syscall 0.5" },
+    { crate = "getrandom@0.2", reason = "ring 0.17 (Cast control) uses getrandom 0.2; winit's ahash uses 0.4" },
+    { crate = "windows-link@0.101", reason = "polling 3.12 (winit's calloop) uses windows-sys 0.101 and its windows-link" },
+    { crate = "windows-sys@0.101", reason = "polling 3.12 (winit's calloop) uses windows-sys 0.101; the rest use 0.61" },
+    # Skins (dsdamp-skin): image's PNG decoder pulls in two miniz_oxide releases.
+    { crate = "miniz_oxide@0.8", reason = "png 0.18 (image) uses miniz_oxide 0.8 directly and 0.9 through flate2 1.1; dsdamp-skin uses 0.8 like png" },
 ]
 
 [sources]

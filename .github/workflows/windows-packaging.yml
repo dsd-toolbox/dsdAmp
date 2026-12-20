@@ -9,8 +9,7 @@ name: windows-packaging
 on:
   schedule:
     - cron: "11 2 * * *" # nightly, 02:11 UTC
-  push:
-    tags: ["v*"]
+  workflow_call: # release.yml, for a version tag
   workflow_dispatch:
 
 # One Windows release build at a time. Do not cancel a tag build for a nightly.

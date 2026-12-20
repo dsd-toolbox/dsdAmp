@@ -330,6 +330,59 @@ fn dsd64_converts_to_the_right_pcm() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The null sink stands in for system output, Bluetooth included. It is not a DAC and not a
+/// Bluetooth route: a real listen on that route is still open.
+#[test]
+fn system_output_stand_in_labels_converted_pcm() {
+    let dir = scratch("system-stand-in");
+    let dsf = dir.join("tone.dsf");
+    write_dsf(&dsf, 0.4, 1000.0, 0.25);
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::Unpaced)))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(vec![dsf])).unwrap();
+    let seen = wait_for(&events, |e| {
+        matches!(
+            e,
+            Event::State(s) if s.status == Status::Playing && s.track.is_some() && s.output.is_some()
+        )
+    });
+    let state = seen
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::State(s) if s.status == Status::Playing => Some(s),
+            _ => None,
+        })
+        .unwrap();
+    let track = state.track.as_ref().unwrap();
+    assert!(track.converted);
+    let line = track.describe();
+    assert!(line.contains("converted to PCM"), "{line}");
+    assert!(!line.to_ascii_lowercase().contains("bit-perfect"), "{line}");
+    assert_eq!(line, "DSF, DSD64, 2 ch, converted to PCM 88.2 kHz");
+    let output = state.output.as_ref().unwrap();
+    assert_eq!(output.device, "null output");
+    assert_eq!(output.format, "PCM 88.2 kHz, 2 ch");
+    assert!(output.format.starts_with("PCM"), "{}", output.format);
+    assert_eq!(output.delivery, Delivery::Pcm);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// dsd2pcm 0.2.1 converts DSD64 only. Higher rates stay refused until that crate publishes them.
+#[test]
+fn dsd128_is_refused_until_a_newer_dsd2pcm() {
+    let dir = scratch("dsd128");
+    let path = dir.join("hi.dsf");
+    let rate = 5_644_800u32;
+    let mut w = DsfWriter::new(BufWriter::new(File::create(&path).unwrap()), 2, rate, None).unwrap();
+    w.write_bytes(&[vec![0x69u8], vec![0x69u8]]).unwrap();
+    w.finish(8).unwrap();
+    let msg = source::open(&path).unwrap_err().to_string();
+    assert!(msg.contains("DSD128"), "{msg}");
+    assert!(msg.contains("converts DSD64 only"), "{msg}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 fn wait_for(events: &Receiver<Event>, mut want: impl FnMut(&Event) -> bool) -> Vec<Event> {
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut seen = Vec::new();

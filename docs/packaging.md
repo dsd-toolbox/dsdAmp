@@ -102,5 +102,22 @@ On a pull request that changes more than documentation, the packaging workflow:
 2. runs `make flatpak` on the runner (podman; flatpak-builder runs in the Fedora container) and checks both bundles;
 3. builds the `.deb` on Ubuntu with Rust 1.100.
 
-A failure of any of the three fails the workflow. The built files are not uploaded and
-not published.
+A failure of any of the three fails the workflow. The built files are kept as workflow
+artifacts for 30 days (`dsdamp-linux-rpm`, `dsdamp-linux-deb`, `dsdamp-linux-flatpak`) and
+are not published.
+
+## Releases
+
+A version tag (`v0.1.0`, or `v0.1.0-beta.1` for a pre-release) runs
+`.github/workflows/release.yml`:
+
+1. the tag must equal `v` plus the workspace version in `Cargo.toml`, `changelog.d/` must hold
+   no fragments, and `CHANGELOG.md` must have a section for the version (the release pull
+   request bumps the version and runs `.github/scripts/changelog.py fold`);
+2. the packaging workflow above and `windows-packaging.yml` build from the tagged commit;
+3. a draft GitHub Release is created with every file, `SHA256SUMS`, and the version's
+   CHANGELOG section as notes, marked as a pre-release when the version has a suffix.
+
+Nothing is published automatically: a maintainer checks the draft and publishes it. The
+Windows files are unsigned. The MSI product version is the numeric part of the version,
+because Windows Installer accepts numbers only.

@@ -244,6 +244,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsdamp-control"
+version = "0.0.0"
+dependencies = [
+ "dsdamp-engine",
+ "dsdamp-sink",
+]
+
+[[package]]
 name = "dsdamp-engine"
 version = "0.0.0"
 dependencies = [
@@ -259,6 +267,7 @@ name = "dsdamp-fuzz"
 version = "0.0.0"
 dependencies = [
  "dsd2pcm",
+ "dsdamp-control",
  "dsdamp-engine",
  "dsdamp-net",
  "dsdamp-netout",
