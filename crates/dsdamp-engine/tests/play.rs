@@ -8,7 +8,9 @@ use dsdamp_engine::Error;
 use dsdamp_engine::player::{
     Command, EQ_MAX_DB, EQ_MIN_DB, Event, Player, Preset, Repeat, Status, VOLUME_MAX_DB, VOLUME_MIN_DB,
 };
-use dsdamp_engine::renderer::{Delivery, LocalRenderer, MixerResampling, OutputInfo, Progress, Renderer};
+use dsdamp_engine::renderer::{
+    Delivery, FORMAT_SWITCH_SILENCE, LocalRenderer, MixerResampling, OutputInfo, Progress, Renderer,
+};
 use dsdamp_engine::source::{self, Container, Encoding, Source};
 use dsdamp_sink::pcm::{NullSink, Pace, PcmSink, PcmStream, Shared, StreamInfo, StreamSpec, fill, ring_for};
 use std::f64::consts::TAU;
@@ -139,7 +141,8 @@ impl PcmSink for CaptureSink {
     fn open(&mut self, spec: StreamSpec) -> dsdamp_sink::Result<PcmStream> {
         let info = StreamInfo {
             channels: spec.channels.max(1),
-            rate: self.rate,
+            // Rate 0: take whatever rate the engine asks for.
+            rate: if self.rate == 0 { spec.rate } else { self.rate },
             device: self.name(),
             mixer: MixerResampling::None,
         };
@@ -1005,6 +1008,78 @@ fn volume_scales_pcm_and_is_unavailable_for_dsd_delivery() {
     assert!(!state.gain_applied);
     assert_eq!(state.volume_db, -6.0);
     assert_eq!(state.output.as_ref().map(|o| o.delivery), Some(Delivery::Dsd));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn bit_perfect_bypasses_volume_and_eq_and_refuses_resampling() {
+    let dir = scratch("bit-perfect");
+    let wav = dir.join("sine.wav");
+    write_wav_sine(&wav, 44_100, 440.0, 0, 4_000);
+    let unity = capture(&wav, |_| {});
+    let exact = capture(&wav, |player| {
+        player.send(Command::SetVolume(-20.0)).unwrap();
+        player.send(Command::SetBalance(0.5)).unwrap();
+        player.send(Command::SetEqPreset(Preset::Rock)).unwrap();
+        player.send(Command::SetBitPerfect(true)).unwrap();
+    });
+    assert_eq!(unity.len(), exact.len());
+    assert!(unity.iter().zip(&exact).all(|(a, b)| a.to_bits() == b.to_bits()), "samples changed");
+
+    // The device takes 48 kHz only: the 44.1 kHz track fails instead of being resampled.
+    let player =
+        Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::Unpaced).with_rate(48_000)))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::SetVolume(-6.0)).unwrap();
+    player.send(Command::SetBitPerfect(true)).unwrap();
+    player.send(Command::Open(vec![wav])).unwrap();
+    let seen = wait_for(&events, |e| *e == Event::QueueEnded);
+    let failed = seen.iter().find_map(|e| match e {
+        Event::TrackFailed { error, .. } => Some(error.clone()),
+        _ => None,
+    });
+    assert!(failed.as_deref().is_some_and(|e| e.contains("bit-perfect")), "{seen:?}");
+    let state = player.state();
+    assert!(state.bit_perfect && !state.gain_applied);
+    assert_eq!(state.volume_db, -6.0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The longest run of exact zeros in `samples`.
+fn longest_zero_run(samples: &[f32]) -> usize {
+    let (mut best, mut run) = (0, 0);
+    for s in samples {
+        run = if *s == 0.0 { run + 1 } else { 0 };
+        best = best.max(run);
+    }
+    best
+}
+
+#[test]
+fn a_rate_change_between_tracks_starts_with_silence() {
+    let dir = scratch("switch-silence");
+    let (a, b, c) = (dir.join("a.wav"), dir.join("b.wav"), dir.join("c.wav"));
+    write_wav_sine(&a, 44_100, 441.0, 1, 4_410);
+    write_wav_sine(&b, 44_100, 441.0, 1, 4_410);
+    write_wav_sine(&c, 48_000, 480.0, 1, 4_800);
+    let play = |files: Vec<PathBuf>| {
+        let (sink, captured, _) = CaptureSink::new(0, Pace::Unpaced);
+        let player = Player::spawn(Box::new(LocalRenderer::new(sink))).unwrap();
+        let events = player.subscribe();
+        player.send(Command::Open(files)).unwrap();
+        let seen = wait_for(&events, |e| *e == Event::QueueEnded);
+        assert!(!seen.iter().any(|e| matches!(e, Event::TrackFailed { .. })), "{seen:?}");
+        captured.lock().unwrap().clone()
+    };
+    // Same format: no added silence (a sine at a whole number of cycles per 100 frames
+    // only touches zero on single samples).
+    let same = play(vec![a.clone(), b]);
+    assert!(longest_zero_run(&same) < 16, "{}", longest_zero_run(&same));
+    // 44.1 kHz then 48 kHz: about 200 ms of silence (stereo) before the second track.
+    let switched = play(vec![a, c]);
+    let want = (FORMAT_SWITCH_SILENCE.as_secs_f64() * 48_000.0) as usize * 2;
+    let run = longest_zero_run(&switched);
+    assert!(run >= want && run < want + 64, "{run} vs {want}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

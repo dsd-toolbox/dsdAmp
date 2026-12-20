@@ -9,7 +9,8 @@
 //! [`Command`]s, read its [`State`] and subscribe to its [`Event`]s.
 //!
 //! Version 1 adds queue editing, volume, balance, mute, shuffle, repeat and format fields.
-//! Version 2 adds the equalizer and the visualiser. The contract is docs/control-api.md.
+//! Version 2 adds the equalizer and the visualiser. Version 3 adds bit-perfect mode. The
+//! contract is docs/control-api.md.
 //!
 //! ```
 //! use dsdamp_control::{Command, Session, Status, outputs};
@@ -37,7 +38,7 @@ use std::path::Path;
 use std::sync::mpsc::Receiver;
 
 /// The version of this API. It changes when a command, state field or event changes meaning.
-pub const API_VERSION: u32 = 2;
+pub const API_VERSION: u32 = 3;
 
 /// A running core: a player on one renderer.
 #[derive(Debug)]
