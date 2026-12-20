@@ -138,6 +138,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsd-upsample"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79796825a1b1b3bf305d6d19eafa71584555454e74b82847a2f1c6731c358d9f"
+dependencies = [
+ "dsd2pcm 0.1.2",
+ "same-file",
+]
+
+[[package]]
+name = "dsd2pcm"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f04a65e5564d984b4470b13dfd41abfd81ee2871ac75f6095539248634f6525e"
+dependencies = [
+ "claxon",
+]
+
+[[package]]
 name = "dsd2pcm"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -151,7 +170,8 @@ name = "dsdamp-engine"
 version = "0.0.0"
 dependencies = [
  "audioadapter-buffers",
- "dsd2pcm",
+ "dsd-upsample",
+ "dsd2pcm 0.2.1",
  "dsdamp-sink",
  "rubato",
  "thiserror",
@@ -161,7 +181,7 @@ dependencies = [
 name = "dsdamp-fuzz"
 version = "0.0.0"
 dependencies = [
- "dsd2pcm",
+ "dsd2pcm 0.2.1",
  "dsdamp-engine",
  "dsdamp-net",
  "dsdamp-netout",
@@ -625,6 +645,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "same-file"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
+dependencies = [
+ "winapi-util",
+]
+
+[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -843,6 +872,15 @@ name = "wasi"
 version = "0.11.1+wasi-snapshot-preview1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
+
+[[package]]
+name = "winapi-util"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
+dependencies = [
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "windowfunctions"
