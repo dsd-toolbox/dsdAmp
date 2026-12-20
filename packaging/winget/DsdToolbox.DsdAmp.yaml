@@ -1,0 +1,7 @@
+# Template only. Not submitted to the winget package repository.
+# Replace PackageVersion with the signed release before any submission.
+PackageIdentifier: DsdToolbox.DsdAmp
+PackageVersion: 0.0.0
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.6.0
