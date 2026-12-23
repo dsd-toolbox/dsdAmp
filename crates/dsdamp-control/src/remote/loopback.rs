@@ -4,9 +4,10 @@ use super::io::read_frames;
 use super::wire::{Decoder, Frame, WireCmd, encode};
 use super::{Pairing, RemoteClient, RemoteServer};
 use crate::{Command, Session, outputs};
+use std::collections::VecDeque;
 use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[expect(clippy::unwrap_used, reason = "a failed stand-in setup fails the test")]
 fn serve() -> RemoteServer {
@@ -70,11 +71,33 @@ fn send(stream: &mut TcpStream, frame: &Frame) {
     stream.write_all(&bytes).unwrap();
 }
 
-/// The next frame that is not an event.
-fn next(stream: &mut TcpStream, dec: &mut Decoder) -> super::Result<Frame> {
-    let mut scratch = [0u8; 8192];
-    loop {
-        for frame in read_frames(stream, dec, &mut scratch)? {
+/// The reading side of a raw connection. One read may hold several frames, so it keeps the rest.
+#[derive(Default)]
+struct Frames {
+    dec: Decoder,
+    ready: VecDeque<Frame>,
+}
+
+impl Frames {
+    #[expect(clippy::panic, reason = "a stand-in that waits forever would hang the test run")]
+    fn any(&mut self, stream: &mut TcpStream) -> super::Result<Frame> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut scratch = [0u8; 8192];
+        loop {
+            if let Some(frame) = self.ready.pop_front() {
+                return Ok(frame);
+            }
+            if Instant::now() > deadline {
+                panic!("no frame");
+            }
+            self.ready.extend(read_frames(stream, &mut self.dec, &mut scratch)?);
+        }
+    }
+
+    /// The next frame that is not an event.
+    fn next(&mut self, stream: &mut TcpStream) -> super::Result<Frame> {
+        loop {
+            let frame = self.any(stream)?;
             if !matches!(frame, Frame::Event { .. }) {
                 return Ok(frame);
             }
@@ -104,32 +127,26 @@ fn version_3_settings_reach_the_player_and_come_back() {
 fn an_older_client_gets_states_without_details() {
     let server = serve();
     let mut old = raw(server.local_addr());
-    let mut dec = Decoder::new();
+    let mut frames = Frames::default();
     send(&mut old, &Frame::Hello { api: 3, token: None });
-    assert_eq!(next(&mut old, &mut dec).unwrap(), Frame::Challenge);
+    assert_eq!(frames.next(&mut old).unwrap(), Frame::Challenge);
     send(&mut old, &Frame::Pair { code: "135790".to_owned() });
-    assert!(matches!(next(&mut old, &mut dec).unwrap(), Frame::Paired { .. }));
+    assert!(matches!(frames.next(&mut old).unwrap(), Frame::Paired { .. }));
     let bare = |frame| matches!(frame, Frame::State { state } if state.details.is_none());
-    assert!(bare(next(&mut old, &mut dec).unwrap()));
+    assert!(bare(frames.next(&mut old).unwrap()));
     send(&mut old, &Frame::Cmd { cmd: WireCmd::SetVolume { db: -9.0 } });
-    assert!(bare(next(&mut old, &mut dec).unwrap()));
+    assert!(bare(frames.next(&mut old).unwrap()));
 
     // The pushed state is bare too.
     let mut other =
         RemoteClient::connect_pair(server.local_addr(), "135790", Duration::from_secs(2)).unwrap();
     other.command(Command::SetMute(true)).unwrap();
-    let mut scratch = [0u8; 8192];
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
     loop {
-        assert!(std::time::Instant::now() < deadline, "no pushed state");
-        let frames = read_frames(&mut old, &mut dec, &mut scratch).unwrap();
-        let muted = frames.into_iter().find_map(|frame| match frame {
-            Frame::Event { event: super::Notice::State { state } } if state.muted => Some(state),
-            _ => None,
-        });
-        if let Some(state) = muted {
+        if let Frame::Event { event: super::Notice::State { state } } = frames.any(&mut old).unwrap() {
             assert!(state.details.is_none());
-            break;
+            if state.muted {
+                break;
+            }
         }
     }
 }
@@ -145,19 +162,19 @@ fn an_older_listener_still_takes_the_older_commands() {
     let issued = token.clone();
     let old = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        let mut dec = Decoder::new();
-        assert_eq!(next(&mut stream, &mut dec).unwrap(), Frame::Hello { api: 3, token: None });
+        let mut frames = Frames::default();
+        assert_eq!(frames.next(&mut stream).unwrap(), Frame::Hello { api: 3, token: None });
         send(&mut stream, &Frame::Challenge);
-        assert!(matches!(next(&mut stream, &mut dec).unwrap(), Frame::Pair { .. }));
+        assert!(matches!(frames.next(&mut stream).unwrap(), Frame::Pair { .. }));
         send(&mut stream, &Frame::Paired { token: issued.clone() });
         send(&mut stream, &state());
-        assert_eq!(next(&mut stream, &mut dec).unwrap(), Frame::Details);
+        assert_eq!(frames.next(&mut stream).unwrap(), Frame::Details);
         drop(stream);
         let (mut stream, _) = listener.accept().unwrap();
-        let mut dec = Decoder::new();
-        assert_eq!(next(&mut stream, &mut dec).unwrap(), Frame::Hello { api: 3, token: Some(issued) });
+        let mut frames = Frames::default();
+        assert_eq!(frames.next(&mut stream).unwrap(), Frame::Hello { api: 3, token: Some(issued) });
         send(&mut stream, &state());
-        assert_eq!(next(&mut stream, &mut dec).unwrap(), Frame::Cmd { cmd: WireCmd::Stop });
+        assert_eq!(frames.next(&mut stream).unwrap(), Frame::Cmd { cmd: WireCmd::Stop });
         send(&mut stream, &state());
     });
     let mut client = RemoteClient::connect_pair(addr, "135790", Duration::from_secs(2)).unwrap();
