@@ -1008,7 +1008,10 @@ mod tests {
         assert_eq!((out.device.as_str(), out.format.as_str()), ("Cast Test", "FLAC 24-bit 88.2 kHz, 2 ch"));
         let seen = seen.lock().unwrap().clone();
         assert!(seen.contains(&"PONG".to_owned()), "{seen:?}");
-        let flow: Vec<&str> = seen.iter().map(String::as_str).filter(|k| *k != "PONG").take(5).collect();
+        // Heartbeats come on their own clock (a PING every 5 s), so a slow encode puts one
+        // anywhere in the flow.
+        let flow: Vec<&str> =
+            seen.iter().map(String::as_str).filter(|k| !matches!(*k, "PING" | "PONG")).take(5).collect();
         assert_eq!(flow, ["CONNECT", "LAUNCH", "CONNECT", "LOAD", "rate 88200"]);
         let _ = std::fs::remove_dir_all(dir);
     }
