@@ -1,5 +1,6 @@
 //! Folders given to `Open` and `Enqueue`, through the player and the null sink. In the crate, not
 //! in `tests/`, because a read that hangs needs the hook in [`super`].
+#![expect(clippy::unwrap_used, clippy::panic, reason = "test helpers fail the test by panicking")]
 use crate::player::{Command, Event, Player, State, Status};
 use crate::renderer::LocalRenderer;
 use dsd2pcm::wav::{WavFormat, WavWriter};
