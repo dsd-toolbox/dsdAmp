@@ -46,6 +46,8 @@ pub(crate) fn expand(paths: Vec<PathBuf>, area: SacdArea, cancel: &AtomicBool) -
                 Err(e) => out.failed.push((path, e.to_string())),
             }
         } else if playlist_file::is_playlist(&path) {
+            #[cfg(test)]
+            hold(&path);
             match playlist_file::read(&path, playlist_file::Limits::default()) {
                 Ok(list) => out.paths.extend(list.entries),
                 Err(e) => out.failed.push((path, e.to_string())),
@@ -55,6 +57,22 @@ pub(crate) fn expand(paths: Vec<PathBuf>, area: SacdArea, cancel: &AtomicBool) -
         }
     }
     out
+}
+
+/// The name of a playlist whose reading a test holds up.
+#[cfg(test)]
+const SLOW: &str = "slow.m3u";
+
+/// Stands in for a mount that doesn't answer: a pipe called [`SLOW`] is waited for, and becomes
+/// an ordinary file with what was written to it.
+#[cfg(test)]
+fn hold(path: &std::path::Path) {
+    if path.ends_with(SLOW) && std::fs::metadata(path).is_ok_and(|m| !m.is_file()) {
+        if let Ok(text) = std::fs::read(path) {
+            let _ = std::fs::remove_file(path);
+            let _ = std::fs::write(path, text);
+        }
+    }
 }
 
 impl Expanded {
@@ -178,3 +196,6 @@ impl Scans {
 fn failure(why: &str) -> Expanded {
     Expanded { failed: vec![(PathBuf::new(), why.to_owned())], ..Expanded::default() }
 }
+
+#[cfg(all(test, unix, not(miri)))]
+mod tests;

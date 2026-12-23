@@ -1,9 +1,8 @@
-//! Folders given to `Open` and `Enqueue`, through the player and the null sink.
-#![expect(clippy::unwrap_used, clippy::panic, reason = "test helpers fail the test by panicking")]
-
+//! Folders given to `Open` and `Enqueue`, through the player and the null sink. In the crate, not
+//! in `tests/`, because a read that hangs needs the hook in [`super`].
+use crate::player::{Command, Event, Player, State, Status};
+use crate::renderer::LocalRenderer;
 use dsd2pcm::wav::{WavFormat, WavWriter};
-use dsdamp_engine::player::{Command, Event, Player, State, Status};
-use dsdamp_engine::renderer::LocalRenderer;
 use dsdamp_sink::pcm::{NullSink, Pace};
 use std::fs::{self, File};
 use std::io::BufWriter;
@@ -121,14 +120,14 @@ fn stop_after_open_fills_the_queue_without_playing() {
 }
 
 /// Requests that can't finish until something writes to a pipe: a mount that doesn't answer.
-#[cfg(unix)]
+/// The player refuses pipes, so the hook lets this one name through.
 mod stuck {
     use super::*;
 
     /// A scratch folder as above, and a playlist in it whose reader waits for a writer.
     fn scratch_with_pipe(name: &str, wavs: &[&str]) -> (PathBuf, PathBuf) {
         let dir = scratch(name, wavs, 441_000);
-        let pipe = dir.join("slow.m3u");
+        let pipe = dir.join(super::super::SLOW);
         assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
         (dir, pipe)
     }
