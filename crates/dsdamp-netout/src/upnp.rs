@@ -380,7 +380,7 @@ pub fn search(target: &str, wait: Duration) -> Result<Vec<SsdpReply>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -391,12 +391,24 @@ mod tests {
     }
 
     /// Work on hostile input must stay linear: a reply is at most 1 MiB.
-    fn assert_fast(what: &str, f: impl FnOnce()) {
+    /// The best of a few tries counts, so a runner that stalls once does not fail the test;
+    /// quadratic work is over the limit every time.
+    pub(crate) fn assert_fast(what: &str, f: impl Fn()) {
         // Quadratic work on these inputs takes tens of seconds even in a release build.
         let limit = if cfg!(debug_assertions) { Duration::from_secs(2) } else { Duration::from_millis(100) };
-        let t = Instant::now();
-        f();
-        assert!(t.elapsed() < limit, "{what} took {:?}", t.elapsed());
+        let mut best = Duration::MAX;
+        for _ in 0..5 {
+            let t = Instant::now();
+            f();
+            best = best.min(t.elapsed());
+            if best < limit {
+                return;
+            }
+            if best > limit * 10 {
+                break; // no stall is that long
+            }
+        }
+        panic!("{what} took {best:?} at best");
     }
 
     #[test]
