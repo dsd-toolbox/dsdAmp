@@ -18,12 +18,23 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{Key as WKey, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
+use crate::picker::{self, Outcome};
 use crate::ui::{Action, Key, Ui};
 
 /// Redraws per second while something moves (the time, the marquee).
 const FRAME: Duration = Duration::from_millis(40);
 
 type Surface = softbuffer::Surface<Rc<Window>, Rc<Window>>;
+
+/// What wakes the event loop from another thread.
+#[derive(Debug)]
+#[expect(clippy::large_enum_variant, reason = "nearly every event is the large one, the core's")]
+enum UserEvent {
+    /// The core's news.
+    Core(Event),
+    /// The file dialog closed.
+    Picked(Outcome),
+}
 
 /// Integer render scale and matching physical window size, derived from one factor
 /// (`zoom * scale_factor`) so the OS window and the rendered frame never disagree.
@@ -57,6 +68,8 @@ struct App {
     zoom: f64,
     /// Display scale factor reported by the window system (1.0 until known).
     scale_factor: f64,
+    /// Where a file dialog's thread sends its outcome.
+    proxy: EventLoopProxy<UserEvent>,
     window: Option<Rc<Window>>,
     surface: Option<Surface>,
     frame: Frame,
@@ -113,6 +126,16 @@ impl App {
                         w.set_minimized(true);
                     }
                 }
+                Action::Pick(kind) => {
+                    let proxy = self.proxy.clone();
+                    let done = move |outcome| {
+                        // The window closed first: nobody is left to tell.
+                        let _ = proxy.send_event(UserEvent::Picked(outcome));
+                    };
+                    if let Err(e) = picker::open(kind, self.window.as_deref(), done) {
+                        self.ui.picked(Outcome::Failed(e.to_string()));
+                    }
+                }
                 Action::Close => event_loop.exit(),
                 Action::Resize => {
                     if let Some(w) = &self.window {
@@ -156,7 +179,7 @@ impl App {
     }
 }
 
-impl ApplicationHandler<Event> for App {
+impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -195,8 +218,17 @@ impl ApplicationHandler<Event> for App {
         self.window = Some(window);
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: Event) {
-        self.ui.event(event);
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        match event {
+            UserEvent::Core(event) => self.ui.event(event),
+            UserEvent::Picked(outcome) => {
+                if let Outcome::Failed(why) = &outcome {
+                    eprintln!("dsdamp: can't open a file dialog: {why}");
+                }
+                let actions = self.ui.picked(outcome);
+                self.act(actions, event_loop);
+            }
+        }
         if let Some(w) = &self.window {
             w.request_redraw();
         }
@@ -342,6 +374,7 @@ fn key(event: &KeyEvent, modifiers: ModifiersState) -> Option<Key> {
         WKey::Character(_) if event.repeat => return None,
         WKey::Character(c) => match (c.to_lowercase().as_str(), modifiers.control_key()) {
             ("a", true) => Key::SelectAll,
+            ("o", true) => Key::OpenPlaylist,
             (_, true) => return None,
             ("z", _) => Key::Previous,
             ("x", _) => Key::Play,
@@ -349,16 +382,18 @@ fn key(event: &KeyEvent, modifiers: ModifiersState) -> Option<Key> {
             ("v", _) => Key::Stop,
             ("b", _) => Key::Next,
             ("m", _) => Key::Mute,
+            ("l", _) if modifiers.shift_key() => Key::OpenFolder,
+            ("l", _) => Key::OpenFiles,
             _ => return None,
         },
         _ => return None,
     })
 }
 
-fn forward(events: Receiver<Event>, proxy: EventLoopProxy<Event>) {
+fn forward(events: Receiver<Event>, proxy: EventLoopProxy<UserEvent>) {
     std::thread::spawn(move || {
         for e in events {
-            if proxy.send_event(e).is_err() {
+            if proxy.send_event(UserEvent::Core(e)).is_err() {
                 break;
             }
         }
@@ -376,13 +411,14 @@ pub fn run(
     ui: Ui,
     zoom: f64,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let event_loop = EventLoop::<Event>::with_user_event().build()?;
+    let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     forward(events, event_loop.create_proxy());
     let mut app = App {
         session,
         ui,
         zoom,
         scale_factor: 1.0,
+        proxy: event_loop.create_proxy(),
         window: None,
         surface: None,
         frame: Frame::new(1, 1),
@@ -517,7 +553,7 @@ mod tests {
         let session = Session::start(outputs::null())?;
         let events = session.subscribe();
         let ui = Ui::new(Skin::default_skin(), session.state());
-        let event_loop = EventLoop::<Event>::with_user_event().with_any_thread(true).build()?;
+        let event_loop = EventLoop::<UserEvent>::with_user_event().with_any_thread(true).build()?;
         forward(events, event_loop.create_proxy());
 
         let (drop_tx, drop_rx) = std::sync::mpsc::channel();
@@ -532,6 +568,7 @@ mod tests {
             ui,
             zoom: 1.0,
             scale_factor: 1.0,
+            proxy: event_loop.create_proxy(),
             window: None,
             surface: None,
             frame: Frame::new(1, 1),

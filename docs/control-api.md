@@ -40,6 +40,27 @@ Windows-1252. Network URLs are left out until a network source exists. A playlis
 most 1 MiB and 10 000 entries. One that can't be read is reported with `TrackFailed` and
 left out; the other paths still open.
 
+They replace a folder with the playable files in it (`folder`, in the core too): names ending
+in `.dsf`, `.dff`, `.wav`, `.flac` or `.iso`, in subfolders as well. An ISO becomes its tracks.
+The files of a folder come first, then its subfolders, each in natural order (`2` before `10`,
+upper and lower case alike), so the order is the same on every system. Hidden names (a leading
+dot) and playlists inside the folder are left out. Links are followed, and each folder is read
+once, so a loop ends. At most 10 000 files are used, 32 levels are read and 200 000 directory
+entries are looked at. A folder with nothing playable, a subfolder that can't be read and a
+limit that was reached are each reported with `TrackFailed`; the rest still opens. Up to 20
+subfolders are reported one by one, the others as a count.
+
+A folder is read on its own thread, because a slow network mount can take minutes and the
+player has to answer in the meantime. Until it is read:
+
+- the queue stays as it is, the current track plays on, and other commands act on that queue;
+- a later `Enqueue` waits, so entries are added in the order they were asked for;
+- a later `Open` replaces the request;
+- `Stop` lets the folder fill the queue without playing it, until `Play` or `PlayIndex`;
+- `Play` with an empty queue waits for the folder.
+
+A request without a folder is handled at once, as before.
+
 ### Queue, shuffle and repeat
 
 The queue in `State` is file order. Shuffle does not reorder that list. It is a play order

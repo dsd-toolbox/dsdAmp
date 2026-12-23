@@ -46,6 +46,9 @@ cargo run --release -p dsdamp-cli -- play "01 - Track.dsf" "02 - Track.flac"
 
 While it plays, type a key and Enter: `p` or `Space` pause or resume, `c` pause, `x` play, `s` or `v` stop, `n` next, `b` or `z` previous, `f` forward 10 s, `r` back 10 s, `R` repeat, `S` shuffle, `q` quit, `Enter` show the position.
 
+`play` and `tui` also take playlists (M3U, M3U8, PLS) and folders. A folder is read with its
+subfolders, in natural order (`2` before `10`), up to 10 000 files.
+
 The full-screen terminal UI is the same player:
 
 <!-- docs-run: skip="needs a terminal" -->
@@ -183,18 +186,23 @@ cargo run --release -p dsdamp -- "01 - Track.dsf" "02 - Track.flac"
 cargo run --release -p dsdamp -- --skin MySkin.wsz --zoom 1 --output sonos --device "Living Room"
 ```
 
-It takes the same `--output` and `--device` as `dsdamp-cli`. Drop files on the window to play
-them, or on the playlist to add them. The transport buttons, the position bar, volume,
+It takes the same `--output` and `--device` as `dsdamp-cli`. The Eject button opens
+files or a playlist in the system's own file dialog, and the playlist's Add menu adds files or
+a folder; its List menu loads a playlist. You can also drop files and folders on the window to
+play them, or on the playlist to add them. The transport buttons, the position bar, volume,
 balance, shuffle, repeat and the equalizer (on, preamp, bands, presets) all work. In the
 playlist, double-click plays an entry, dragging moves it, Shift and Ctrl select, and Delete or
 the Remove menu removes. Winamp's keys work: Z previous, X play, C pause, V stop, B next, up
-and down for volume, left and right to seek, M to mute. Volume and the equalizer apply to PCM
+and down for volume, left and right to seek, M to mute, L to open files,
+Shift+L a folder and Ctrl+O a playlist. Volume and the equalizer apply to PCM
 output only. Click the visualiser to switch between the spectrum, the oscilloscope and off.
 The title bar moves the window, and the EQ and PL buttons and the shade buttons open, close
 and roll up the windows. `--skin` loads a classic `.wsz` skin, and `--zoom` sets the
 size (2, Winamp's double size, by default). Playlist text uses a bundled Liberation Sans font
 (SIL OFL 1.1; `LICENSES/OFL-1.1-LiberationSans.txt`) with system fallback for scripts it lacks.
-On Linux it runs on Wayland or X11, loading their libraries at run time.
+On Linux it runs on Wayland or X11, loading their libraries at run time. The file dialog there
+is the desktop portal's (`xdg-desktop-portal`), or `zenity` when there is no
+portal.
 
 ## Documentation
 

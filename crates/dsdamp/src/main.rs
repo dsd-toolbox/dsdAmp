@@ -3,6 +3,7 @@
 //! API, equal to the terminal front end: it holds no playback logic, it sends commands and
 //! draws the core's state.
 
+mod picker;
 mod ui;
 mod window;
 
@@ -30,7 +31,8 @@ struct Cli {
     /// Which area to read from SACD ISO images.
     #[arg(long, value_enum, default_value_t = Area::Stereo)]
     area: Area,
-    /// DSF, DFF, WAV, FLAC or SACD ISO files to play. Files dropped on the window play too.
+    /// DSF, DFF, WAV, FLAC or SACD ISO files, playlists or folders to play. Files dropped on
+    /// the window play too.
     files: Vec<PathBuf>,
 }
 
