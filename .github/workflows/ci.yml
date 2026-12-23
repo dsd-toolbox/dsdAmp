@@ -476,6 +476,22 @@ jobs:
       - name: Network outputs under AddressSanitizer
         run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu --locked -p dsdamp-netout --lib
 
+  neg-fail:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: exit 1
+  neg-cancel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: sleep 300
+  neg-skip:
+    needs: changes
+    if: needs.changes.outputs.nonexistent == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo never
+
   # Self-test of the verdict script below: a failed job, a cancelled job and a skip with no
   # reason must all be red.
   ci-ok-selftest:
@@ -493,7 +509,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, changelog, lint, test-linux, test-other, test-other-deferred, deny, msrv, zizmor, dependency-review, resampler, fuzz-affected, miri-affected, asan-affected, ci-ok-selftest]
+    needs: [changes, changelog, lint, test-linux, test-other, test-other-deferred, deny, msrv, zizmor, dependency-review, resampler, fuzz-affected, miri-affected, asan-affected, ci-ok-selftest, neg-fail, neg-cancel, neg-skip]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

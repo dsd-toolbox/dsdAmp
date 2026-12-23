@@ -30,6 +30,7 @@ skip_ok() {
         fuzz-affected) [[ "$pr" == false || "$fuzz" == '[]' ]] ;;
         miri-affected) [[ "$pr" == false || "$miri" == false ]] ;;
         asan-affected) [[ "$pr" == false || "$asan" == false ]] ;;
+        neg-skip) [[ "$code" == false ]] ;;
         *) return 1 ;;  # zizmor, ci-ok-selftest, anything unknown: never skipped
     esac
 }
