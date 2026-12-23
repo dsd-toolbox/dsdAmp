@@ -255,6 +255,34 @@ help = "typed into the field"
 
 [[binding]]
 front = "tui"
+context = "text"
+keys = ["up", "down"]
+action = "move"
+help = "move in the matches"
+
+[[binding]]
+front = "tui"
+context = "text"
+keys = ["enter"]
+action = "play-selected"
+help = "play the match"
+
+[[binding]]
+front = "tui"
+context = "text"
+keys = ["backspace"]
+action = "erase"
+help = "erase a character"
+
+[[binding]]
+front = "tui"
+context = "text"
+keys = ["esc"]
+action = "close"
+help = "close find"
+
+[[binding]]
+front = "tui"
 keys = ["f10", "ctrl+c"]
 action = "quit"
 help = "quit now"

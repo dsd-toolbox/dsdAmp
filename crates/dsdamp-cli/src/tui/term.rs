@@ -47,7 +47,9 @@ pub(crate) fn run(session: &Session) -> Result<ExitCode, Box<dyn std::error::Err
                 if key.kind == KeyEventKind::Release {
                     continue;
                 }
-                if let Some(token) = token(key.code, key.modifiers) {
+                if let Some(ch) = typed(key.code, key.modifiers).filter(|_| ui.typing()) {
+                    ui.on_char(&state, ch);
+                } else if let Some(token) = token(key.code, key.modifiers) {
                     if let Some(order) = ui.on_key(&state, &token)? {
                         if apply(session, order)? {
                             return Ok(ExitCode::SUCCESS);
@@ -131,12 +133,20 @@ fn pointer(mouse: &MouseEvent) -> Option<Pointer> {
     })
 }
 
+/// The character a key types. Ctrl or Alt alone make it a shortcut; both together are how
+/// Windows reports AltGr.
+fn typed(code: KeyCode, mods: KeyModifiers) -> Option<char> {
+    let KeyCode::Char(ch) = code else { return None };
+    (mods.contains(KeyModifiers::CONTROL) == mods.contains(KeyModifiers::ALT)).then_some(ch)
+}
+
 /// The keymap token for a key, or `None` when the keymap has no such key.
 pub(crate) fn token(code: KeyCode, mods: KeyModifiers) -> Option<String> {
     match code {
         KeyCode::Char(ch) => Some(char_token(ch, mods)),
         KeyCode::Enter => Some(modified("enter", mods)),
         KeyCode::Esc => Some(modified("esc", mods)),
+        KeyCode::Backspace => Some(modified("backspace", mods)),
         KeyCode::Delete => Some(modified("delete", mods)),
         KeyCode::Insert => Some(modified("insert", mods)),
         KeyCode::Up => Some(modified("up", mods)),
@@ -220,7 +230,7 @@ impl Drop for RawTerm {
 mod tests {
     use crossterm::event::{KeyCode, KeyModifiers};
 
-    use super::token;
+    use super::{token, typed};
 
     #[test]
     fn keys_become_keymap_tokens() {
@@ -239,6 +249,18 @@ mod tests {
         assert_eq!(token(KeyCode::F(1), none).as_deref(), Some("f1"));
         assert_eq!(token(KeyCode::F(10), none).as_deref(), Some("f10"));
         assert_eq!(token(KeyCode::Up, none).as_deref(), Some("up"));
+        assert_eq!(token(KeyCode::Backspace, none).as_deref(), Some("backspace"));
         assert_eq!(token(KeyCode::Esc, none).as_deref(), Some("esc"));
+    }
+
+    #[test]
+    fn a_text_field_takes_characters_and_not_shortcuts() {
+        let none = KeyModifiers::empty();
+        assert_eq!(typed(KeyCode::Char(' '), none), Some(' '));
+        assert_eq!(typed(KeyCode::Char('Q'), KeyModifiers::SHIFT), Some('Q'));
+        assert_eq!(typed(KeyCode::Char('@'), KeyModifiers::CONTROL | KeyModifiers::ALT), Some('@'));
+        assert_eq!(typed(KeyCode::Char('c'), KeyModifiers::CONTROL), None);
+        assert_eq!(typed(KeyCode::Char('f'), KeyModifiers::ALT), None);
+        assert_eq!(typed(KeyCode::Enter, none), None);
     }
 }

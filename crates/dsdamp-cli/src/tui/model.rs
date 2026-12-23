@@ -10,6 +10,8 @@ use dsdamp_control::{Command, State, Status, VOLUME_MAX_DB, VOLUME_MIN_DB};
 
 use crate::keys;
 
+use super::find::Find;
+use super::info::Info;
 use super::outputs::Outputs;
 
 const VOLUME_STEP_DB: f32 = 1.0;
@@ -25,6 +27,8 @@ pub(crate) enum Pane {
     Help,
     /// The outputs to choose from.
     Outputs,
+    /// The search line and what matches it.
+    Find,
     /// A short message that eats letter keys until it closes.
     Dialog(Dialog),
 }
@@ -36,7 +40,7 @@ pub(crate) enum Dialog {
     Quit,
     /// The keymap names this and the core has no command for it yet.
     Unavailable,
-    /// The current track's format, from [`State`].
+    /// What a file holds, and how the playing one reaches the output.
     FileInfo,
 }
 
@@ -61,6 +65,10 @@ pub(crate) struct Ui {
     pub dragging: bool,
     /// The list of outputs.
     pub outputs: Outputs,
+    /// The search.
+    pub find: Find,
+    /// File info.
+    pub info: Info,
     /// Queue rows on the last frame. Keeps a moved selection on screen.
     rows: usize,
 }
@@ -77,6 +85,8 @@ impl Default for Ui {
             message: String::new(),
             dragging: false,
             outputs: Outputs::default(),
+            find: Find::default(),
+            info: Info::default(),
             rows: 0,
         }
     }
@@ -114,6 +124,7 @@ impl Ui {
             Pane::Playlist => "playlist",
             Pane::Help => "help",
             Pane::Outputs => "outputs",
+            Pane::Find => "text",
             Pane::Dialog(_) => "dialog",
         }
     }
@@ -182,6 +193,16 @@ impl Ui {
         Ok(self.act(state, &hit.action, key, hit.seek_secs, hit.confirm_if_playing))
     }
 
+    /// Whether characters are typed into a field now, so [`Self::on_char`] takes them.
+    pub(crate) fn typing(&self) -> bool {
+        self.pane == Pane::Find
+    }
+
+    /// Types `ch` into the field.
+    pub(crate) fn on_char(&mut self, state: &State, ch: char) {
+        self.find.insert(state, ch);
+    }
+
     fn act(
         &mut self,
         state: &State,
@@ -214,6 +235,19 @@ impl Ui {
                 self.outputs.step(if matches!(key, "up" | "k") { -1 } else { 1 });
                 None
             }
+            "move" if self.pane == Pane::Find => {
+                self.find.step(state, if key == "up" { -1 } else { 1 });
+                None
+            }
+            "play-selected" if self.pane == Pane::Find => self.play_match(state),
+            "erase" => {
+                self.find.erase(state);
+                None
+            }
+            "find" => {
+                self.open_find(state);
+                None
+            }
             "move" => {
                 self.nudge(state, key);
                 None
@@ -231,13 +265,14 @@ impl Ui {
                 None
             }
             "file-info" => {
-                self.pane = Pane::Dialog(Dialog::FileInfo);
+                self.open_info(state);
                 None
             }
-            "find" | "add-files" | "add-directory" | "preferences" | "menu" => {
+            "add-files" | "add-directory" | "preferences" | "menu" => {
                 self.pane = Pane::Dialog(Dialog::Unavailable);
                 None
             }
+            // The screen hands typed characters to `on_char`, with their case.
             "character" => None,
             other => self.command(state, other, seek_secs).map(Order::Send),
         }
@@ -256,7 +291,10 @@ impl Ui {
         if self.pane == Pane::Outputs {
             self.toggle_outputs(state);
         }
-        if matches!(self.pane, Pane::Dialog(_)) {
+        if self.pane == Pane::Dialog(Dialog::FileInfo) {
+            self.close_info();
+        }
+        if matches!(self.pane, Pane::Dialog(_) | Pane::Find) {
             self.pane = Pane::Main;
         }
     }

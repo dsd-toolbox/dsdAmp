@@ -400,5 +400,7 @@ in for are [the control transport](control-remote.md). The visualiser stays in-p
 
 `dsdamp-cli tui` is a client of this API. It sends the commands above and draws `State`, plus the
 levels from `Session::visualiser`. It does not play audio itself. Choosing an output, editing
-the queue and seeking are commands. Which row is selected, which rows are marked and whether
-help is open stay in the terminal. The local socket transport is not part of this client.
+the queue and seeking are commands. Which row is selected, which rows are marked, the text
+of a search and whether help is open stay in the terminal. Find (`/`) lists what `find::find`
+matches, and file info (F3) shows a `FileInfo`; it reads a file that is not playing on a thread
+of its own. The local socket transport is not part of this client.
