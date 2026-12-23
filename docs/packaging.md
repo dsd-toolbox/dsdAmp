@@ -98,7 +98,7 @@ see the ALSA library it sets the dependency; otherwise the package depends on
 
 ## What CI checks
 
-On a pull request that changes more than documentation, the packaging workflow:
+On every push to `main` that changes more than documentation, and every night (not on pull requests), the packaging workflow:
 
 1. builds the source RPM and the binary RPM in a Fedora container;
 2. runs `make flatpak` on the runner (podman; flatpak-builder runs in the Fedora container) and checks both bundles;

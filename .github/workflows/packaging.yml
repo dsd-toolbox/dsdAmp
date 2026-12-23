@@ -1,12 +1,14 @@
 # Build the Fedora RPM, the Flatpak and the .deb from this commit. Build only:
 # no COPR, Flathub or apt publishing, and no secrets. The packages are kept as
-# artifacts; release.yml calls this workflow for a tag and attaches them to a draft release.
+# artifacts. Long tier: pushes to main and nightly, not pull requests. release.yml calls this
+# workflow for a tag and attaches them to a draft release.
 name: packaging
 
 on:
-  pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: "37 2 * * *"  # nightly, 02:37 UTC
   workflow_call:
   workflow_dispatch:
 
