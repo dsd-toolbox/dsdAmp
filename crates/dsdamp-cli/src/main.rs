@@ -4,6 +4,7 @@
 
 mod keys;
 mod mpd_cmd;
+mod profiles_cmd;
 mod remote_cmd;
 mod tui;
 mod upsample;
@@ -87,14 +88,18 @@ enum Cmd {
     },
     /// Convert one file to DSD and drop the bytes. This stands in for a DAC.
     Convert {
-        /// DSD rate: 128, 256, 512 or 1024.
-        #[arg(long, default_value_t = 128)]
-        rate: u32,
-        /// Volume in dB. 0 leaves the library headroom. Negative values attenuate.
-        #[arg(long, default_value_t = 0.0)]
+        #[command(flatten)]
+        choices: upsample::Choices,
+        /// Volume in dB. 0 leaves the profile's gain. Negative values attenuate.
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
         volume: f64,
         /// One DSF, DFF, WAV or FLAC file.
         file: PathBuf,
+    },
+    /// List, show, save and remove the conversion profiles of `convert`.
+    Profiles {
+        #[command(subcommand)]
+        action: Option<profiles_cmd::Action>,
     },
     /// Listen for a remote front end. Prints the address and the pairing code.
     /// The default bind is the loopback interface. `--advertise` publishes mDNS.
@@ -196,7 +201,8 @@ fn main() -> ExitCode {
         }
         Cmd::Speakers { slimproto } => speakers(slimproto),
         Cmd::Info { area, files } => info(area, &files),
-        Cmd::Convert { rate, volume, file } => upsample::convert(rate, volume, &file),
+        Cmd::Convert { choices, volume, file } => upsample::convert(&choices, volume, &file),
+        Cmd::Profiles { action } => profiles_cmd::run(action),
         Cmd::Serve { output, device, bind, code, advertise } => {
             serve(output, device.as_deref(), &bind, code.as_deref(), advertise.as_deref())
         }

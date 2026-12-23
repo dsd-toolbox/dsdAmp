@@ -36,6 +36,7 @@ pub use dsdamp_engine::{Error, Result};
 pub use dsdamp_sink::pcm::Visualiser;
 
 pub mod mpd;
+pub mod profiles;
 pub mod remote;
 pub mod settings;
 
@@ -96,7 +97,8 @@ pub fn probe(path: &Path) -> Result<TrackInfo> {
     dsdamp_engine::source::open(path).map(|s| s.info().clone())
 }
 
-pub use dsdamp_engine::upsample::{ConvertStats, DsdRate};
+pub use dsdamp_engine::profile::{ConversionFilter, ConversionProfile};
+pub use dsdamp_engine::upsample::{ConvertStats, DsdRate, RoomHeadroom};
 
 /// Converts `path` to DSD and drops the bytes after counting them.
 ///
@@ -104,6 +106,13 @@ pub use dsdamp_engine::upsample::{ConvertStats, DsdRate};
 /// in for a DAC: a real DAC adds bit order, channel mapping and the USB path.
 pub fn convert(path: &Path, rate: DsdRate, volume_db: f64) -> Result<ConvertStats> {
     dsdamp_engine::upsample::convert_file(path, rate, volume_db)
+}
+
+/// [`convert`] with the choices of `profile`. [`profiles`] has the built-in and saved ones.
+///
+/// Playback does not convert to DSD yet, so a profile does not change what is heard.
+pub fn convert_with(path: &Path, profile: &ConversionProfile, volume_db: f64) -> Result<ConvertStats> {
+    dsdamp_engine::upsample::convert_file_with(path, profile, volume_db)
 }
 
 /// The renderers a front end can choose from.

@@ -77,7 +77,9 @@ it does not fail the rest of the queue. A file that cannot be read is still skip
 counting them (`cargo run -p dsdamp-cli -- convert --rate 128 track.flac`). Playback is
 unchanged. The null consumer stands in for a DAC. A real DAC adds bit order, channel mapping
 and the USB path. This build does not claim real-time DSD1024: the published converter still
-allocates on each push.
+allocates on each push. Its filter, modulator order, gain, input limit, dither and a room
+filter are options, and `dsdamp-cli profiles` keeps sets of them by name
+([conversion profiles](docs/control-api.md#conversion-profiles)).
 
 A track can be any path the operating system can read, including an SMB or NFS mount and a
 sacdfs mount. The player does not contain those clients. A reader thread keeps about five

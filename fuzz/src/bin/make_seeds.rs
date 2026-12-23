@@ -117,6 +117,7 @@ fn main() {
     dsd_pack_seeds();
     playlist_seeds();
     settings_seeds();
+    profiles_seeds();
 }
 
 /// Settings files for `saved_settings`: the defaults, everything set, and a newer version.
@@ -132,6 +133,21 @@ fn settings_seeds() {
 {"path":"/m/d.iso#sacd:stereo:1","meta":{"title":"T","artist":"A","duration_ms":9000}}]},"output":{"name":"DAC"}}"#;
     fs::write(dir.join("full.json"), full).unwrap();
     fs::write(dir.join("newer.json"), br#"{"version":2,"sound":7}"#).unwrap();
+}
+
+/// Profile files for `saved_profiles`: none, one with everything set, and values out of range.
+fn profiles_seeds() {
+    use dsdamp_control::profiles::SavedProfiles;
+    use dsdamp_control::settings::encode;
+    let dir = Path::new("corpus/saved_profiles");
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join("defaults.json"), encode(&SavedProfiles::default()).unwrap().0).unwrap();
+    let full = br#"{"version":1,"profiles":[{"name":"a","rate":256,"filter":"long","order":8,"gain_db":-9.25,
+"input_limit":0.45,"dither":true,"room":{"path":"/m/Caf%E9.wav","escaped":true}}],"later":1}"#;
+    fs::write(dir.join("full.json"), full).unwrap();
+    let wild = br#"{"version":1,"profiles":[{"name":"a","rate":7,"filter":"x","order":99,"gain_db":1e300,
+"input_limit":-1},{"name":"A"},{"name":"linear-128"},{}]}"#;
+    fs::write(dir.join("wild.json"), wild).unwrap();
 }
 
 /// Inputs for `playlist_file`: a kind byte (0 M3U, 1 M3U8, 2 PLS), then the file.

@@ -101,6 +101,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "saved_profiles"
+path = "fuzz_targets/saved_profiles.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "saved_settings"
 path = "fuzz_targets/saved_settings.rs"
 test = false

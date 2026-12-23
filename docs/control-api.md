@@ -253,6 +253,57 @@ The skinned window keeps its skin, zoom, open and rolled-up windows and place in
 beside it, by the same rules (`settings::Store`, `settings::Autosave`). The core knows nothing
 of that file.
 
+## Conversion profiles
+
+A profile is a named set of choices for `convert`. Profiles are functions and a file, not
+commands, and do not change the API version. **Playback does not convert to DSD yet, so a profile
+does not change what is heard.** It applies to `convert_with(path, &profile, volume_db)`, which
+counts the DSD bytes and drops them like `convert`.
+
+`ConversionProfile::new(name, rate)` is what `convert` does: the same bytes. Its fields:
+
+| Field | Choices |
+|---|---|
+| `rate` | `DsdRate::ALL`: DSD128, DSD256, DSD512, DSD1024. |
+| `filter` | `ConversionFilter::ALL`: `linear` (default), `minimum`, `apodizing`, `long`. `description()` is one line for each. It shapes the first stage, so PCM at 352.8 kHz is not changed by it. |
+| `order` | Modulator order, one of `profiles::accepted_orders(rate)`: 5 to 8, or 5 to 7 at DSD128. Default 6. |
+| `gain_db` | `-60..=0`, default `-6`. A volume below 0 dB is added to it. |
+| `input_limit` | `0.01..=1` of full modulation. `None` is 0.51. |
+| `dither` | One 24-bit step before the modulator. Off by default. |
+| `room` | A room-correction impulse response in a WAV or FLAC file, with one channel or as many as the music. |
+
+dsd-upsample 0.2.0 has a single noise-shaping band, so there is no field for one. `validate()`
+says what is wrong with a profile; the constants and lists above are in
+`dsdamp_control::profiles`, so a front end needs no rules of its own.
+
+`ConvertStats` also reports overload, summed over the channels: `limited` (samples above the input
+limit), `clipped` (samples in which the modulator clipped its own state) and `resets`. With a room
+filter, `room` has the filter's `peak_gain_db` and a `suggested_gain_db`: the profile's gain less
+that peak, which leaves filtered music the headroom it had without the filter.
+
+Each channel is converted on a thread of its own, except with dither, or with a room filter whose
+channels peak at different times. Those run on one thread, because only then are the bytes those
+of dsd-upsample's own multi-channel stream. They take about as many times longer as there are
+channels.
+
+`profiles::Profiles` holds the built-in profiles (`linear-128`, `minimum-128`, `apodizing-128`,
+`long-128`, `linear-256`) and the saved ones: `list`, `get`, `save` and `remove`. Names ignore
+case, are at most 64 characters and can't be those of built-in profiles. Up to 200 are kept in
+`profiles.json`, beside `settings.json` and by the same rules (a missing key takes its default,
+values are brought into range, unknown keys are written back, a damaged or newer file is kept
+aside and reported), with a limit of 1 MiB. Gain and input limit are saved to a thousandth. An
+entry without a usable name is dropped.
+
+```json
+{
+  "version": 1,
+  "profiles": [ { "name": "Living room", "rate": 256, "filter": "minimum", "order": 7,
+                  "gain_db": -9.0, "dither": false, "room": { "path": "/music/room.wav" } } ]
+}
+```
+
+On the command line these are the options of `dsdamp-cli convert` and `dsdamp-cli profiles`.
+
 ## Read-ahead report
 
 Version 3 also adds `State.feed`, the read-ahead of the current track. Nothing new is sent: the
