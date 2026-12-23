@@ -16,6 +16,8 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   on pull requests: it runs on every push to `main` and every night, so `main` has a verdict on
   every merge. Run it by hand on a branch with `gh workflow run <name> --ref <branch>`. On Tuesdays
   the fuzz run gives every target 10 minutes, in two shards.
+  A scheduled run that fails opens or updates one issue, "Scheduled run failing: <workflow>"
+  (`scheduled-failure-issue.yml`; a new scheduled workflow is added to its list).
   The unsigned Windows installer and portable zip are `.github/workflows/windows-packaging.yml`
   (nightly and manual dispatch), not part of `make check`. A version tag (`v*`) runs
   `.github/workflows/release.yml`: it checks the tag against `Cargo.toml` and that

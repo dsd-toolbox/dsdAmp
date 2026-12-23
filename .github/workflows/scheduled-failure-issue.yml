@@ -1,0 +1,41 @@
+# A scheduled run that fails opens, or comments on, one issue per workflow, so a failing
+# nightly is seen the day it breaks. It reads nothing from the run but its name, id and link,
+# runs no code of the failed run, and has no permission but `issues: write`. The issue is not
+# closed here: whoever fixes the cause closes it. Add a new scheduled workflow to the list
+# below. A manual dispatch with a run id does the same for that run (to test the report).
+name: scheduled-failure-issue
+
+on:
+  workflow_run:  # zizmor: ignore[dangerous-triggers] -- no checkout of the run's code, no secrets, issues: write only
+    workflows: [cargo-deny weekly, codeql, fuzz, macos-pcm, packaging, release-plan, sanitizers, scorecard, simulated-dac, windows-packaging]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run-id:
+        description: Id of a failed scheduled run to report
+        required: true
+
+permissions: {}
+
+jobs:
+  report:
+    name: report
+    # Only the nightly and weekly runs: a failed push or manual run is its author's to see.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'schedule' && github.event.workflow_run.conclusion == 'failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run-id }}
+        run: .github/scripts/scheduled-failure-issue.sh
