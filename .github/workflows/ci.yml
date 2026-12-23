@@ -36,6 +36,9 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       code: ${{ steps.changes.outputs.code }}
+      fuzz: ${{ steps.changes.outputs.fuzz }}
+      miri: ${{ steps.changes.outputs.miri }}
+      asan: ${{ steps.changes.outputs.asan }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -362,13 +365,123 @@ jobs:
         if: needs.changes.outputs.code == 'true'
         run: .github/scripts/quality.sh
 
+  # Deep checks on a pull request that touches unsafe code, FFI, parsers of outside input or
+  # threaded code (crates/dsdamp-{engine,control,netout,net,sink,skin}), Cargo.lock, fuzz/, or the
+  # workflows and CI scripts (those select every crate): 60 s of fuzzing per affected target and
+  # the Miri / AddressSanitizer subsets of sanitizers.yml. Not triggered = skipped = passing.
+  # Pushes to main run the full long tier (fuzz.yml, sanitizers.yml).
+  fuzz-affected:
+    name: fuzz (${{ matrix.crate }})
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.fuzz != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: ${{ fromJSON(needs.changes.outputs.fuzz) }}
+    env:
+      RUST_NIGHTLY: nightly-2026-11-01  # cargo-fuzz's sanitizers need a nightly
+      CARGO_FUZZ_VERSION: 0.13.2
+    container:
+      image: registry.fedoraproject.org/fedora@sha256:a72f477f7aab1348dfba1ecfee1662f55e7ffe1de50ca48f25d5ea2dd69c06ac
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Packages
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc gcc-c++ make cmake alsa-lib-devel pkgconf-pkg-config libasan && dnf clean all
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust (.github/scripts/rust-setup.sh)
+        run: .github/scripts/rust-setup.sh "$RUST_NIGHTLY"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        with:
+          workspaces: fuzz -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          prefix-key: v0-rust-fedora44-fuzz
+      - name: cargo-fuzz (pinned version, its own lock file)
+        run: cargo install cargo-fuzz --locked --version "$CARGO_FUZZ_VERSION"
+      - name: Affected targets, 60 s each
+        env:
+          FUZZ_CRATE: ${{ matrix.crate }}
+        run: .github/scripts/fuzz-smoke.sh 60
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-artifacts-${{ matrix.crate }}
+          path: fuzz/artifacts/
+          retention-days: 30
+
+  miri-affected:
+    name: miri (affected)
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.miri == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUST_NIGHTLY: nightly-2026-11-01  # Miri needs a nightly
+    container:
+      image: registry.fedoraproject.org/fedora@sha256:a72f477f7aab1348dfba1ecfee1662f55e7ffe1de50ca48f25d5ea2dd69c06ac
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Packages
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc alsa-lib-devel pkgconf-pkg-config && dnf clean all
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust (.github/scripts/rust-setup.sh)
+        run: .github/scripts/rust-setup.sh "$RUST_NIGHTLY" miri,rust-src
+      - name: Miri setup
+        run: cargo miri setup
+      # The same subset as the miri job in sanitizers.yml.
+      - name: Sink (ring, fill, null sink)
+        run: cargo miri test --locked -p dsdamp-sink
+      - name: Engine queue
+        run: "cargo miri test --locked -p dsdamp-engine --lib queue::"
+      - name: Control transport decoder
+        run: "cargo miri test --locked -p dsdamp-control --lib remote::wire::"
+      - name: MPD protocol lines
+        run: "cargo miri test --locked -p dsdamp-control --lib mpd::proto::"
+
+  asan-affected:
+    name: asan (netout FFI)
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.asan == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      RUST_NIGHTLY: nightly-2026-11-01
+      RUSTFLAGS: -Zsanitizer=address
+      RUSTDOCFLAGS: -Zsanitizer=address
+      ASAN_OPTIONS: detect_leaks=1
+      CARGO_PROFILE_DEV_OPT_LEVEL: "2"
+    container:
+      image: registry.fedoraproject.org/fedora@sha256:a72f477f7aab1348dfba1ecfee1662f55e7ffe1de50ca48f25d5ea2dd69c06ac
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Packages
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc gcc-c++ make cmake alsa-lib-devel pkgconf-pkg-config libasan && dnf clean all
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust (.github/scripts/rust-setup.sh)
+        run: .github/scripts/rust-setup.sh "$RUST_NIGHTLY" rust-src
+      - name: Network outputs under AddressSanitizer
+        run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu --locked -p dsdamp-netout --lib
+
   # The single required check. Skipped jobs (documentation-only changes, dependency review
   # outside a pull request, the macOS and Windows stand-in) count as passing; a failed or
   # cancelled job does not.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, changelog, lint, test-linux, test-other, test-other-deferred, deny, msrv, zizmor, dependency-review, resampler]
+    needs: [changes, changelog, lint, test-linux, test-other, test-other-deferred, deny, msrv, zizmor, dependency-review, resampler, fuzz-affected, miri-affected, asan-affected]
     runs-on: ubuntu-24.04
     steps:
       - name: Every job passed or was skipped

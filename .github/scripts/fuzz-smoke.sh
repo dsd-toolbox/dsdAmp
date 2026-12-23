@@ -6,6 +6,7 @@
 #
 #     .github/scripts/fuzz-smoke.sh [SECONDS]
 #
+# FUZZ_CRATE=<crate> (netout, engine, ...) limits the run to the targets that use that crate.
 # Does nothing (exit 0) when fuzz/ does not exist.
 set -euo pipefail
 
@@ -19,7 +20,10 @@ cd fuzz
 # helper binaries too, such as a seed generator).
 targets=()
 while read -r t; do
-    [[ -f "fuzz_targets/$t.rs" ]] && targets+=("$t")
+    [[ -f "fuzz_targets/$t.rs" ]] || continue
+    # FUZZ_CRATE=netout: only the targets that use dsdamp_netout (a pull request's affected targets).
+    if [[ -n "${FUZZ_CRATE:-}" ]] && ! grep -q "dsdamp_${FUZZ_CRATE}\b" "fuzz_targets/$t.rs"; then continue; fi
+    targets+=("$t")
 done < <(cargo fuzz list)
 [[ ${#targets[@]} -gt 0 ]] || { echo "::error::cargo fuzz list found no targets"; exit 1; }
 cargo fuzz build -O

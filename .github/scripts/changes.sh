@@ -22,4 +22,31 @@ decide() {
 
 code=$(decide)
 echo "code=$code" >> "$out"
+
+# Which crates a pull request touches that parse outside input, hold unsafe code or FFI, or run
+# threads: prints `fuzz=<JSON array of crate names>`, `miri=true|false` and `asan=true|false`.
+# Anything that can change what they build with (Cargo.lock, fuzz/, the toolchain pin, the
+# workflows and CI scripts) selects every crate. Other events select none: the long tier covers
+# pushes to main.
+deep() {
+    local all='["engine","control","netout","net","sink","skin"]'
+    if [[ "${EVENT:-}" != pull_request ]]; then echo "[] false false"; return; fi
+    local files
+    files=$(git diff --name-only "${BASE_SHA:?}...${HEAD_SHA:?}") || { echo "$all true true"; return; }
+    if grep -qE '^(Cargo\.lock|Cargo\.toml|fuzz/|rust-toolchain.*|\.github/(workflows|scripts)/)' <<< "$files"; then
+        echo "$all true true"; return
+    fi
+    local crates=() c
+    for c in engine control netout net sink skin; do
+        grep -qE "^crates/dsdamp-$c/" <<< "$files" && crates+=("\"$c\"")
+    done
+    local json="[$(IFS=,; echo "${crates[*]}")]"
+    local miri=false asan=false
+    grep -qE '^crates/dsdamp-(sink|engine|control)/' <<< "$files" && miri=true
+    grep -qE '^crates/dsdamp-netout/' <<< "$files" && asan=true
+    echo "$json $miri $asan"
+}
+read -r fuzz miri asan <<< "$(deep)"
+{ echo "fuzz=$fuzz"; echo "miri=$miri"; echo "asan=$asan"; } >> "$out"
+echo "deep checks: fuzz=$fuzz miri=$miri asan=$asan"
 [[ "$code" == true ]] || echo "Documentation only: the code checks are skipped."
