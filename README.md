@@ -200,7 +200,10 @@ balance, shuffle, repeat and the equalizer (on, preamp, bands, presets) all work
 playlist, double-click plays an entry, dragging moves it, Shift and Ctrl select, and Delete or
 the Remove menu removes. Winamp's keys work: Z previous, X play, C pause, V stop, B next, up
 and down for volume, left and right to seek, M to mute, L to open files, Shift+L a folder and
-Ctrl+O a playlist. U, the options button at the left of the
+Ctrl+O a playlist. J opens Jump to File: type any part of a title, artist or file name, and
+Enter plays the match. Alt+3 or F3 opens File Info about the selected playlist entry, or about
+the track that plays; the I beside the time always shows the track that plays. The desktop's
+media keys work too, and its player panel shows the song (`playerctl` on Linux). U, the options button at the left of the
 title bar or the O beside the time opens the menu of outputs, which fills up while the network is
 searched; the track carries on at the same position on the one you pick. Volume and the equalizer apply to PCM
 output only. Click the visualiser to switch between the spectrum, the oscilloscope and off.

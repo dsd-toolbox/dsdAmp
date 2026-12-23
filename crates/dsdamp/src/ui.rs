@@ -6,18 +6,21 @@
 //! windowshade) stays here and never goes into the control API (AGENTS.md).
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::chrome::Layout;
+use dsdamp_control::file_info::FileInfo;
 use dsdamp_control::{
     Command, EQ_BANDS, Encoding, Event, OutputList, Preset, Repeat, State, Status, TrackInfo, VOLUME_MIN_DB,
-    dsd_name,
+    dsd_name, find,
 };
 use dsdamp_skin::vis::{Analyzer, VisMode};
 use dsdamp_skin::{Frame, Skin, eq_window, main_window, playlist_window};
 
 use crate::output_menu::{self, OutputMenu};
 use crate::picker::{Kind, Outcome};
+use crate::popup::{self, Popup, Reply};
 
 /// The marquee's scroll speed, in pixels per second.
 const SCROLL_PX_PER_S: f64 = 28.0;
@@ -84,6 +87,10 @@ pub enum Key {
     OpenFolder,
     /// Ctrl+O: open a playlist.
     OpenPlaylist,
+    /// J: search the playlist and jump to an entry.
+    Jump,
+    /// Alt+3 or F3: File Info.
+    Info,
 }
 
 /// One of the classic windows.
@@ -108,6 +115,12 @@ pub enum Action {
     Minimize,
     /// Show this file dialog, then hand its outcome to [`Ui::picked`].
     Pick(Kind),
+    /// Read what this file holds, on another thread, then hand it to [`Ui::info_read`].
+    ReadInfo(PathBuf),
+    /// The popup was opened or asked for again: bring its OS window to the front.
+    ShowPopup,
+    /// Start moving the popup's OS window with the pointer.
+    DragPopup,
     /// Quit.
     Close,
     /// The OS window's size changed (open, closed or shaded windows).
@@ -160,6 +173,8 @@ pub struct Ui {
     preset: usize,
     marquee: f64,
     message: Option<(String, Duration)>,
+    /// Jump to File or File Info, in an OS window of its own.
+    popup: Option<Popup>,
     /// A file dialog is open; its choice is added to the queue (`true`) or replaces it.
     picking: Option<bool>,
     /// Time since the windows opened.
@@ -198,6 +213,7 @@ impl Ui {
             preset: 0,
             marquee: 0.0,
             message: None,
+            popup: None,
             picking: None,
             now: Duration::ZERO,
         }
@@ -424,6 +440,11 @@ impl Ui {
                 let len = s.queue.len();
                 self.selected.retain(|i| *i < len);
                 self.position = s.position;
+                if let Some(popup) = &mut self.popup {
+                    if s.queue != self.state.queue || s.queue_meta != self.state.queue_meta {
+                        popup.queue_changed(&self.state, &s);
+                    }
+                }
                 if s.output_id != self.state.output_id {
                     self.say(format!("OUTPUT: {}", s.renderer));
                 }
@@ -622,6 +643,7 @@ impl Ui {
             Some(Press::Main(main_window::Control::Options | main_window::Control::Clutter('o'))) => {
                 self.toggle_outputs()
             }
+            Some(Press::Main(main_window::Control::Clutter('i'))) => self.info(false),
             Some(Press::Main(main_window::Control::Position)) if self.duration().is_some() => {
                 self.seeking = Some(main_window::position_at(x, self.main_shade));
                 Vec::new()
@@ -714,6 +736,7 @@ impl Ui {
             (Menu::Add, "PLAYLIST_ADD_FILE") => self.pick(Kind::Files, true),
             (Menu::Add, "PLAYLIST_ADD_DIR") => self.pick(Kind::Folder, true),
             (Menu::List, "PLAYLIST_LOAD_LIST") => self.pick(Kind::Playlist, false),
+            (Menu::Misc, "PLAYLIST_FILE_INFO") => self.info(true),
             _ => {
                 self.say("NOT AVAILABLE YET".into());
                 Vec::new()
@@ -929,7 +952,106 @@ impl Ui {
             Key::OpenFiles => self.pick(Kind::Files, false),
             Key::OpenFolder => self.pick(Kind::Folder, false),
             Key::OpenPlaylist => self.pick(Kind::Playlist, false),
+            Key::Jump => {
+                self.popup = Some(Popup::jump(&self.state));
+                vec![Action::ShowPopup]
+            }
+            Key::Info => self.info(true),
         }
+    }
+
+    /// Opens File Info: about the first selected playlist entry if `selected` says so and there
+    /// is one, otherwise about the track that plays.
+    fn info(&mut self, selected: bool) -> Vec<Action> {
+        let entry = self.selected.first().filter(|_| selected).and_then(|i| self.state.queue.get(*i));
+        let playing = self.state.track.as_ref().map(|t| &t.path);
+        match entry {
+            Some(path) if Some(path) != playing => {
+                self.popup = Some(Popup::file(path.clone()));
+                vec![Action::ReadInfo(path.clone()), Action::ShowPopup]
+            }
+            _ => {
+                self.popup = Some(Popup::playing());
+                vec![Action::ShowPopup]
+            }
+        }
+    }
+
+    /// The answer to [`Action::ReadInfo`].
+    pub fn info_read(&mut self, path: &Path, result: Result<FileInfo, String>) {
+        if let Some(popup) = &mut self.popup {
+            popup.read(path, result);
+        }
+    }
+
+    /// The open popup's title and its size in layout pixels.
+    pub fn popup(&self) -> Option<(&'static str, (u32, u32))> {
+        self.popup.as_ref().map(|p| (p.title(), p.size(&self.state)))
+    }
+
+    /// Closes the popup.
+    pub fn close_popup(&mut self) {
+        self.popup = None;
+    }
+
+    /// Draws the popup into `frame` (whose scale is kept).
+    pub fn render_popup(&self, frame: &mut Frame, focused: bool) {
+        if let Some(popup) = &self.popup {
+            popup.render(frame, &self.skin, &self.state, focused);
+        }
+    }
+
+    /// The pointer went down in the popup at its layout point `(x, y)`.
+    pub fn press_popup(&mut self, x: i32, y: i32) -> Vec<Action> {
+        let reply = self.popup.as_mut().map(|p| p.press(x, y, self.now, &self.skin, &self.state));
+        self.popup_reply(reply)
+    }
+
+    /// The pointer went up in the popup at its layout point `(x, y)`.
+    pub fn release_popup(&mut self, x: i32, y: i32) -> Vec<Action> {
+        let reply = self.popup.as_mut().map(|p| p.release(x, y, &self.skin, &self.state));
+        self.popup_reply(reply)
+    }
+
+    /// A key went down in the popup.
+    pub fn key_popup(&mut self, key: popup::Key) -> Vec<Action> {
+        let reply = self.popup.as_mut().map(|p| p.key(key, &self.state));
+        self.popup_reply(reply)
+    }
+
+    /// Text was typed in the popup.
+    pub fn type_popup(&mut self, text: &str) {
+        if let Some(popup) = &mut self.popup {
+            popup.text(text, &self.state);
+        }
+    }
+
+    /// The mouse wheel over the popup.
+    pub fn wheel_popup(&mut self, rows: i32) {
+        if let Some(popup) = &mut self.popup {
+            popup.wheel(rows);
+        }
+    }
+
+    fn popup_reply(&mut self, reply: Option<Reply>) -> Vec<Action> {
+        match reply {
+            None | Some(Reply::Stay) => Vec::new(),
+            Some(Reply::Drag) => vec![Action::DragPopup],
+            Some(Reply::Close) => {
+                self.popup = None;
+                Vec::new()
+            }
+            Some(Reply::Play(command)) => {
+                self.popup = None;
+                vec![Action::Send(command)]
+            }
+        }
+    }
+
+    /// The main window's title for the desktop: the song, when there is one.
+    pub fn window_title(&self) -> String {
+        let song = self.state.track.as_ref().and(self.state.index).and_then(|i| find::label(&self.state, i));
+        song.map_or_else(|| "dsdamp".to_owned(), |song| format!("{song} - dsdamp"))
     }
 
     /// Asks for a file dialog, one at a time. `enqueue` adds the choice to the queue instead of
@@ -1077,6 +1199,36 @@ mod tests {
         f.set_scale(2);
         ui.render(&mut f);
         assert_eq!((f.width, f.height), (550, 2 * (116 + 116 + 232)));
+    }
+
+    #[test]
+    fn jump_and_info_open_in_a_popup() {
+        let mut ui = ui();
+        ui.event(Event::State(playing(3)));
+        assert_eq!(ui.popup(), None);
+        assert_eq!(ui.key(Key::Jump), vec![Action::ShowPopup]);
+        assert_eq!(ui.popup().map(|(title, _)| title), Some("Jump to File"));
+        ui.type_popup("2");
+        // The queue changes under the search.
+        ui.event(Event::State(playing(5)));
+        assert_eq!(ui.key_popup(popup::Key::Enter), vec![Action::Send(Command::PlayIndex(2))]);
+        assert_eq!(ui.popup(), None);
+
+        // Nothing selected: the track that plays. The I of the clutterbar always asks for it.
+        assert_eq!(ui.key(Key::Info), vec![Action::ShowPopup]);
+        assert_eq!(ui.popup().map(|(title, _)| title), Some("File Info"));
+        assert!(ui.key_popup(popup::Key::Escape).is_empty());
+        ui.selected = BTreeSet::from([1]);
+        assert_eq!(click(&mut ui, 12, 45), vec![Action::ShowPopup]);
+        assert!(ui.popup().is_some());
+        assert_eq!(ui.key(Key::Info), vec![Action::ReadInfo("/music/1.flac".into()), Action::ShowPopup]);
+        ui.info_read(Path::new("/music/1.flac"), Err("gone".into()));
+        let mut f = Frame::new(1, 1);
+        f.set_scale(2);
+        ui.render_popup(&mut f, true);
+        assert_eq!(ui.popup().map(|(_, (w, h))| (w * 2, h * 2)), Some((f.width, f.height)));
+        ui.close_popup();
+        assert_eq!(ui.popup(), None);
     }
 
     #[test]

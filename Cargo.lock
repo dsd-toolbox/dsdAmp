@@ -843,6 +843,7 @@ version = "0.1.0-beta.1"
 dependencies = [
  "clap",
  "dsdamp-control",
+ "dsdamp-media",
  "dsdamp-skin",
  "log",
  "pollster",
@@ -859,6 +860,7 @@ dependencies = [
  "clap",
  "crossterm",
  "dsdamp-control",
+ "dsdamp-media",
  "signal-hook",
 ]
 

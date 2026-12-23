@@ -28,6 +28,8 @@ pub struct View {
     pub place: String,
     /// "Saved", or why not.
     pub status: String,
+    /// Whether there is a Copy button, for a program that has a clipboard.
+    pub can_copy: bool,
     pub pressed: Option<Hot>,
 }
 
@@ -145,17 +147,19 @@ pub fn draw(frame: &mut Frame, skin: &Skin, v: &View) -> Vec<(Hot, R)> {
     let by = p.1 + p.3 + 4;
     font::draw(frame, ix + 4, by + 12, crate::lang::t(&v.status), PX, st.normal, iw / 3, false);
     let mut x = ix + iw - 2;
-    let buttons: &[(&str, &str)] = if v.fields.is_empty() {
-        &[("close", "Close"), ("copy", "Copy")]
-    } else {
-        &[("close", "Cancel"), ("save", "Save"), ("copy", "Copy")]
-    };
+    let mut buttons = vec![("close", if v.fields.is_empty() { "Close" } else { "Cancel" })];
+    if !v.fields.is_empty() {
+        buttons.push(("save", "Save"));
+    }
+    if v.can_copy {
+        buttons.push(("copy", "Copy"));
+    }
     for (id, label) in buttons {
         let bw = button_w(label);
         x -= bw;
         let r = (x, by, bw, 16);
-        button(frame, r, label, v.pressed == Some(Hot::Button((*id).into())), true);
-        hots.push((Hot::Button((*id).into()), r));
+        button(frame, r, label, v.pressed == Some(Hot::Button(id.into())), true);
+        hots.push((Hot::Button(id.into()), r));
         x -= 6;
     }
     hots
@@ -175,6 +179,9 @@ mod tests {
             ..Default::default()
         };
         let mut f = Frame::new(1, 1);
+        let hots = draw(&mut f, &skin, &v);
+        assert!(!hots.iter().any(|(h, _)| *h == Hot::Button("copy".into())), "no clipboard");
+        v.can_copy = true;
         let hots = draw(&mut f, &skin, &v);
         assert!(hots.iter().any(|(h, _)| *h == Hot::Button("close".into())));
         assert!(!hots.iter().any(|(h, _)| *h == Hot::Button("save".into())), "nothing to save");

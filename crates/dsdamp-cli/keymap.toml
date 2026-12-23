@@ -538,6 +538,14 @@ help = "move the selected rows down"
 front = "skin"
 context = "window"
 letters = "on"
+keys = ["j"]
+action = "jump-to-file"
+help = "jump to file"
+
+[[binding]]
+front = "skin"
+context = "window"
+letters = "on"
 keys = ["alt+3"]
 action = "file-info"
 help = "file info"

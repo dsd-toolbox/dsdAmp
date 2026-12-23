@@ -13,6 +13,7 @@ use crossterm::style::{Attribute, Print, SetAttribute};
 use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{execute, queue};
 use dsdamp_control::{Event as PlayerEvent, Session};
+use dsdamp_media as media;
 use std::process::ExitCode;
 use std::sync::mpsc::Receiver;
 
@@ -26,10 +27,18 @@ pub(crate) fn run(session: &Session) -> Result<ExitCode, Box<dyn std::error::Err
     }
     let _raw = RawTerm::enter()?;
     let events = session.subscribe();
+    let (_media, asked) = media_controls(session);
     let mut ui = Ui::default();
     let mut size = terminal::size()?;
     let mut clear = true;
     loop {
+        for action in asked.try_iter() {
+            match action {
+                media::Action::Send(command) => session.send(command)?,
+                media::Action::Quit => return Ok(ExitCode::SUCCESS),
+                _ => {}
+            }
+        }
         let state = take_state(session, &events, &mut ui);
         let vis = session.visualiser();
         let frame = view::draw(&mut ui, &state, &vis, size.0, size.1);
@@ -69,6 +78,24 @@ pub(crate) fn run(session: &Session) -> Result<ExitCode, Box<dyn std::error::Err
             _ => {}
         }
     }
+}
+
+/// Media keys and "now playing" on the desktop, and what they ask for. The terminal does
+/// without them where they can't start.
+fn media_controls(session: &Session) -> (Option<media::Controls>, Receiver<media::Action>) {
+    let player = media::Player {
+        name: "dsdamp-cli",
+        identity: "dsdamp (terminal)",
+        desktop_entry: None,
+        can_raise: false,
+    };
+    let (tx, asked) = std::sync::mpsc::channel();
+    let events = session.subscribe();
+    let act = move |action| {
+        // The terminal UI has just closed: nobody is left to tell.
+        let _ = tx.send(action);
+    };
+    (media::Controls::start(player, session.state(), events, act).ok(), asked)
 }
 
 fn take_state(session: &Session, events: &Receiver<PlayerEvent>, ui: &mut Ui) -> dsdamp_control::State {

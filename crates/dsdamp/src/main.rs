@@ -6,6 +6,8 @@
 mod chrome;
 mod output_menu;
 mod picker;
+mod popup;
+mod popup_window;
 mod ui;
 mod window;
 

@@ -9,7 +9,9 @@ use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
+use dsdamp_control::file_info::FileInfo;
 use dsdamp_control::{Event, Session};
+use dsdamp_media as media;
 use dsdamp_skin::Frame;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
@@ -20,12 +22,13 @@ use winit::window::{Window, WindowId};
 
 use crate::chrome::{self, Keeper};
 use crate::picker::{self, Outcome};
+use crate::popup_window::PopupWindow;
 use crate::ui::{Action, Key, Ui};
 
 /// Redraws per second while something moves (the time, the marquee).
 const FRAME: Duration = Duration::from_millis(40);
 
-type Surface = softbuffer::Surface<Rc<Window>, Rc<Window>>;
+pub type Surface = softbuffer::Surface<Rc<Window>, Rc<Window>>;
 
 /// What wakes the event loop from another thread.
 #[derive(Debug)]
@@ -35,20 +38,25 @@ enum UserEvent {
     Core(Event),
     /// The file dialog closed.
     Picked(Outcome),
+    /// The media keys or the desktop's player panel.
+    Media(media::Action),
+    /// What a file for File Info holds, or why it can't be read.
+    Info(PathBuf, Result<FileInfo, String>),
 }
 
 /// Integer render scale and matching physical window size, derived from one factor
 /// (`zoom * scale_factor`) so the OS window and the rendered frame never disagree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct WindowMetrics {
+pub struct WindowMetrics {
     /// Physical pixels per layout pixel.
-    scale: u32,
+    pub scale: u32,
     /// Window inner size in physical pixels.
-    physical_size: PhysicalSize<u32>,
+    pub physical_size: PhysicalSize<u32>,
 }
 
 impl WindowMetrics {
-    fn compute(layout_size: (u32, u32), zoom: f64, scale_factor: f64) -> Self {
+    /// For a window of `layout_size`, at the user's `zoom` on a display's `scale_factor`.
+    pub fn compute(layout_size: (u32, u32), zoom: f64, scale_factor: f64) -> Self {
         let sf = if scale_factor.is_finite() && scale_factor > 0.0 { scale_factor } else { 1.0 };
         let z = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
         let scale = (sf * z).round().clamp(1.0, 8.0) as u32;
@@ -75,6 +83,10 @@ struct App {
     proxy: EventLoopProxy<UserEvent>,
     window: Option<Rc<Window>>,
     surface: Option<Surface>,
+    /// Jump to File or File Info.
+    popup: Option<PopupWindow>,
+    /// The main window's title now.
+    title: String,
     frame: Frame,
     /// The pointer, in layout pixels.
     cursor: (i32, i32),
@@ -139,6 +151,18 @@ impl App {
                         self.ui.picked(Outcome::Failed(e.to_string()));
                     }
                 }
+                Action::ReadInfo(path) => self.read_info(path),
+                // A popup that isn't open yet comes to the front when it opens.
+                Action::ShowPopup => {
+                    if let Some(popup) = &self.popup {
+                        popup.focus();
+                    }
+                }
+                Action::DragPopup => {
+                    if let Some(popup) = &self.popup {
+                        popup.drag();
+                    }
+                }
                 Action::Close => event_loop.exit(),
                 Action::Resize => {
                     let layout = self.ui.layout();
@@ -149,8 +173,61 @@ impl App {
                 }
             }
         }
+        self.after_change(event_loop);
+    }
+
+    /// Brings the OS windows in line with the [`Ui`]: the title, the popup and what is drawn.
+    fn after_change(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(w) = &self.window {
+            let title = self.ui.window_title();
+            if title != self.title {
+                w.set_title(&title);
+                self.title = title;
+            }
             w.request_redraw();
+        }
+        match (self.ui.popup(), &mut self.popup) {
+            (None, popup) => *popup = None,
+            (Some((title, size)), Some(popup)) if popup.shows(title) => popup.fit(size, self.zoom),
+            (Some(_), _) => {
+                self.popup = None;
+                match PopupWindow::open(event_loop, self.window.as_deref(), &self.ui, self.zoom) {
+                    Ok(popup) => self.popup = popup,
+                    Err(e) => {
+                        self.ui.close_popup();
+                        self.ui.say(format!("CAN'T OPEN A WINDOW: {e}"));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Reads a file for File Info on a thread of its own: it may be on a slow disk.
+    fn read_info(&mut self, path: PathBuf) {
+        let proxy = self.proxy.clone();
+        let wanted = path.clone();
+        let read = move || {
+            let info = FileInfo::read(&wanted).map_err(|e| e.to_string());
+            // The window closed first: nobody is left to tell.
+            let _ = proxy.send_event(UserEvent::Info(wanted, info));
+        };
+        if let Err(e) = std::thread::Builder::new().name("dsdamp-info".to_owned()).spawn(read) {
+            self.ui.info_read(&path, Err(e.to_string()));
+        }
+    }
+
+    /// Carries out what the media keys or the desktop's player panel ask for.
+    fn media(&mut self, action: media::Action, event_loop: &ActiveEventLoop) {
+        match action {
+            media::Action::Send(command) => self.act(vec![Action::Send(command)], event_loop),
+            media::Action::Raise => {
+                if let Some(w) = &self.window {
+                    w.set_minimized(false);
+                    w.focus_window();
+                }
+            }
+            media::Action::Quit => event_loop.exit(),
+            _ => {}
         }
     }
 
@@ -168,28 +245,35 @@ impl App {
         self.frame.set_scale(k);
         self.ui.render(&mut self.frame);
         let Some(surface) = self.surface.as_mut() else { return };
-        let (Some(w), Some(h)) = (NonZeroU32::new(self.frame.width), NonZeroU32::new(self.frame.height))
-        else {
-            return;
-        };
-        if let Err(e) = surface.resize(w, h) {
-            self.error = Some(e.to_string());
-            return;
-        }
-        let mut buffer = match surface.buffer_mut() {
-            Ok(b) => b,
-            Err(e) => {
-                self.error = Some(e.to_string());
-                return;
-            }
-        };
-        // The window may still be at its old size for a moment: copy what fits.
-        for (dst, src) in buffer.iter_mut().zip(&self.frame.pixels) {
-            *dst = src & 0x00FF_FFFF;
-        }
-        if let Err(e) = buffer.present() {
+        if let Err(e) = present(surface, &self.frame) {
             self.error = Some(e.to_string());
         }
+    }
+}
+
+/// Shows `frame` in the window of `surface`.
+///
+/// # Errors
+///
+/// When the window system takes no picture.
+pub fn present(surface: &mut Surface, frame: &Frame) -> Result<(), softbuffer::SoftBufferError> {
+    let (Some(w), Some(h)) = (NonZeroU32::new(frame.width), NonZeroU32::new(frame.height)) else {
+        return Ok(());
+    };
+    surface.resize(w, h)?;
+    let mut buffer = surface.buffer_mut()?;
+    // The window may still be at its old size for a moment: copy what fits.
+    for (dst, src) in buffer.iter_mut().zip(&frame.pixels) {
+        *dst = src & 0x00FF_FFFF;
+    }
+    buffer.present()
+}
+
+/// How many rows a turn of the wheel scrolls.
+pub fn wheel_rows(delta: MouseScrollDelta) -> i32 {
+    match delta {
+        MouseScrollDelta::LineDelta(_, y) => -(y * 3.0).round() as i32,
+        MouseScrollDelta::PixelDelta(p) => -(p.y / 13.0).round() as i32,
     }
 }
 
@@ -249,13 +333,27 @@ impl ApplicationHandler<UserEvent> for App {
                 let actions = self.ui.picked(outcome);
                 self.act(actions, event_loop);
             }
+            UserEvent::Media(action) => self.media(action, event_loop),
+            UserEvent::Info(path, info) => self.ui.info_read(&path, info),
         }
-        if let Some(w) = &self.window {
-            w.request_redraw();
-        }
+        self.after_change(event_loop);
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if self.window.as_ref().is_none_or(|w| w.id() != id) {
+            if let WindowEvent::ModifiersChanged(m) = &event {
+                self.modifiers = m.state();
+            }
+            // Events of a popup that has just closed still come in.
+            if let Some(popup) = self.popup.as_mut().filter(|p| p.id() == id) {
+                let redraw = event == WindowEvent::RedrawRequested;
+                let actions = popup.event(event, &mut self.ui, self.modifiers);
+                if !redraw || self.ui.popup().is_none() {
+                    self.act(actions, event_loop);
+                }
+            }
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => self.redraw(),
@@ -307,11 +405,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.act(actions, event_loop);
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let rows = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => -(y * 3.0).round() as i32,
-                    MouseScrollDelta::PixelDelta(p) => -(p.y / 13.0).round() as i32,
-                };
-                self.ui.wheel(rows);
+                self.ui.wheel(wheel_rows(delta));
                 self.act(Vec::new(), event_loop);
             }
             WindowEvent::DroppedFile(path) => self.dropped.push(path),
@@ -387,7 +481,6 @@ fn is_x11(window: &Window) -> bool {
     )
 }
 
-/// Forwards the core's events to the window's event loop, on a thread of its own.
 /// Winamp's keys, from a key press.
 fn key(event: &KeyEvent, modifiers: ModifiersState) -> Option<Key> {
     if event.state != ElementState::Pressed {
@@ -401,11 +494,15 @@ fn key(event: &KeyEvent, modifiers: ModifiersState) -> Option<Key> {
         WKey::Named(NamedKey::Delete) => Key::Delete,
         WKey::Named(NamedKey::Enter) => Key::Enter,
         WKey::Named(NamedKey::Escape) => Key::Escape,
+        WKey::Named(NamedKey::F3) => Key::Info,
         WKey::Character(_) if event.repeat => return None,
         WKey::Character(c) => match (c.to_lowercase().as_str(), modifiers.control_key()) {
             ("a", true) => Key::SelectAll,
             ("o", true) => Key::OpenPlaylist,
+            ("f", true) => Key::Jump,
             (_, true) => return None,
+            ("3", _) if modifiers.alt_key() => Key::Info,
+            ("j", _) => Key::Jump,
             ("z", _) => Key::Previous,
             ("x", _) => Key::Play,
             ("c", _) => Key::Pause,
@@ -421,6 +518,7 @@ fn key(event: &KeyEvent, modifiers: ModifiersState) -> Option<Key> {
     })
 }
 
+/// Forwards the core's events to the window's event loop, on a thread of its own.
 fn forward(events: Receiver<Event>, proxy: EventLoopProxy<UserEvent>) {
     std::thread::spawn(move || {
         for e in events {
@@ -429,6 +527,22 @@ fn forward(events: Receiver<Event>, proxy: EventLoopProxy<UserEvent>) {
             }
         }
     });
+}
+
+/// Media keys and "now playing" on the desktop, until dropped. The window does without them
+/// where they can't start.
+fn media_controls(session: &Session, proxy: EventLoopProxy<UserEvent>) -> Option<media::Controls> {
+    let player = media::Player {
+        name: "dsdamp",
+        identity: "dsdamp",
+        desktop_entry: Some("org.dsdtoolbox.DsdAmp"),
+        can_raise: true,
+    };
+    let events = session.subscribe();
+    let act = move |action| {
+        let _ = proxy.send_event(UserEvent::Media(action));
+    };
+    media::Controls::start(player, session.state(), events, act).ok()
 }
 
 /// Opens the window and runs until it closes, drawing `events` from the core.
@@ -444,6 +558,7 @@ pub fn run(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     forward(events, event_loop.create_proxy());
+    let _media = media_controls(&session, event_loop.create_proxy());
     let mut app = App {
         session,
         ui,
@@ -453,6 +568,8 @@ pub fn run(
         proxy: event_loop.create_proxy(),
         window: None,
         surface: None,
+        popup: None,
+        title: String::new(),
         frame: Frame::new(1, 1),
         cursor: (0, 0),
         button_down: false,
@@ -604,6 +721,8 @@ mod tests {
             proxy: event_loop.create_proxy(),
             window: None,
             surface: None,
+            popup: None,
+            title: String::new(),
             frame: Frame::new(1, 1),
             cursor: (0, 0),
             button_down: false,
