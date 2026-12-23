@@ -372,18 +372,36 @@ fn system_output_stand_in_labels_converted_pcm() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// dsd2pcm 0.2.1 converts DSD64 only. Higher rates stay refused until that crate publishes them.
+/// DSD128 and up play on a PCM output, back to back, to the end of the queue.
 #[test]
-fn dsd128_is_refused_until_a_newer_dsd2pcm() {
-    let dir = scratch("dsd128");
-    let path = dir.join("hi.dsf");
-    let rate = 5_644_800u32;
-    let mut w = DsfWriter::new(BufWriter::new(File::create(&path).unwrap()), 2, rate, None).unwrap();
-    w.write_bytes(&[vec![0x69u8], vec![0x69u8]]).unwrap();
-    w.finish(8).unwrap();
-    let msg = source::open(&path).unwrap_err().to_string();
-    assert!(msg.contains("DSD128"), "{msg}");
-    assert!(msg.contains("converts DSD64 only"), "{msg}");
+fn high_rate_dsd_plays_on_a_pcm_output() {
+    use dsd_upsample::testsignal::{Sine, write_dsd};
+    let dir = scratch("highrate");
+    let tone = Sine { freq: 1000, level_db: -6.0, seconds: 0.05, channels: 2 };
+    let files: Vec<PathBuf> = [(128, "dsf"), (256, "dff"), (512, "dsf"), (1024, "dff")]
+        .into_iter()
+        .map(|(mult, ext)| {
+            let path = dir.join(format!("{mult}.{ext}"));
+            write_dsd(&path, mult, &tone).unwrap();
+            path
+        })
+        .collect();
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::Unpaced)))).unwrap();
+    let events = player.subscribe();
+    player.send(Command::Open(files.clone())).unwrap();
+    let seen = wait_for(&events, |e| matches!(e, Event::QueueEnded));
+    assert!(!seen.iter().any(|e| matches!(e, Event::TrackFailed { .. })), "{seen:?}");
+    for path in &files {
+        let track = seen
+            .iter()
+            .find_map(|e| match e {
+                Event::State(s) => s.track.as_ref().filter(|t| t.path == *path),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{} did not play", path.display()));
+        assert!(track.describe().ends_with("2 ch, converted to PCM 88.2 kHz"), "{}", track.describe());
+        assert_eq!(track.frames, 4410);
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 

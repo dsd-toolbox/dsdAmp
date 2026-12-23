@@ -8,7 +8,8 @@
 //!
 //! What exists now is the first slice for the listenable prototype (milestone L1), plus
 //! read-ahead for any path the operating system can read:
-//! - [`source`]: DSF and DFF (DSD64, converted to PCM at 88.2 kHz by dsd2pcm), WAV and FLAC.
+//! - [`source`]: DSF and DFF (converted to PCM at 88.2 kHz: DSD64 by dsd2pcm, DSD128 to
+//!   DSD1024 by a temporary filter of its own; 96 kHz for DSD of the 48 kHz family), WAV and FLAC.
 //! - [`readahead`]: a reader thread, 5 seconds of audio capped at 32 MiB, for local files
 //!   and for SMB, NFS and sacdfs mounts. HTTP input is not in this version.
 //! - [`renderer`]: where a track plays; [`renderer::LocalRenderer`] feeds a
@@ -25,6 +26,9 @@
 pub mod config;
 mod decode;
 pub mod error;
+mod highrate;
+#[cfg(test)]
+mod highrate_tests;
 pub mod player;
 pub mod playlist_file;
 mod queue;

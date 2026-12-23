@@ -2,11 +2,13 @@
 //!
 //! DSF and DFF (DSD64) are converted to 24-bit PCM at 88.2 kHz with dsd2pcm's precise filter,
 //! a run of Super Audio CD-sized frames at a time with their neighbours, so the samples are
-//! those of a whole-file conversion. WAV and FLAC are read as they are. Every source says in
-//! its [`TrackInfo`] whether it was converted, so no front end can show converted audio as
-//! the original.
+//! those of a whole-file conversion. DSD128 to DSD1024, and DSD of the 48 kHz family (to
+//! 96 kHz), go through the temporary `highrate` module until dsd2pcm converts them. WAV and
+//! FLAC are read as they are. Every source says in its [`TrackInfo`] whether it was converted,
+//! so no front end can show converted audio as the original.
 
 use crate::error::{Error, Result};
+use crate::highrate::HighRateSource;
 use dsd2pcm::frames::{Converter, FRAME_BYTES_PER_CHANNEL, PcmConfig, PcmOut, Run};
 use dsd2pcm::io::{DsdRead, PcmRead};
 use dsd2pcm::{Cutoff, Input, PcmRate};
@@ -110,7 +112,7 @@ impl TrackInfo {
     /// One line for display, for example `DSF, DSD64, 2 ch, converted to PCM 88.2 kHz`.
     pub fn describe(&self) -> String {
         let what = match self.encoding {
-            Encoding::Dsd { rate } => format!("DSD{}", rate / 44_100),
+            Encoding::Dsd { rate } => dsd_name(rate),
             Encoding::Pcm { rate } => format!("PCM {}", khz(rate)),
         };
         let mut s = format!("{}, {what}, {} ch", self.container, self.channels);
@@ -118,6 +120,17 @@ impl TrackInfo {
             s.push_str(&format!(", converted to PCM {}", khz(self.rate)));
         }
         s
+    }
+}
+
+/// `DSD128`, `DSD128 (48 kHz family)` for multiples of 48 kHz, or `DSD at 2000000 Hz`.
+pub fn dsd_name(rate: u32) -> String {
+    if rate % 44_100 == 0 {
+        format!("DSD{}", rate / 44_100)
+    } else if rate % 48_000 == 0 {
+        format!("DSD{} (48 kHz family)", rate / 48_000)
+    } else {
+        format!("DSD at {rate} Hz")
     }
 }
 
@@ -399,12 +412,12 @@ pub fn pack_dsd(
 /// Opens a DSF, DFF, WAV, FLAC file or SACD ISO image (track 1 of the stereo area when given
 /// a bare `.iso` path, or a specific track when given `<iso>#sacd:<area>:<track>`).
 ///
-/// All DSD sources (DSF, DFF and SACD ISO) enter the shared `DsdSource` through [`open_dsd`];
+/// All DSD sources (DSF, DFF and SACD ISO) are raw [`DsdStream`]s converted by the same code;
 /// there is no ISO-specific conversion path.
 pub fn open(path: &Path) -> Result<Box<dyn Source>> {
     if crate::sacd::parse_track_ref(path).is_some() || crate::sacd::is_iso(path) {
         let (info, stream) = open_dsd(path)?;
-        return Ok(Box::new(DsdSource::new(stream, info)?));
+        return convert_dsd(stream, info);
     }
     let container = sniff(path)?;
     let title =
@@ -413,10 +426,18 @@ pub fn open(path: &Path) -> Result<Box<dyn Source>> {
         Input::Dsd(r) => {
             let stream = FileDsdStream::new(r, path, title, container);
             let info = stream.info.clone();
-            Ok(Box::new(DsdSource::new(Box::new(stream), info)?))
+            convert_dsd(Box::new(stream), info)
         }
         Input::Pcm(r) => Ok(Box::new(PcmSource::new(r, path, title, container))),
     }
+}
+
+/// The converting source for a DSD stream: dsd2pcm for DSD64, `highrate` for the rest.
+fn convert_dsd(stream: Box<dyn DsdStream>, info: TrackInfo) -> Result<Box<dyn Source>> {
+    if info.encoding == (Encoding::Dsd { rate: DSD64 }) {
+        return Ok(Box::new(DsdSource::new(stream, info)?));
+    }
+    Ok(Box::new(HighRateSource::new(stream, info)?))
 }
 
 fn sniff(path: &Path) -> Result<Container> {
@@ -632,16 +653,6 @@ impl fmt::Debug for DsdSource {
 
 impl DsdSource {
     fn new(mut reader: Box<dyn DsdStream>, raw: TrackInfo) -> Result<DsdSource> {
-        let dsd_rate = match raw.encoding {
-            Encoding::Dsd { rate } => rate,
-            Encoding::Pcm { .. } => return Err(Error::Unsupported("not a DSD source".to_owned())),
-        };
-        if dsd_rate != DSD64 {
-            return Err(Error::Unsupported(format!(
-                "DSD{} (this build converts DSD64 only; higher rates need a newer dsd2pcm)",
-                dsd_rate / 44_100
-            )));
-        }
         let channels = u8::try_from(raw.channels)
             .ok()
             .filter(|c| (1..=dsd2pcm::frames::MAX_CHANNELS).contains(c))

@@ -32,7 +32,7 @@ pub use dsdamp_engine::playlist_file;
 pub use dsdamp_engine::readahead::{BYTE_CAP, FeedReport, MountKind, TARGET};
 pub use dsdamp_engine::renderer::{Delivery, MixerResampling, OutputInfo, Renderer};
 pub use dsdamp_engine::sacd::{self, SacdArea, SacdTrackMeta};
-pub use dsdamp_engine::source::{Container, Encoding, TrackInfo};
+pub use dsdamp_engine::source::{Container, Encoding, TrackInfo, dsd_name};
 pub use dsdamp_engine::{Error, Result};
 pub use dsdamp_sink::pcm::Visualiser;
 

@@ -59,7 +59,8 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   packers) passes a dsd-measure run at a pinned dsd-measure version, with the measured effect in
   the CHANGELOG; the version is bumped only in its own pull request. The resampler paths are
   measured by `.github/workflows/quality.yml` (`.github/scripts/quality.sh`) with dsd-measure
-  0.1.3, commit `8010bbab950091cabffb20fb25e8a6a744569a6d`. A figure worse than the FFT path by
+  0.1.3, commit `8010bbab950091cabffb20fb25e8a6a744569a6d`. DSD-to-PCM at every DSD rate is
+  measured by hand with `.github/scripts/quality-dsd-rates.sh`. A figure worse than the FFT path by
   more than that release's repeatability fails the job. The repeatability is not raised to make
   a run pass.
 - **Real-time path.** The sink thread or callback only copies prepared frames from an SPSC ring:

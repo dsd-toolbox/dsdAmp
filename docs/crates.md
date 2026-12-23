@@ -243,8 +243,8 @@ ISO MP4 are off by default.
 
 ## Formats surveyed on 20 December 2026
 
-**Verdict: add nothing.** Playback stays DSF, DFF at DSD64 (converted to PCM by dsd2pcm), WAV
-and FLAC. The decision and the follow-up issues are
+**Verdict: add nothing.** Playback stays DSF, DFF (converted to PCM), WAV and
+FLAC. The decision and the follow-up issues are
 [issue 134](https://github.com/dsd-toolbox/dsdAmp/issues/134). A second opinion agreed, including
 not taking `ape-decoder` 0.3.2: denying `unsafe` and shipping fuzz targets does not prove a bound
 on allocation.

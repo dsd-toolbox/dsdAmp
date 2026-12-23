@@ -1,6 +1,6 @@
 //! Untrusted DSF, DFF, WAV and FLAC files read through the engine's sources: the code between
 //! dsd2pcm's readers and the ring (frame queue, neighbour frames, channel interleave, the
-//! end-of-file padding, the seek stash). dsd2pcm fuzzes its own readers; this target covers
+//! end-of-file padding, the seek stash, and the filters for DSD above DSD64). dsd2pcm fuzzes its own readers; this target covers
 //! what dsdamp adds on top of them.
 //!
 //! The input is the whole file. The engine opens paths, so each input is written to one
