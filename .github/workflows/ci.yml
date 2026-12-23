@@ -1,7 +1,12 @@
-# CI: formatting, clippy, the docs and the unit tests (`make check`, the same script a
-# contributor runs), and the tests on Linux (x86_64, aarch64), macOS (arm64) and Windows
-# (x86_64). MSRV, cargo-deny, CodeQL, zizmor, fuzzing (fuzz.yml) and Miri, ThreadSanitizer and
-# AddressSanitizer (sanitizers.yml) have their own workflows.
+# CI, the fast tier: one workflow, one required check (`ci-ok`). It runs on pull requests, in the
+# merge queue (each entry on top of main) and on pushes to main (a verdict for every merge, and
+# the run that writes the Rust caches the pull requests read). It holds formatting, clippy and
+# docs (`make check`), the unit tests on Linux (x86_64, aarch64), macOS (arm64) and Windows
+# (x86_64), MSRV, cargo-deny, zizmor, dependency review and the resampler quality gate.
+# CodeQL (codeql.yml) and Scorecard (scorecard.yml) stay their own workflows for GitHub's
+# security tab. The long tier (fuzz.yml, sanitizers.yml, packaging.yml) runs on pushes to main,
+# nightly and for a release, not on pull requests; windows-packaging.yml, simulated-dac.yml,
+# macos-pcm.yml and release-plan.yml are nightly or manual.
 name: ci
 
 on:
@@ -31,6 +36,9 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       code: ${{ steps.changes.outputs.code }}
+      fuzz: ${{ steps.changes.outputs.fuzz }}
+      miri: ${{ steps.changes.outputs.miri }}
+      asan: ${{ steps.changes.outputs.asan }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -196,3 +204,303 @@ jobs:
     steps:
       - name: Deferred to the merge queue
         run: echo "macOS and Windows tests run in the merge queue and on main, not on pull request pushes."
+
+  deny:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: cargo-deny
+    runs-on: ubuntu-24.04
+    container:
+      # UBI 10 (ubi10/ubi 10.3), pinned by digest; cargo from UBI, for `cargo metadata`.
+      image: registry.access.redhat.com/ubi10/ubi@sha256:1e9193f051ac70582821c8a941325c5053488c54c75cd0c31b577d871ac29dba
+    env:
+      # The release binary (static), pinned by version and SHA-256, in place of the
+      # cargo-deny action, which runs it in an Alpine container image.
+      DENY_VERSION: 0.20.2
+      DENY_SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Packages
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core cargo python3 && dnf clean all
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: cargo-deny
+        run: |
+          deny="cargo-deny-$DENY_VERSION-x86_64-unknown-linux-musl"
+          curl -sSfL --proto =https --tlsv1.2 -o "$RUNNER_TEMP/$deny.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$DENY_VERSION/$deny.tar.gz"
+          echo "$DENY_SHA256  $RUNNER_TEMP/$deny.tar.gz" | sha256sum -c
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/$deny.tar.gz"
+          echo "$RUNNER_TEMP/$deny" >> "$GITHUB_PATH"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Libraries (deny.toml) and programs (deny-programs.toml)
+        run: .github/scripts/deny.sh
+
+  msrv:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: msrv
+    runs-on: ubuntu-24.04
+    container:
+      # Fedora 44, pinned by digest (an index: amd64 and arm64). UBI 10 has no alsa-lib-devel, which the
+      # system output (cpal) needs. cmake, make and gcc-c++ build libFLAC (libflac-sys) for the
+      # network outputs.
+      image: registry.fedoraproject.org/fedora@sha256:a72f477f7aab1348dfba1ecfee1662f55e7ffe1de50ca48f25d5ea2dd69c06ac
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Packages
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc gcc-c++ make cmake python3 alsa-lib-devel pkgconf-pkg-config && dnf clean all
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: rust-version from Cargo.toml
+        id: msrv
+        run: |
+          msrv=$(sed -n 's/^rust-version *= *"\([0-9.]*\)".*/\1/p' Cargo.toml)
+          [[ "$msrv" =~ ^1\.[0-9]+(\.[0-9]+)?$ ]] || { echo "::error::no rust-version in Cargo.toml"; exit 1; }
+          echo "MSRV: $msrv"
+          echo "msrv=$msrv" >> "$GITHUB_OUTPUT"
+      - name: Rust (.github/scripts/rust-setup.sh)
+        env:
+          MSRV: ${{ steps.msrv.outputs.msrv }}
+        run: .github/scripts/rust-setup.sh "$MSRV"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}  # PRs read main's cache, only main writes it
+          prefix-key: v0-rust-fedora44-msrv
+      # The permissive crates (deny.toml). A GPL library is checked with the programs below,
+      # so this set can keep a lower MSRV. The list is .github/scripts/crate-policies.py.
+      - name: The library crates alone
+        run: |
+          set -o pipefail
+          libs=$(python3 -I .github/scripts/crate-policies.py | awk -F '\t' '$3 == "deny.toml" { printf "-p %s ", $1 }')
+          echo "$libs"
+          # shellcheck disable=SC2086  # one word per argument
+          cargo check --locked --all-features $libs
+      - name: The whole workspace
+        run: |
+          cargo check --workspace --locked --all-features
+          cargo build --workspace --locked --release
+          cargo test --workspace --locked --no-run
+
+  zizmor:
+    name: zizmor
+    runs-on: ubuntu-24.04
+    container:
+      # UBI 10 (ubi10/ubi 10.3), pinned by digest.
+      image: registry.access.redhat.com/ubi10/ubi@sha256:1e9193f051ac70582821c8a941325c5053488c54c75cd0c31b577d871ac29dba
+    steps:
+      - name: Packages
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core python3-pip && dnf clean all
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      # zizmor from PyPI, pinned by version and hash (.github/requirements/zizmor.txt), in
+      # place of the zizmor action, which runs zizmor's own container image.
+      - name: zizmor
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zizmor"
+          "$RUNNER_TEMP/zizmor/bin/pip" install -q --require-hashes -r .github/requirements/zizmor.txt
+          "$RUNNER_TEMP/zizmor/bin/zizmor" --offline --format=github .github
+
+  dependency-review:
+    name: dependency review
+    if: github.event_name == 'pull_request'  # needs a base and a head to compare
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
+        with:
+          fail-on-severity: high
+          license-check: false
+
+  resampler:
+    name: resampler quality
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        if: needs.changes.outputs.code == 'true'
+        with:
+          persist-credentials: false
+      - name: dsd-measure 0.1.3
+        if: needs.changes.outputs.code == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: dsd-toolbox/dsd-measure
+          ref: 8010bbab950091cabffb20fb25e8a6a744569a6d
+          path: dsd-measure
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        if: needs.changes.outputs.code == 'true'
+        with:
+          python-version: "3.13"
+      - name: Install dsd-measure from the pinned release
+        if: needs.changes.outputs.code == 'true'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dsd-measure-venv"
+          "$RUNNER_TEMP/dsd-measure-venv/bin/python" -m pip install --quiet --disable-pip-version-check ./dsd-measure
+          echo "$RUNNER_TEMP/dsd-measure-venv/bin" >> "$GITHUB_PATH"
+      - name: ALSA build dependencies
+        if: needs.changes.outputs.code == 'true'
+        # dsdamp-sink links alsa-sys on Linux, and dsdamp-quality builds the engine, which uses it.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
+      - name: Rust
+        if: needs.changes.outputs.code == 'true'
+        run: |
+          rustup toolchain install "$RUST_STABLE" --profile minimal
+          rustup default "$RUST_STABLE"
+          rustc -vV
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        if: needs.changes.outputs.code == 'true'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Measure the resampler paths
+        if: needs.changes.outputs.code == 'true'
+        run: .github/scripts/quality.sh
+
+  # Deep checks on a pull request that touches unsafe code, FFI, parsers of outside input or
+  # threaded code (crates/dsdamp-{engine,control,netout,net,sink,skin}), Cargo.lock, fuzz/, or the
+  # workflows and CI scripts (those select every crate): 60 s of fuzzing per affected target and
+  # the Miri / AddressSanitizer subsets of sanitizers.yml. Not triggered = skipped = passing.
+  # Pushes to main run the full long tier (fuzz.yml, sanitizers.yml).
+  fuzz-affected:
+    name: fuzz (${{ matrix.crate }} ${{ matrix.shard }})
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.fuzz != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.fuzz) }}  # [{crate, shard}]
+    env:
+      RUST_NIGHTLY: nightly-2026-11-01  # cargo-fuzz's sanitizers need a nightly
+      CARGO_FUZZ_VERSION: 0.13.2
+    container:
+      image: registry.fedoraproject.org/fedora@sha256:a72f477f7aab1348dfba1ecfee1662f55e7ffe1de50ca48f25d5ea2dd69c06ac
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Packages
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc gcc-c++ make cmake alsa-lib-devel pkgconf-pkg-config libasan && dnf clean all
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust (.github/scripts/rust-setup.sh)
+        run: .github/scripts/rust-setup.sh "$RUST_NIGHTLY"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        with:
+          workspaces: fuzz -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          prefix-key: v0-rust-fedora44-fuzz
+      - name: cargo-fuzz (pinned version, its own lock file)
+        run: cargo install cargo-fuzz --locked --version "$CARGO_FUZZ_VERSION"
+      - name: Affected targets, 60 s each
+        env:
+          FUZZ_CRATE: ${{ matrix.crate }}
+          FUZZ_SHARD: ${{ matrix.shard }}
+        run: .github/scripts/fuzz-smoke.sh 60
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-artifacts-${{ matrix.crate }}-${{ matrix.shard == '1/1' && 'all' || matrix.shard == '1/4' && 'a' || matrix.shard == '2/4' && 'b' || matrix.shard == '3/4' && 'c' || 'd' }}
+          path: fuzz/artifacts/
+          retention-days: 30
+
+  miri-affected:
+    name: miri (affected)
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.miri == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUST_NIGHTLY: nightly-2026-11-01  # Miri needs a nightly
+    container:
+      image: registry.fedoraproject.org/fedora@sha256:a72f477f7aab1348dfba1ecfee1662f55e7ffe1de50ca48f25d5ea2dd69c06ac
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Packages
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc alsa-lib-devel pkgconf-pkg-config && dnf clean all
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust (.github/scripts/rust-setup.sh)
+        run: .github/scripts/rust-setup.sh "$RUST_NIGHTLY" miri,rust-src
+      - name: Miri setup
+        run: cargo miri setup
+      # The same subset as the miri job in sanitizers.yml.
+      - name: Sink (ring, fill, null sink)
+        run: cargo miri test --locked -p dsdamp-sink
+      - name: Engine queue
+        run: "cargo miri test --locked -p dsdamp-engine --lib queue::"
+      - name: Control transport decoder
+        run: "cargo miri test --locked -p dsdamp-control --lib remote::wire::"
+      - name: MPD protocol lines
+        run: "cargo miri test --locked -p dsdamp-control --lib mpd::proto::"
+
+  asan-affected:
+    name: asan (netout FFI)
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.asan == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      RUST_NIGHTLY: nightly-2026-11-01
+      RUSTFLAGS: -Zsanitizer=address
+      RUSTDOCFLAGS: -Zsanitizer=address
+      ASAN_OPTIONS: detect_leaks=1
+      CARGO_PROFILE_DEV_OPT_LEVEL: "2"
+    container:
+      image: registry.fedoraproject.org/fedora@sha256:a72f477f7aab1348dfba1ecfee1662f55e7ffe1de50ca48f25d5ea2dd69c06ac
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Packages
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core gcc gcc-c++ make cmake alsa-lib-devel pkgconf-pkg-config libasan && dnf clean all
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust (.github/scripts/rust-setup.sh)
+        run: .github/scripts/rust-setup.sh "$RUST_NIGHTLY" rust-src
+      - name: Network outputs under AddressSanitizer
+        run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu --locked -p dsdamp-netout --lib
+
+  # Self-test of the verdict script below: a failed job, a cancelled job and a skip with no
+  # reason must all be red.
+  ci-ok-selftest:
+    name: ci-ok self-test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/ci-ok-test.sh
+
+  # The single required check. It fails closed (.github/scripts/ci-ok.sh): a skipped job passes
+  # only when `changes` succeeded and its explicit output says that job's area was untouched (or
+  # the event is one the job does not run on). Failed, cancelled and unexplained skips are red.
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [changes, changelog, lint, test-linux, test-other, test-other-deferred, deny, msrv, zizmor, dependency-review, resampler, fuzz-affected, miri-affected, asan-affected, ci-ok-selftest]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every job passed, or was skipped for a stated reason
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+        run: .github/scripts/ci-ok.sh
