@@ -8,6 +8,69 @@ every change to output is listed here with its measured effect.
 Entries for changes not yet released are fragments in [changelog.d/](changelog.d/README.md)
 until the release pull request folds them in.
 
+## [0.1.0-beta.2] - 2026-12-23
+
+### Added
+
+- The ALSA playback opener lives in `dsdamp-sink`, and the network endpoint writes through it.
+  A test plays one DSD period on ALSA's null plugin. The player still has no named ALSA output.
+  A stand-in device owner and the `snd-usb-audio` `dsd_raw` hint are tested without a DAC (#10).
+- Network files are paths the operating system has mounted (SMB, NFS, a sacdfs mount).
+  A reader thread keeps 5 seconds of audio buffered, capped at 32 MiB, and counts the waits
+  when that buffer is empty. The slow-source checks stand in for a long play from a NAS and
+  for a DAC; they do not open a share and they do not play to hardware. HTTP input is not
+  in this version. The 0.1 tag is not cut; the checklist is `docs/release-0.1.md`.
+- `dsdamp-cli convert` turns a PCM or DSD file into DSD128–DSD1024 through dsd-upsample 0.2.0, one thread per channel, and drops the bytes after counting them. A volume of 0 dB leaves the library's −6 dB headroom. The null consumer stands in for a DAC; bit order, channel mapping and a USB device are still open.
+- The control API can be driven over TCP from another process, with a six-digit pairing code
+  and mDNS discovery. `dsdamp-cli serve` listens and `dsdamp-cli remote` sends the same keys as
+  `play`. Loopback tests stand in for a remote on another machine and do not play to a DAC; a
+  real DAC is still the hardware check (#7).
+- macOS PCM build (#67): a nightly job on macos-latest builds `dsdamp-cli` (CoreAudio through cpal) and opens the default output for a short PCM buffer when the runner has one. This stands in for a DAC. DoP frames are not in this build (#9). A real DAC adds a DoP listen (#7). Native DSD on macOS stays after 1.0.
+- Add a SlimProto output (`dsdamp-netout::slimproto`, `--output slimproto`) for
+  squeezelite-compatible players: TCP listener and rate-limited UDP discovery responder on
+  port 3483, bit-perfect HTTP streaming for FLAC and standard-rate integer WAV files (with
+  FLAC fallback for float WAV, unsupported PCM rates, or DSD), play/pause/stop control, and
+  `audg` volume/balance/mute handling (#172).
+- Prefetch across format changes (part of #177): when the next entry has another rate or
+  channel count and can't follow gaplessly, the engine opens it and decodes its first 500 ms
+  while the current entry plays. The switch no longer waits for the file to open, the DSD-to-PCM
+  filters to start or the first read.
+- Added Roon output (`dsdamp-netout::roon`, `dsdamp-cli --output roon --zone NAME`) using the
+  official extension API (`SOOD`, `MOO/1` over WebSocket, `com.roonlabs.audioinput:1`, and
+  `com.roonlabs.transport:2`) with persisted pairing tokens, in-process fake Core tests, and
+  fuzz targets for the SOOD, MOO/1, and WebSocket frame parsers. (#189)
+- Open SACD ISO images directly in the engine, GUI, CLI and TUI using `scarletbook` `=1.3.4` (`MIT OR Apache-2.0`, `default-features = false`). Reads track titles, artists and durations from the TOC into `State.queue_meta`, selects stereo by default or multichannel via `Command::SetSacdArea` / `--area multichannel`, and streams plain DSD and DST-compressed tracks on the fly as MSB-first planar DSD64 via `source::open_dsd` (and `source::pack_dsd` for native DSD/DoP packing) through the exact same DSD path as DSF and DFF, with no ISO-specific PCM conversion. Seeks within tracks, shares boundary frames across contiguous tracks for gapless PCM fallback without leaking neighbour bytes into raw DSD, refuses non-SACD ISOs cleanly, verifies bit-for-bit native DSD and DoP captures against direct `scarletbook` extraction and DSF parity, and adds the `sacd_iso` fuzz target. Refs #207.
+
+### Fixed
+
+- Release workflow: `SHA256SUMS` no longer lists itself, files with `~` are renamed to `.` before
+  hashing so names match what GitHub stores, and the draft release is downloaded back and checked
+  with `sha256sum -c` (#206).
+- Packaging: the RPM, `.deb`, Windows MSI (with a Start menu shortcut) and portable zip now ship
+  the skinned window (`dsdamp`) alongside `dsdamp-cli`, plus the desktop entry, icon and AppStream
+  metainfo on Linux, and the release workflow lists each built package to verify both programs are
+  present (#208).
+- The GUI Flatpak, RPM and `.deb` launchers now run `dsdamp` on X11 (XWayland
+  on Wayland desktops) by removing `--socket=wayland` from the Flatpak manifest
+  and unsetting `WAYLAND_DISPLAY` and `WAYLAND_SOCKET` in
+  `org.dsdtoolbox.DsdAmp.desktop`, so file drag-and-drop works while winit 0.30
+  lacks Wayland drop events (#209).
+- Derive the GUI window's inner size and render scale from one `zoom * scale_factor` value and
+  update both on `ScaleFactorChanged` (including updating X11 `WM_NORMAL_HINTS` for the
+  non-resizable window), fixing clipping under X11 at scale 2.
+- Bundle unmodified Liberation Sans (Regular and Bold, SIL OFL 1.1) inside the `dsdamp` binary
+  as the default font so playlist text always renders without depending on host fonts, while
+  keeping glyph-level system fallback for scripts it lacks (#211).
+
+### Known limits
+
+- Packages: the RPM, `.deb`, MSI and zip now include the window program (`dsdamp`) as well as
+  `dsdamp-cli`; beta.1 packages other than the Flatpak held only `dsdamp-cli`. The Windows files are unsigned.
+- DSD128 and above is still refused when playing to PCM (#220); DSD64 plays. `dsdamp-cli convert` writes DSD128-DSD1024.
+- The window has no file chooser: files are dropped on it (or named on the command line).
+- Drag and drop on native Wayland does not work yet (#209); the launchers run the window through X11 (XWayland) until it does.
+- Nothing has been listened to on a real DAC yet; outputs to hardware are checked with stand-ins.
+
 ## [0.1.0-beta.1] - 2026-12-20
 
 ### Added
