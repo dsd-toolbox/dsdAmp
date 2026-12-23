@@ -5,6 +5,7 @@
 
 mod chrome;
 mod output_menu;
+mod picker;
 mod ui;
 mod window;
 
@@ -36,7 +37,8 @@ struct Cli {
     /// Which area to read from SACD ISO images: stereo at first. Remembered for the next run.
     #[arg(long, value_enum)]
     area: Option<Area>,
-    /// DSF, DFF, WAV, FLAC or SACD ISO files to play. Files dropped on the window play too.
+    /// DSF, DFF, WAV, FLAC or SACD ISO files, playlists or folders to play. Files dropped on
+    /// the window play too.
     files: Vec<PathBuf>,
 }
 

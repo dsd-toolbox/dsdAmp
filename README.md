@@ -46,6 +46,9 @@ cargo run --release -p dsdamp-cli -- play "01 - Track.dsf" "02 - Track.flac"
 
 While it plays, type a key and Enter: `p` or `Space` pause or resume, `c` pause, `x` play, `s` or `v` stop, `n` next, `b` or `z` previous, `f` forward 10 s, `r` back 10 s, `R` repeat, `S` shuffle, `q` quit, `Enter` show the position.
 
+`play` and `tui` also take playlists (M3U, M3U8, PLS) and folders. A folder is read with its
+subfolders, in natural order (`2` before `10`), up to 10 000 files.
+
 The full-screen terminal UI is the same player:
 
 <!-- docs-run: skip="needs a terminal" -->
@@ -189,12 +192,15 @@ cargo run --release -p dsdamp -- "01 - Track.dsf" "02 - Track.flac"
 cargo run --release -p dsdamp -- --skin MySkin.wsz --zoom 1 --output sonos --device "Living Room"
 ```
 
-It takes the same `--output` and `--device` as `dsdamp-cli`. Drop files on the window to play
-them, or on the playlist to add them. The transport buttons, the position bar, volume,
+It takes the same `--output` and `--device` as `dsdamp-cli`. The Eject button opens
+files or a playlist in the system's own file dialog, and the playlist's Add menu adds files or
+a folder; its List menu loads a playlist. You can also drop files and folders on the window to
+play them, or on the playlist to add them. The transport buttons, the position bar, volume,
 balance, shuffle, repeat and the equalizer (on, preamp, bands, presets) all work. In the
 playlist, double-click plays an entry, dragging moves it, Shift and Ctrl select, and Delete or
 the Remove menu removes. Winamp's keys work: Z previous, X play, C pause, V stop, B next, up
-and down for volume, left and right to seek, M to mute. U, the options button at the left of the
+and down for volume, left and right to seek, M to mute, L to open files, Shift+L a folder and
+Ctrl+O a playlist. U, the options button at the left of the
 title bar or the O beside the time opens the menu of outputs, which fills up while the network is
 searched; the track carries on at the same position on the one you pick. Volume and the equalizer apply to PCM
 output only. Click the visualiser to switch between the spectrum, the oscilloscope and off.
@@ -204,7 +210,8 @@ Winamp's double size, at first). Both are remembered, as are the open windows an
 Wayland, the window's place; `--skin none` goes back to the built-in skin. Playlist text uses a
 bundled Liberation Sans font (SIL OFL 1.1; `LICENSES/OFL-1.1-LiberationSans.txt`) with system
 fallback for scripts it lacks.
-On Linux it runs on Wayland or X11, loading their libraries at run time.
+On Linux it runs on Wayland or X11, loading their libraries at run time. The file dialog there
+is the desktop portal's (`xdg-desktop-portal`), or `zenity` when there is no portal.
 
 The window and `dsdamp-cli tui` share what they remember: volume, balance, mute, equalizer,
 shuffle, repeat, bit-perfect, headroom, fixed volume, the SACD area, and the queue with the place

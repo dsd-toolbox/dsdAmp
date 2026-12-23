@@ -121,6 +121,7 @@ fn main() {
     dsd_pack_seeds();
     playlist_seeds();
     settings_seeds();
+    folder_order_seeds();
 }
 
 /// Settings files for `saved_settings`: the defaults, everything set, and a newer version.
@@ -188,6 +189,14 @@ fn control_remote_seeds() {
     huge.extend_from_slice(body);
     fs::write(dir.join("not-an-f32.bin"), huge).unwrap();
     fs::write(dir.join("oversize.bin"), u32::MAX.to_le_bytes()).unwrap();
+}
+
+/// Inputs for `folder_order`: three file names, one a line.
+fn folder_order_seeds() {
+    let dir = Path::new("corpus/folder_order");
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join("numbers.txt"), "2 - Two.flac\n010 - Ten.flac\n10 - Ten.flac").unwrap();
+    fs::write(dir.join("letters.txt"), "cd1\ncd\né1a").unwrap();
 }
 
 /// Inputs for `playlist_file`: a kind byte (0 M3U, 1 M3U8, 2 PLS), then the file.

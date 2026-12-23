@@ -14,6 +14,7 @@
 //!   and for SMB, NFS and sacdfs mounts. HTTP input is not in this version.
 //! - [`renderer`]: where a track plays; [`renderer::LocalRenderer`] feeds a
 //!   `dsdamp_sink::pcm::PcmSink`.
+//! - [`folder`]: a folder read into the playable files in it, for `Open` and `Enqueue`.
 //! - [`player`]: the queue and transport on its own thread, its state and events.
 //! - [`config`]: the folder for dsdamp's own files, and writing them whole.
 //! - [`upsample`]: opt-in live conversion to DSD128–DSD1024 through dsd-upsample.
@@ -27,6 +28,8 @@ mod command_name;
 pub mod config;
 mod decode;
 pub mod error;
+mod expand;
+pub mod folder;
 mod highrate;
 #[cfg(test)]
 mod highrate_tests;

@@ -17,6 +17,7 @@ use dsdamp_skin::vis::{Analyzer, VisMode};
 use dsdamp_skin::{Frame, Skin, eq_window, main_window, playlist_window};
 
 use crate::output_menu::{self, OutputMenu};
+use crate::picker::{Kind, Outcome};
 
 /// The marquee's scroll speed, in pixels per second.
 const SCROLL_PX_PER_S: f64 = 28.0;
@@ -43,7 +44,7 @@ const PRESETS: [(Preset, &str); 5] = [
 ];
 
 /// Keys the windows act on, already translated from the OS keyboard. Winamp's keys:
-/// Z previous, X play, C pause, V stop, B next, arrows for volume and seeking.
+/// Z previous, X play, C pause, V stop, B next, L open, arrows for volume and seeking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     /// Z.
@@ -76,6 +77,13 @@ pub enum Key {
     Outputs,
     /// Escape: close the menu of outputs.
     Escape,
+
+    /// L: open files.
+    OpenFiles,
+    /// Shift+L: open a folder.
+    OpenFolder,
+    /// Ctrl+O: open a playlist.
+    OpenPlaylist,
 }
 
 /// One of the classic windows.
@@ -98,6 +106,8 @@ pub enum Action {
     DragWindow,
     /// Minimise the OS window.
     Minimize,
+    /// Show this file dialog, then hand its outcome to [`Ui::picked`].
+    Pick(Kind),
     /// Quit.
     Close,
     /// The OS window's size changed (open, closed or shaded windows).
@@ -150,6 +160,8 @@ pub struct Ui {
     preset: usize,
     marquee: f64,
     message: Option<(String, Duration)>,
+    /// A file dialog is open; its choice is added to the queue (`true`) or replaces it.
+    picking: Option<bool>,
     /// Time since the windows opened.
     now: Duration,
 }
@@ -186,6 +198,7 @@ impl Ui {
             preset: 0,
             marquee: 0.0,
             message: None,
+            picking: None,
             now: Duration::ZERO,
         }
     }
@@ -698,10 +711,9 @@ impl Ui {
                 self.selected = (0..len).filter(|i| !self.selected.contains(i)).collect();
                 Vec::new()
             }
-            (Menu::Add, _) => {
-                self.say("DROP FILES ON THE PLAYLIST TO ADD THEM".into());
-                Vec::new()
-            }
+            (Menu::Add, "PLAYLIST_ADD_FILE") => self.pick(Kind::Files, true),
+            (Menu::Add, "PLAYLIST_ADD_DIR") => self.pick(Kind::Folder, true),
+            (Menu::List, "PLAYLIST_LOAD_LIST") => self.pick(Kind::Playlist, false),
             _ => {
                 self.say("NOT AVAILABLE YET".into());
                 Vec::new()
@@ -801,10 +813,7 @@ impl Ui {
             Press::Main(M::Stop) | Press::Playlist(P::Mini(Mini::Stop)) => send(Command::Stop),
             Press::Main(M::Next) | Press::Playlist(P::Mini(Mini::Next)) => send(Command::Next),
             Press::Main(M::Previous) | Press::Playlist(P::Mini(Mini::Previous)) => send(Command::Previous),
-            Press::Main(M::Eject) | Press::Playlist(P::Mini(Mini::Eject)) => {
-                self.say("DROP FILES ON THE WINDOW TO PLAY THEM".into());
-                Vec::new()
-            }
+            Press::Main(M::Eject) | Press::Playlist(P::Mini(Mini::Eject)) => self.pick(Kind::Files, false),
             Press::Main(M::Shuffle) => {
                 self.say(if self.state.shuffle { "SHUFFLE: OFF" } else { "SHUFFLE: ON" }.into());
                 send(Command::ToggleShuffle)
@@ -915,6 +924,35 @@ impl Ui {
             Key::Enter => self.selected.first().map(|i| send(Command::PlayIndex(*i))).unwrap_or_default(),
             Key::SelectAll => {
                 self.selected = (0..self.state.queue.len()).collect();
+                Vec::new()
+            }
+            Key::OpenFiles => self.pick(Kind::Files, false),
+            Key::OpenFolder => self.pick(Kind::Folder, false),
+            Key::OpenPlaylist => self.pick(Kind::Playlist, false),
+        }
+    }
+
+    /// Asks for a file dialog, one at a time. `enqueue` adds the choice to the queue instead of
+    /// replacing it.
+    fn pick(&mut self, kind: Kind, enqueue: bool) -> Vec<Action> {
+        if self.picking.is_some() {
+            self.say("A FILE DIALOG IS ALREADY OPEN".into());
+            return Vec::new();
+        }
+        self.picking = Some(enqueue);
+        vec![Action::Pick(kind)]
+    }
+
+    /// The file dialog closed.
+    pub fn picked(&mut self, outcome: Outcome) -> Vec<Action> {
+        let Some(enqueue) = self.picking.take() else { return Vec::new() };
+        match outcome {
+            Outcome::Chosen(paths) if enqueue => vec![Action::Send(Command::Enqueue(paths))],
+            Outcome::Chosen(paths) => vec![Action::Send(Command::Open(paths))],
+            Outcome::Cancelled => Vec::new(),
+            // Short enough to read without scrolling; the window prints the reason.
+            Outcome::Failed(_) => {
+                self.say("NO FILE DIALOG: DROP FILES".into());
                 Vec::new()
             }
         }
@@ -1157,6 +1195,79 @@ mod tests {
             vec![Action::Send(Command::Enqueue(files.clone()))]
         );
         assert_eq!(ui.drop_files(files.clone(), 50, 50), vec![Action::Send(Command::Open(files))]);
+    }
+
+    /// Clicks Eject in the main window (x 136 to 158, y 89 to 105).
+    fn eject(ui: &mut Ui) -> Vec<Action> {
+        click(ui, 145, 97)
+    }
+
+    /// Picks item `item` (0 at the top) of three in the playlist menu whose button is at `x`.
+    fn menu_of_three(ui: &mut Ui, x: i32, item: i32) -> Vec<Action> {
+        let bottom = 232 + 232;
+        assert!(ui.press(x, bottom - 25).is_empty());
+        let y = bottom - 12 - 18 * 3 + 18 * item + 5;
+        assert!(ui.drag(x, y).is_empty());
+        ui.release(x, y)
+    }
+
+    #[test]
+    fn eject_opens_what_the_dialog_returns() {
+        let mut ui = ui();
+        ui.event(Event::State(playing(2)));
+        assert_eq!(eject(&mut ui), vec![Action::Pick(Kind::Files)]);
+        let files: Vec<std::path::PathBuf> = vec!["/music/x.dsf".into(), "/music/list.m3u".into()];
+        assert_eq!(ui.picked(Outcome::Chosen(files.clone())), vec![Action::Send(Command::Open(files))]);
+    }
+
+    #[test]
+    fn the_add_menu_enqueues_and_the_list_menu_loads() {
+        let mut ui = ui();
+        let paths: Vec<std::path::PathBuf> = vec!["/music/album".into()];
+        // Add: URL, folder, file. Adding never replaces or starts anything, even when empty.
+        for (item, kind) in [(1, Kind::Folder), (2, Kind::Files)] {
+            assert_eq!(menu_of_three(&mut ui, 19, item), vec![Action::Pick(kind)]);
+            let sent = ui.picked(Outcome::Chosen(paths.clone()));
+            assert_eq!(sent, vec![Action::Send(Command::Enqueue(paths.clone()))]);
+        }
+        assert!(menu_of_three(&mut ui, 19, 0).is_empty());
+        assert!(ui.main_view().message.is_some_and(|m| m.contains("NOT AVAILABLE")));
+        // List: new, save, load.
+        assert_eq!(menu_of_three(&mut ui, 275 - 44 + 5, 2), vec![Action::Pick(Kind::Playlist)]);
+        let sent = ui.picked(Outcome::Chosen(paths.clone()));
+        assert_eq!(sent, vec![Action::Send(Command::Open(paths))]);
+    }
+
+    #[test]
+    fn keys_open_dialogs() {
+        for (key, kind) in [
+            (Key::OpenFiles, Kind::Files),
+            (Key::OpenFolder, Kind::Folder),
+            (Key::OpenPlaylist, Kind::Playlist),
+        ] {
+            let mut ui = ui();
+            assert_eq!(ui.key(key), vec![Action::Pick(kind)]);
+        }
+    }
+
+    #[test]
+    fn one_dialog_at_a_time() {
+        let mut ui = ui();
+        assert_eq!(ui.key(Key::OpenFolder), vec![Action::Pick(Kind::Folder)]);
+        assert!(eject(&mut ui).is_empty());
+        assert!(ui.main_view().message.is_some_and(|m| m.contains("ALREADY OPEN")));
+        // Cancel does nothing, and the next one opens again.
+        assert!(ui.picked(Outcome::Cancelled).is_empty());
+        assert_eq!(eject(&mut ui), vec![Action::Pick(Kind::Files)]);
+    }
+
+    #[test]
+    fn a_dialog_that_fails_is_shown() {
+        let mut ui = ui();
+        eject(&mut ui);
+        assert!(ui.picked(Outcome::Failed("no zenity".into())).is_empty());
+        assert_eq!(ui.main_view().message.as_deref(), Some("NO FILE DIALOG: DROP FILES"));
+        assert_eq!(eject(&mut ui), vec![Action::Pick(Kind::Files)]);
     }
 
     #[test]

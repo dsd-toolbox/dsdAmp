@@ -44,7 +44,7 @@ enum Cmd {
         /// Which area to read from SACD ISO images.
         #[arg(long, value_enum, default_value_t = Area::Stereo)]
         area: Area,
-        /// DSF, DFF, WAV, FLAC or SACD ISO files.
+        /// DSF, DFF, WAV, FLAC or SACD ISO files, playlists or folders.
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
@@ -74,7 +74,8 @@ enum Cmd {
         /// Which area to read from SACD ISO images: stereo at first. Remembered for the next run.
         #[arg(long, value_enum)]
         area: Option<Area>,
-        /// DSF, DFF, WAV, FLAC or SACD ISO files. Omit them to continue with the last queue.
+        /// DSF, DFF, WAV, FLAC or SACD ISO files, playlists or folders. Omit them to continue
+        /// with the last queue.
         files: Vec<PathBuf>,
     },
     /// Show what files are and how they would play.
