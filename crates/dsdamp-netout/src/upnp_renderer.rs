@@ -535,7 +535,7 @@ impl UpnpRenderer {
         let info = source.info().clone();
         let matched = match_container_mime(self.protocol_entries(), info.container);
         let (url, meta, owned_file, output) = match matched {
-            Some(ref mime) if info.path.is_file() => {
+            Some(ref mime) if source.whole_file() && info.path.is_file() => {
                 let (url, meta, out) = self.publish_direct(&info, mime)?;
                 (url, meta, None, out)
             }

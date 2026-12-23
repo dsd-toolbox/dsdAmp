@@ -3,7 +3,7 @@
 
 use crate::decode::{self, DecoderCmd, SpawnParams, TrackBoundary};
 use crate::error::{Error, Result};
-use crate::source::{Source, khz};
+use crate::source::{self, Source, Tail, khz};
 pub use dsdamp_sink::pcm::MixerResampling;
 use dsdamp_sink::pcm::{EqSettings, PcmSink, Shared, StreamInfo, StreamSpec};
 use std::collections::VecDeque;
@@ -109,6 +109,21 @@ impl Progress {
     }
 }
 
+/// What [`Renderer::start_from`] started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Started {
+    /// The output of the track.
+    pub output: OutputInfo,
+    /// The next source was accepted for gapless playback.
+    pub queued: bool,
+    /// Where in the track playback starts.
+    pub position: Duration,
+    /// What to add to the positions this renderer reports and takes until the next start:
+    /// it counts from `position` when it was handed only the rest of the track.
+    pub origin: Duration,
+}
+
 /// Where tracks play. The player calls these from its own thread, one track at a time.
 pub trait Renderer: Send + fmt::Debug {
     /// A name for display.
@@ -124,6 +139,24 @@ pub trait Renderer: Send + fmt::Debug {
     ) -> Result<(OutputInfo, bool)> {
         let _ = next;
         Ok((self.start(source)?, false))
+    }
+    /// [`Renderer::start_gapless`], with `source` playing from `position` on instead of from its
+    /// beginning; nothing before `position` is heard. A renderer that does not override this
+    /// is handed the rest of the track as if it were a whole one ([`Tail`]).
+    fn start_from(
+        &mut self,
+        source: Box<dyn Source>,
+        next: Option<Box<dyn Source>>,
+        position: Duration,
+    ) -> Result<Started> {
+        if position.is_zero() {
+            let (output, queued) = self.start_gapless(source, next)?;
+            return Ok(Started { output, queued, position, origin: position });
+        }
+        let tail = Tail::new(source, position)?;
+        let origin = tail.skipped();
+        let (output, queued) = self.start_gapless(Box::new(tail), next)?;
+        Ok(Started { output, queued, position: origin, origin })
     }
     /// Queues `source` to play gaplessly after the currently playing or queued track(s).
     /// Returns `Ok(true)` if accepted for gapless playback, `Ok(false)` if it needs a fresh
@@ -294,15 +327,18 @@ impl<S: PcmSink> LocalRenderer<S> {
 
     fn start_inner(
         &mut self,
-        source: Box<dyn Source>,
+        mut source: Box<dyn Source>,
         next: Option<Box<dyn Source>>,
-    ) -> Result<(OutputInfo, bool)> {
+        position: Duration,
+    ) -> Result<(OutputInfo, bool, Duration)> {
         self.stop();
         let info = source.info().clone();
+        let skipped = source::skip_to(source.as_mut(), position)?;
         let dev_ch = device_channels(info.channels);
         let stream = self.sink.open(StreamSpec { channels: dev_ch, rate: info.rate })?;
         let stream_info = stream.info.clone();
         self.check_bit_perfect(stream_info.rate, info.rate)?;
+        let out_rate = stream_info.rate;
         let silence = self.switch_silence(stream_info.rate, stream_info.channels);
         let out = decode::output_info_for(&stream_info, info.rate);
 
@@ -350,7 +386,7 @@ impl<S: PcmSink> LocalRenderer<S> {
             tail_dev_channels,
             // The silence is not part of the track: the position starts after it.
             base_played: silence,
-            base_offset: 0,
+            base_offset: (skipped as f64 * f64::from(out_rate) / f64::from(info.rate.max(1))).round() as u64,
             cancel,
             pushed,
             boundaries,
@@ -358,7 +394,7 @@ impl<S: PcmSink> LocalRenderer<S> {
             decoder: Some(decoder),
             guard: Some(PcmStreamGuard(guard)),
         });
-        Ok((out, queued))
+        Ok((out, queued, source::time_of(skipped, info.rate)))
     }
 
     fn rebuild(&mut self) -> Result<Progress> {
@@ -434,7 +470,7 @@ impl<S: PcmSink> Renderer for LocalRenderer<S> {
     }
 
     fn start(&mut self, source: Box<dyn Source>) -> Result<OutputInfo> {
-        Ok(self.start_inner(source, None)?.0)
+        Ok(self.start_inner(source, None, Duration::ZERO)?.0)
     }
 
     fn start_gapless(
@@ -442,7 +478,18 @@ impl<S: PcmSink> Renderer for LocalRenderer<S> {
         source: Box<dyn Source>,
         next: Option<Box<dyn Source>>,
     ) -> Result<(OutputInfo, bool)> {
-        self.start_inner(source, next)
+        let (output, queued, _) = self.start_inner(source, next, Duration::ZERO)?;
+        Ok((output, queued))
+    }
+
+    fn start_from(
+        &mut self,
+        source: Box<dyn Source>,
+        next: Option<Box<dyn Source>>,
+        position: Duration,
+    ) -> Result<Started> {
+        let (output, queued, position) = self.start_inner(source, next, position)?;
+        Ok(Started { output, queued, position, origin: Duration::ZERO })
     }
 
     fn queue_next(&mut self, source: Box<dyn Source>) -> Result<bool> {

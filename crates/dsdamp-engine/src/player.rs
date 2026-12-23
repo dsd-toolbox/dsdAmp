@@ -18,6 +18,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+mod output;
+
+pub use output::{OpenOutput, Opened};
+use output::{Outputs, StartError};
+
 /// How often the player checks the renderer while playing.
 const TICK: Duration = Duration::from_millis(20);
 /// How often a position event is sent while playing.
@@ -182,6 +187,11 @@ pub enum Command {
     SetFixedVolume(bool),
     /// Which area to read when opening or enqueuing a SACD ISO. Stereo is the default.
     SetSacdArea(SacdArea),
+    /// Move playback to the output with this identifier, keeping the queue, the position and
+    /// every setting. The current output plays on while the new one is opened. The last
+    /// request wins; asking for the current output cancels one in progress. A failure is
+    /// reported with [`Event::OutputSwitchFailed`] and the old output stays in use.
+    SwitchOutput(String),
 }
 
 /// The transport state.
@@ -244,6 +254,10 @@ pub struct State {
     pub headroom_db: f32,
     /// Fixed volume is on. See [`Command::SetFixedVolume`].
     pub fixed_volume: bool,
+    /// The identifier of the output in use. Empty when the player was started without one.
+    pub output_id: String,
+    /// The output being opened by [`Command::SwitchOutput`], until it is in use or has failed.
+    pub switching_to: Option<String>,
 }
 
 impl Default for State {
@@ -269,6 +283,8 @@ impl Default for State {
             bit_perfect: false,
             headroom_db: 0.0,
             fixed_volume: false,
+            output_id: String::new(),
+            switching_to: None,
         }
     }
 }
@@ -299,10 +315,19 @@ pub enum Event {
     },
     /// The end of the queue was reached.
     QueueEnded,
+    /// [`Command::SwitchOutput`] failed. The output named in [`State::output_id`] is in use.
+    OutputSwitchFailed {
+        /// The identifier of the output that failed.
+        output: String,
+        /// Why.
+        error: String,
+    },
 }
 
 enum Msg {
     Command(Command),
+    /// An output opened on its own thread, for the switch with this number.
+    Opened(u64, Result<Opened>),
     Quit,
 }
 
@@ -332,6 +357,7 @@ impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Msg::Command(c) => write!(f, "Command({c:?})"),
+            Msg::Opened(n, r) => write!(f, "Opened({n}, {})", if r.is_ok() { "ok" } else { "failed" }),
             Msg::Quit => f.write_str("Quit"),
         }
     }
@@ -342,10 +368,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Player {
-    /// Starts a player on its own thread, playing through `renderer`.
+    /// Starts a player on its own thread, playing through `renderer`. It can't change outputs.
     pub fn spawn(renderer: Box<dyn Renderer>) -> Result<Player> {
+        Player::spawn_switchable(Opened { id: String::new(), renderer }, output::fixed())
+    }
+
+    /// Starts a player on its own thread, playing through `first`. [`Command::SwitchOutput`]
+    /// calls `open` on a thread of its own.
+    pub fn spawn_switchable(first: Opened, open: OpenOutput) -> Result<Player> {
+        let Opened { id, renderer } = first;
         let (tx, rx) = mpsc::channel();
-        let state = Arc::new(Mutex::new(State { renderer: renderer.name(), ..State::default() }));
+        let state =
+            Arc::new(Mutex::new(State { renderer: renderer.name(), output_id: id, ..State::default() }));
         let subscribers: Subscribers = Arc::default();
         let live = Arc::new(Mutex::new(None));
         let mut core = Core {
@@ -368,6 +402,7 @@ impl Player {
             bit_perfect: false,
             headroom_db: 0.0,
             fixed_volume: false,
+            outputs: Outputs::new(open, tx.clone()),
         };
         let thread =
             std::thread::Builder::new().name("dsdamp-player".to_owned()).spawn(move || core.run(&rx))?;
@@ -450,6 +485,8 @@ struct Core {
     bit_perfect: bool,
     headroom_db: f32,
     fixed_volume: bool,
+    /// Switching between outputs.
+    outputs: Outputs,
 }
 
 impl Core {
@@ -457,6 +494,7 @@ impl Core {
         loop {
             match rx.recv_timeout(TICK) {
                 Ok(Msg::Command(c)) => self.command(c),
+                Ok(Msg::Opened(number, result)) => self.opened(number, result),
                 Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {}
             }
@@ -565,6 +603,7 @@ impl Core {
                 self.sacd_area = area;
                 self.publish();
             }
+            Command::SwitchOutput(id) => self.switch_output(id),
         }
     }
 
@@ -658,7 +697,12 @@ impl Core {
         if self.state.status == Status::Stopped {
             return;
         }
-        if let Ok(landed) = self.renderer.seek(pos) {
+        if self.seek_parked(pos) {
+            return;
+        }
+        let origin = self.outputs.origin;
+        if let Ok(landed) = self.renderer.seek(pos.saturating_sub(origin)) {
+            let landed = landed + origin;
             self.state.position = landed;
             self.last_position = Instant::now();
             self.publish();
@@ -667,6 +711,9 @@ impl Core {
     }
 
     fn set_paused(&mut self, paused: bool) {
+        if !paused && self.resume_parked() {
+            return;
+        }
         match self.renderer.set_paused(paused) {
             Ok(()) => {
                 self.state.status = if paused { Status::Paused } else { Status::Playing };
@@ -682,6 +729,7 @@ impl Core {
         self.queued_tracks.clear();
         self.feed = None;
         self.prefetched = None;
+        self.outputs.parked = false;
         self.state.status = Status::Stopped;
         self.state.track = None;
         self.state.output = None;
@@ -836,20 +884,30 @@ impl Core {
     }
 
     /// Plays the first track from `index` on that opens; stops at the end of the queue.
-    fn play_from(&mut self, mut index: usize) {
+    fn play_from(&mut self, index: usize) {
+        self.play_at(index, None);
+    }
+
+    /// [`Self::play_from`], with the first track carried on from `resume`, the position it had
+    /// reached on another output.
+    fn play_at(&mut self, mut index: usize, mut resume: Option<Duration>) {
         self.queued_tracks.clear();
         while let Some(path) = self.playlist.entry(index).cloned() {
             self.playlist.confirm(index);
             let next_index = self.playlist.successor();
             let ready = self.take_prefetched(index, &path);
-            match self.start_at(&path, ready, next_index) {
+            match self.start_at(&path, ready, next_index, resume.unwrap_or_default()) {
                 Ok(()) => return,
-                Err(e) if e.is_output_level() => {
+                Err(StartError::Output(e)) if self.revert_output(&e, resume.is_some()) => continue,
+                Err(StartError::Source(e) | StartError::Output(e)) if e.is_output_level() => {
                     self.output_lost(Some(index), &e);
                     return;
                 }
-                Err(e) => self.emit(&Event::TrackFailed { path, error: e.to_string() }),
+                Err(StartError::Source(e) | StartError::Output(e)) => {
+                    self.emit(&Event::TrackFailed { path, error: e.to_string() });
+                }
             }
+            resume = None;
             match self.playlist.skip_broken(index) {
                 Some(next) => index = next,
                 None => break,
@@ -863,10 +921,11 @@ impl Core {
         path: &std::path::Path,
         ready: Option<Box<dyn Source>>,
         next_index: Option<usize>,
-    ) -> Result<()> {
+        position: Duration,
+    ) -> std::result::Result<(), StartError> {
         let source = match ready {
             Some(s) => s,
-            None => readahead::open_buffered(path)?,
+            None => readahead::open_buffered(path).map_err(StartError::Source)?,
         };
         let feed = source.feed();
         let info = source.info().clone();
@@ -878,11 +937,13 @@ impl Core {
             (Some(n), Some(ni)) if !same_format(&info, n) => next.take().map(|src| (ni, src)),
             _ => None,
         };
-        let (out, queued) = self.renderer.start_gapless(source, next)?;
+        let started = self.renderer.start_from(source, next, position).map_err(StartError::Output)?;
+        let queued = started.queued;
+        self.outputs.started(started.origin);
         self.state.status = Status::Playing;
         self.state.track = Some(info);
-        self.state.output = Some(out);
-        self.state.position = Duration::ZERO;
+        self.state.output = Some(started.output);
+        self.state.position = started.position;
         self.feed = feed;
         self.queued_tracks.clear();
         if queued {
@@ -997,6 +1058,7 @@ impl Core {
     fn on_progress(&mut self, progress: crate::renderer::Progress) {
         let mut state_changed = false;
         if progress.advanced {
+            self.outputs.origin = Duration::ZERO;
             if let Some(queued) = self.queued_tracks.pop_front() {
                 self.playlist.observe(queued.index);
                 self.state.track = Some(queued.info);
@@ -1013,13 +1075,14 @@ impl Core {
             // A gapless or rebuilt stream can enter or leave a DSP path.
             self.push_gain(false);
         }
-        self.state.position = progress.position;
+        let position = progress.position + self.outputs.origin;
+        self.state.position = position;
         self.state.feed = self.feed.as_ref().map(|stats| stats.report()).unwrap_or_else(FeedReport::idle);
         if state_changed {
             self.publish();
         } else {
             let mut shared = lock(&self.shared);
-            shared.position = progress.position;
+            shared.position = position;
             shared.feed = self.state.feed;
         }
         if progress.advanced && !progress.finished {
@@ -1029,7 +1092,7 @@ impl Core {
             self.finish_entry();
         } else if self.last_position.elapsed() >= POSITION_EVERY {
             self.last_position = Instant::now();
-            self.emit(&Event::Position(progress.position));
+            self.emit(&Event::Position(position));
         }
     }
 

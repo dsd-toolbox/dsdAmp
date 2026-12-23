@@ -7,7 +7,8 @@ use dsd2pcm::dsf::DsfWriter;
 use dsd2pcm::flac::FlacReader;
 use dsd2pcm::io::{DsdWrite as _, PcmRead as _};
 use dsdamp_engine::player::{Command, Event, Player, Status};
-use dsdamp_engine::renderer::Delivery;
+use dsdamp_engine::renderer::{Delivery, Renderer as _};
+use dsdamp_engine::source;
 use dsdamp_netout::http;
 use dsdamp_netout::upnp::element_text;
 use dsdamp_netout::upnp_renderer::{ServiceEndpoint, UpnpDevice, UpnpRenderer};
@@ -377,4 +378,42 @@ fn falls_back_to_flac_when_renderer_does_not_list_dsd() {
     let peak = chans[0].iter().skip(8820).fold(0.0f64, |m, v| m.max(v.abs()));
     assert!((peak - 0.5).abs() < 0.03, "peak {peak}");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// After an output change the renderer gets the rest of the track. It lists WAV, but the file
+/// would play from its beginning, so what it fetches is the rest, encoded.
+#[test]
+fn the_rest_of_a_track_is_not_served_as_the_file() {
+    let dir = std::env::temp_dir().join(format!("dsdamp-upnp-rest-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tone.wav");
+    let file = write_wav(&path, 3 * 44_100);
+    let state = Arc::new(Mutex::new(FakeState::new("http-get:*:audio/wav:*,http-get:*:audio/flac:*")));
+    let mut renderer = UpnpRenderer::new(spawn_fake_renderer(Arc::clone(&state)));
+    let at = Duration::from_secs(1);
+    let started = renderer.start_from(source::open(&path).unwrap(), None, at).unwrap();
+    assert_eq!((started.position, started.origin, started.queued), (at, at, false));
+    assert!(started.output.format.starts_with("FLAC"), "{}", started.output.format);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let served = loop {
+        if let Some(bytes) = state.lock().unwrap().fetched_bytes.first().cloned() {
+            break bytes;
+        }
+        assert!(Instant::now() < deadline, "nothing was fetched");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let copy = dir.join("served.flac");
+    std::fs::write(&copy, served).unwrap();
+    let rest = source::open(&copy).unwrap();
+    assert_eq!(rest.info().frames, 2 * 44_100);
+    renderer.stop();
+    // From the beginning it is the file itself again.
+    renderer.start_from(source::open(&path).unwrap(), None, Duration::ZERO).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while state.lock().unwrap().fetched_bytes.get(1) != Some(&file) {
+        assert!(Instant::now() < deadline, "the file was not served");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(renderer);
+    let _ = std::fs::remove_dir_all(&dir);
 }

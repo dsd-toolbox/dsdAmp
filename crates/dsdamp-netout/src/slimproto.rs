@@ -653,7 +653,10 @@ impl SlimprotoRenderer {
     ) -> Result<PreparedStream> {
         let info = source.info().clone();
         let max_rate = device.max_sample_rate.unwrap_or(DEFAULT_MAX_RATE);
-        let direct_flac = !info.converted
+        // The rest of a track (after an output change) is not the file: encode it.
+        let whole = source.whole_file();
+        let direct_flac = whole
+            && !info.converted
             && info.container == Container::Flac
             && info.rate <= max_rate
             && device.supports("flc");
@@ -674,7 +677,8 @@ impl SlimprotoRenderer {
                 resampled_from: None,
             });
         }
-        if !info.converted
+        if whole
+            && !info.converted
             && info.container == Container::Wav
             && info.rate <= max_rate
             && device.supports("pcm")

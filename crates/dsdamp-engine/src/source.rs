@@ -150,6 +150,12 @@ pub trait Source: Send + fmt::Debug {
     fn feed(&self) -> Option<std::sync::Arc<crate::readahead::FeedStats>> {
         None
     }
+
+    /// Whether this delivers the whole of [`TrackInfo::path`]. When it does not, a renderer
+    /// must play what [`Self::read`] returns and not hand the file itself to a device.
+    fn whole_file(&self) -> bool {
+        true
+    }
 }
 
 /// A source with its first frames already decoded: opening the file, the DSD-to-PCM
@@ -203,6 +209,76 @@ impl Source for Prerolled {
 
     fn feed(&self) -> Option<std::sync::Arc<crate::readahead::FeedStats>> {
         self.inner.feed()
+    }
+}
+
+/// The least [`Tail`] leaves to play: a network speaker refuses an empty stream.
+const MIN_TAIL: Duration = Duration::from_secs(1);
+
+/// `frames` at `rate` as time.
+pub(crate) fn time_of(frames: u64, rate: u32) -> Duration {
+    Duration::from_secs_f64(frames as f64 / f64::from(rate.max(1)))
+}
+
+/// Moves `source` to `position` and returns the frame it is at. A source that can't seek
+/// stays at its beginning.
+pub(crate) fn skip_to(source: &mut dyn Source, position: Duration) -> Result<u64> {
+    if position.is_zero() {
+        return Ok(0);
+    }
+    let info = source.info();
+    let frame = (position.as_secs_f64() * f64::from(info.rate)).round() as u64;
+    let frame = frame.min(info.frames);
+    match source.seek(frame) {
+        Err(Error::Unsupported(_)) => Ok(0),
+        landed => landed,
+    }
+}
+
+/// The rest of a track from some position on, presented as a track of its own, for a device
+/// that can only play a stream from its beginning.
+#[derive(Debug)]
+pub struct Tail {
+    inner: Box<dyn Source>,
+    info: TrackInfo,
+    skipped: u64,
+}
+
+impl Tail {
+    /// `inner` from `position` on, or from a little earlier when under a second is left.
+    pub fn new(mut inner: Box<dyn Source>, position: Duration) -> Result<Tail> {
+        let latest = inner.info().duration().saturating_sub(MIN_TAIL);
+        let skipped = skip_to(inner.as_mut(), position.min(latest))?;
+        let mut info = inner.info().clone();
+        info.frames = info.frames.saturating_sub(skipped);
+        Ok(Tail { inner, info, skipped })
+    }
+
+    /// How much of the track comes before this.
+    pub fn skipped(&self) -> Duration {
+        time_of(self.skipped, self.info.rate)
+    }
+}
+
+impl Source for Tail {
+    fn info(&self) -> &TrackInfo {
+        &self.info
+    }
+
+    fn read(&mut self, out: &mut Vec<f32>) -> Result<usize> {
+        self.inner.read(out)
+    }
+
+    fn seek(&mut self, frame: u64) -> Result<u64> {
+        Ok(self.inner.seek(frame.saturating_add(self.skipped))?.saturating_sub(self.skipped))
+    }
+
+    fn feed(&self) -> Option<std::sync::Arc<crate::readahead::FeedStats>> {
+        self.inner.feed()
+    }
+
+    fn whole_file(&self) -> bool {
+        self.skipped == 0 && self.inner.whole_file()
     }
 }
 
