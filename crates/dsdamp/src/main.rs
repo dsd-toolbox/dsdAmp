@@ -3,10 +3,12 @@
 //! API, equal to the terminal front end: it holds no playback logic, it sends commands and
 //! draws the core's state.
 
+mod chrome;
 mod ui;
 mod window;
 
 use clap::{Parser, ValueEnum};
+use dsdamp_control::settings::{self, SavedPath, Store};
 use dsdamp_control::{Command, SacdArea, Session, outputs};
 use dsdamp_skin::Skin;
 use std::path::PathBuf;
@@ -21,23 +23,24 @@ struct Cli {
     /// The Sonos room or Cast device name, for `--output sonos` or `--output cast`.
     #[arg(long, short)]
     device: Option<String>,
-    /// A classic skin (`.wsz`); the built-in skin fills in what it lacks.
+    /// A classic skin (`.wsz`); the built-in skin fills in what it lacks. Remembered for the
+    /// next run; `none` goes back to the built-in skin.
     #[arg(long)]
     skin: Option<PathBuf>,
-    /// Size of the windows: 1 is Winamp's original size, 2 its double size.
-    #[arg(long, default_value_t = 2.0)]
-    zoom: f64,
-    /// Which area to read from SACD ISO images.
-    #[arg(long, value_enum, default_value_t = Area::Stereo)]
-    area: Area,
+    /// Size of the windows, 1 to 4: 1 is Winamp's original size, 2 (at first) its double size.
+    /// Remembered for the next run.
+    #[arg(long)]
+    zoom: Option<f64>,
+    /// Which area to read from SACD ISO images: stereo at first. Remembered for the next run.
+    #[arg(long, value_enum)]
+    area: Option<Area>,
     /// DSF, DFF, WAV, FLAC or SACD ISO files to play. Files dropped on the window play too.
     files: Vec<PathBuf>,
 }
 
-#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+#[derive(Clone, Copy, Debug, ValueEnum)]
 enum Area {
     /// Two-channel stereo area.
-    #[default]
     Stereo,
     /// Multichannel area, when the disc has one.
     Multichannel,
@@ -94,7 +97,22 @@ fn install_default_font() -> bool {
 }
 
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
-    let skin = load_skin(cli.skin.as_ref())?;
+    let tell = |problem: &str| eprintln!("dsdamp: {problem}");
+    let (mut chrome, window_problem) =
+        chrome::Keeper::open(Store::in_config_dir(chrome::FILE), Box::new(tell));
+    let asked = cli.skin.is_some();
+    let mut wanted = chrome.get().clone();
+    wanted.flags(cli.skin, cli.zoom);
+    let mut problems = Vec::from_iter(window_problem);
+    let skin = match load_skin(wanted.skin.as_ref().map(SavedPath::to_path).as_ref()) {
+        // The saved skin may be on a drive that is away: it stays saved.
+        Err(e) if !asked => {
+            problems.push(format!("the saved skin can't be loaded: {e}"));
+            Skin::default_skin()
+        }
+        skin => skin?,
+    };
+    chrome.change(|c| *c = wanted);
     if !install_default_font() {
         eprintln!("dsdamp: no font could be installed: playlist text is hidden");
     }
@@ -104,15 +122,25 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Output::Cast => outputs::cast(cli.device.as_deref())?,
         Output::Null => outputs::null(),
     };
-    let session = Session::start(renderer)?;
+    let mut session = Session::start(renderer)?;
     // Subscribed before the first command, so no state change is missed.
     let events = session.subscribe();
-    session.send(Command::SetSacdArea(cli.area.sacd_area()))?;
+    if let Some(store) = Store::in_config_dir(settings::FILE) {
+        problems.extend(session.restore(store, cli.files.is_empty(), Box::new(tell))?);
+    }
+    if let Some(area) = cli.area {
+        session.send(Command::SetSacdArea(area.sacd_area()))?;
+    }
     if !cli.files.is_empty() {
         session.send(Command::Open(cli.files))?;
     }
-    let ui = ui::Ui::new(skin, session.state());
-    window::run(session, events, ui, cli.zoom.clamp(1.0, 4.0))
+    let mut ui = ui::Ui::new(skin, session.state());
+    ui.set_layout(chrome.get().layout);
+    for problem in problems {
+        tell(&problem);
+        ui.say(problem);
+    }
+    window::run(session, events, ui, chrome)
 }
 
 fn main() -> ExitCode {

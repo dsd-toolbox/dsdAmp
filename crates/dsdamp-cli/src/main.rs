@@ -9,6 +9,7 @@ mod tui;
 mod upsample;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use dsdamp_control::settings::{self, Store};
 use dsdamp_control::{Command, Event, Renderer, SacdArea, Session, State, Status, outputs, sacd};
 use std::io::{BufRead as _, Write as _};
 use std::path::PathBuf;
@@ -55,7 +56,9 @@ enum Cmd {
     },
     /// Full-screen controls: transport, playlist, format and levels.
     /// Keys are the terminal rows of the keymap. The mouse clicks the transport,
-    /// drags the progress bar and scrolls the playlist.
+    /// drags the progress bar and scrolls the playlist. The settings and the playlist are
+    /// remembered for the next run, here and in the skinned window; files named here replace
+    /// that playlist.
     Tui {
         /// Where to play.
         #[arg(long, short, value_enum, default_value_t = Output::System)]
@@ -67,10 +70,10 @@ enum Cmd {
         /// The Roon zone name, for `--output roon`.
         #[arg(long)]
         zone: Option<String>,
-        /// Which area to read from SACD ISO images.
-        #[arg(long, value_enum, default_value_t = Area::Stereo)]
-        area: Area,
-        /// DSF, DFF, WAV, FLAC or SACD ISO files. Omit them to open an empty queue.
+        /// Which area to read from SACD ISO images: stereo at first. Remembered for the next run.
+        #[arg(long, value_enum)]
+        area: Option<Area>,
+        /// DSF, DFF, WAV, FLAC or SACD ISO files. Omit them to continue with the last queue.
         files: Vec<PathBuf>,
     },
     /// Show what files are and how they would play.
@@ -401,15 +404,33 @@ fn tui_session(
     output: Output,
     device: Option<&str>,
     zone: Option<&str>,
-    area: Area,
+    area: Option<Area>,
     files: Vec<PathBuf>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let session = Session::start(renderer(output, device, zone)?)?;
-    session.send(Command::SetSacdArea(area.sacd_area()))?;
+    let mut session = Session::start(renderer(output, device, zone)?)?;
+    // What goes wrong while the full-screen view is up is told after it.
+    let (tx, failures) = mpsc::channel::<String>();
+    if let Some(store) = Store::in_config_dir(settings::FILE) {
+        let report = Box::new(move |problem: &str| {
+            let _ = tx.send(problem.to_owned());
+        });
+        if let Some(problem) = session.restore(store, files.is_empty(), report)? {
+            eprintln!("dsdamp-cli: {problem}");
+        }
+    }
+    if let Some(area) = area {
+        session.send(Command::SetSacdArea(area.sacd_area()))?;
+    }
     if !files.is_empty() {
         session.send(Command::Open(files))?;
     }
-    tui::run(&session)
+    let code = tui::run(&session);
+    // Saves the last changes.
+    drop(session);
+    for problem in failures.try_iter() {
+        eprintln!("dsdamp-cli: {problem}");
+    }
+    code
 }
 
 fn renderer(

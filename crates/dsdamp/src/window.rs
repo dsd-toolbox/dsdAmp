@@ -12,12 +12,13 @@ use std::time::{Duration, Instant};
 use dsdamp_control::{Event, Session};
 use dsdamp_skin::Frame;
 use winit::application::ApplicationHandler;
-use winit::dpi::PhysicalSize;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WKey, ModifiersState, NamedKey};
 use winit::window::{Window, WindowId};
 
+use crate::chrome::{self, Keeper};
 use crate::ui::{Action, Key, Ui};
 
 /// Redraws per second while something moves (the time, the marquee).
@@ -55,6 +56,8 @@ struct App {
     ui: Ui,
     /// Layout pixels per logical pixel (Winamp's "double size").
     zoom: f64,
+    /// Remembers the layout and the place for the next run.
+    chrome: Keeper,
     /// Display scale factor reported by the window system (1.0 until known).
     scale_factor: f64,
     window: Option<Rc<Window>>,
@@ -115,6 +118,8 @@ impl App {
                 }
                 Action::Close => event_loop.exit(),
                 Action::Resize => {
+                    let layout = self.ui.layout();
+                    self.chrome.change(|c| c.layout = layout);
                     if let Some(w) = &self.window {
                         let _ = w.request_inner_size(self.physical_size());
                     }
@@ -123,6 +128,15 @@ impl App {
         }
         if let Some(w) = &self.window {
             w.request_redraw();
+        }
+    }
+
+    /// Notes where the window stands, for the next run. Wayland does not say; a minimised
+    /// window is nowhere.
+    fn remember_place(&mut self) {
+        let at = self.window.as_ref().filter(|w| w.is_minimized() != Some(true));
+        if let Some(at) = at.and_then(|w| w.outer_position().ok()) {
+            self.chrome.change(|c| c.position = Some((at.x, at.y)));
         }
     }
 
@@ -163,11 +177,18 @@ impl ApplicationHandler<Event> for App {
         }
         let initial_sf = event_loop.primary_monitor().map_or(1.0, |m| m.scale_factor());
         let initial_size = self.apply_scale_factor(initial_sf);
-        let attrs = Window::default_attributes()
+        let mut attrs = Window::default_attributes()
             .with_title("dsdamp")
             .with_decorations(false)
             .with_resizable(false)
             .with_inner_size(initial_size);
+        let screens = event_loop.available_monitors().map(|m| {
+            let (at, size) = (m.position(), m.size());
+            (at.x, at.y, size.width, size.height)
+        });
+        if let Some(at) = self.chrome.get().position.filter(|at| chrome::reachable(*at, screens)) {
+            attrs = attrs.with_position(PhysicalPosition::new(at.0, at.1));
+        }
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Rc::new(w),
             Err(e) => {
@@ -211,6 +232,7 @@ impl ApplicationHandler<Event> for App {
                     w.request_redraw();
                 }
             }
+            WindowEvent::Moved(_) => self.remember_place(),
             WindowEvent::ScaleFactorChanged { scale_factor, mut inner_size_writer } => {
                 let target = self.apply_scale_factor(scale_factor);
                 let _ = inner_size_writer.request_inner_size(target);
@@ -271,6 +293,11 @@ impl ApplicationHandler<Event> for App {
             }
             _ => {}
         }
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        // Not every window system reports every move.
+        self.remember_place();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -374,14 +401,15 @@ pub fn run(
     session: Session,
     events: Receiver<Event>,
     ui: Ui,
-    zoom: f64,
+    chrome: Keeper,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let event_loop = EventLoop::<Event>::with_user_event().build()?;
     forward(events, event_loop.create_proxy());
     let mut app = App {
         session,
         ui,
-        zoom,
+        zoom: chrome.get().zoom,
+        chrome,
         scale_factor: 1.0,
         window: None,
         surface: None,
@@ -531,6 +559,7 @@ mod tests {
             session,
             ui,
             zoom: 1.0,
+            chrome: Keeper::default(),
             scale_factor: 1.0,
             window: None,
             surface: None,
