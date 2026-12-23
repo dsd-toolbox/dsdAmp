@@ -53,7 +53,7 @@ The full-screen terminal UI is the same player:
 cargo run --release -p dsdamp-cli -- tui "01 - Track.dsf" "02 - Track.flac"
 ```
 
-It shows the transport, the playlist, the format and a level meter, and it only sends control API commands. Keys are the terminal rows of the keymap (`?` lists them). The mouse clicks the transport buttons, drags the progress bar and scrolls the playlist. `--output` is the same as `play`, including `--output null`. It needs a terminal. Quit while audio is playing asks first; F10 quits immediately.
+It shows the transport, the playlist, the format and a level meter, and it only sends control API commands. Keys are the terminal rows of the keymap (`?` lists them). The mouse clicks the transport buttons, drags the progress bar and scrolls the playlist. `--output` is the same as `play`, including `--output null`. It needs a terminal. Click the output in the first line, or press `u`, to choose another output while playing. Quit while audio is playing asks first; F10 quits immediately.
 
 `play` uses the system's default output (`--output system`): speakers, headphones, or Bluetooth
 earbuds once the system routes them. The operating system's mixer handles the stream, so this
@@ -188,7 +188,9 @@ them, or on the playlist to add them. The transport buttons, the position bar, v
 balance, shuffle, repeat and the equalizer (on, preamp, bands, presets) all work. In the
 playlist, double-click plays an entry, dragging moves it, Shift and Ctrl select, and Delete or
 the Remove menu removes. Winamp's keys work: Z previous, X play, C pause, V stop, B next, up
-and down for volume, left and right to seek, M to mute. Volume and the equalizer apply to PCM
+and down for volume, left and right to seek, M to mute. U, the options button at the left of the
+title bar or the O beside the time opens the menu of outputs, which fills up while the network is
+searched; the track carries on at the same position on the one you pick. Volume and the equalizer apply to PCM
 output only. Click the visualiser to switch between the spectrum, the oscilloscope and off.
 The title bar moves the window, and the EQ and PL buttons and the shade buttons open, close
 and roll up the windows. `--skin` loads a classic `.wsz` skin, and `--zoom` sets the

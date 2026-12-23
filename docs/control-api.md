@@ -191,6 +191,70 @@ starts, so the switch does not wait for opening, the DSD-to-PCM filters or the f
 A queue edit that changes the next entry drops it. A native DSD output, once one exists, uses its idle pattern (`0x69`) for the same
 pause; none exists yet (#175).
 
+## Version 4
+
+Version 4 adds changing the output while running. Earlier commands and fields keep their
+meaning.
+
+| Command | Effect |
+|---|---|
+| `SwitchOutput(String)` | Move playback to the output with this identifier. The queue, the index, the position, paused or playing, volume, equalizer, bit-perfect mode, headroom and fixed volume stay. |
+
+| State field | Meaning |
+|---|---|
+| `output_id` | The identifier of the output in use. Empty for a session started with `Session::start`, which is given a renderer and no name. |
+| `switching_to` | The identifier being opened, or `None`. |
+
+| Event | Meaning |
+|---|---|
+| `OutputSwitchFailed { output, error }` | `output` could not be used and why. The output in `output_id` is in use. |
+
+### Identifiers
+
+An identifier is `kind` or `kind:device`: `system`, `null`, `sonos`, `cast`, `roon`,
+`slimproto`, `upnp` or `airplay`, and after the colon the device. `OutputId` parses it, writes
+it and serialises as that text, so a settings file can hold it. Sonos, UPnP and SlimProto
+devices are named by their own identifier (`sonos:RINCON_...`), which survives a new name or
+address; Cast and AirPlay devices and Roon zones by name. A name is accepted for every kind,
+and no device means the only one on the network. That is what `--output` and `--device` make.
+`output_id` always carries the exact one that was opened, so it can differ from the one asked
+for. The device part is at most 256 bytes and has no control characters.
+
+### Changing
+
+Opening an output can take seconds (discovery, or up to a minute for a Roon Core that waits for
+approval), so it runs on a thread of its own while the current output plays on. Then the player
+stops the old output, gives the new one the settings, and carries on from the position reached.
+A local output starts at that sample. A network speaker, which can't seek, is given the rest of
+the track as one stream; a player that otherwise fetches the original file gets that rest as
+FLAC, and the next track is the original again. A paused track is not sent to the new output
+until it is resumed, so nothing is heard; until then `State.output` is `None`.
+
+- If the output does not open, playback is not interrupted.
+- If it opens but does not start the track, the old output resumes at the same position. The old
+  output is kept until the new one has started a track, so this also holds when the change was
+  made while paused. After a change made while stopped, only an output that cannot be reached
+  goes back: another refusal may be the track's fault and is reported as `TrackFailed`.
+- The last of several requests wins. Asking for the output in use cancels a change.
+- Dropping the session does not wait for an output being opened.
+
+An output that applies its own volume keeps doing so. AirPlay and SlimProto are set to the
+engine's volume when a track starts, and `0` dB there is the device's full volume.
+
+### Listing
+
+`OutputList::discover` returns at once and looks for Sonos, Cast, UPnP, AirPlay and Roon in
+parallel. `poll` takes in what has been found; a kind that fails is in `failed` and does not
+hold up the others. Entries are only added at the end. The list also has the system's default
+output and the output in use. Other local devices are not listed: on Linux the audio library
+returns every ALSA alias of a card, and telling the usable ones apart means opening each.
+SlimProto players connect to this computer, so they are listed only while its server runs;
+otherwise one entry starts the server and waits five seconds for a player. A Roon Core names
+its zones only to a paired extension, so it is one entry for the only zone.
+
+The remote transport and the MPD listener do not carry this command, the two fields or the
+event.
+
 ## Read-ahead report
 
 Version 3 also adds `State.feed`, the read-ahead of the current track. Nothing new is sent: the

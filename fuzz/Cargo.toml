@@ -149,6 +149,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "output_id"
+path = "fuzz_targets/output_id.rs"
+test = false
+doc = false
+bench = false
+
 # Writes the seed files for source_read (corpus/source_read/); not a fuzz target.
 [[bin]]
 name = "make_seeds"

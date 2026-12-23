@@ -11,7 +11,8 @@
 //!
 //! Version 1 adds queue editing, volume, balance, mute, shuffle, repeat and format fields.
 //! Version 2 adds the equalizer and the visualiser. Version 3 adds bit-perfect mode, headroom,
-//! fixed volume and the read-ahead report. The contract is docs/control-api.md.
+//! fixed volume and the read-ahead report. Version 4 adds changing the output while running
+//! ([`Command::SwitchOutput`], [`output`]). The contract is docs/control-api.md.
 //!
 //! ```
 //! use dsdamp_control::{Command, Session, Status, outputs};
@@ -23,8 +24,8 @@
 //! ```
 
 pub use dsdamp_engine::player::{
-    Command, EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB, Equalizer, Event, HEADROOM_MIN_DB, Preset,
-    QueueMeta, Repeat, State, Status, VOLUME_MAX_DB, VOLUME_MIN_DB,
+    Command, EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB, Equalizer, Event, HEADROOM_MIN_DB,
+    OpenOutput, Opened, Preset, QueueMeta, Repeat, State, Status, VOLUME_MAX_DB, VOLUME_MIN_DB,
 };
 pub use dsdamp_engine::playlist_file;
 pub use dsdamp_engine::readahead::{BYTE_CAP, FeedReport, MountKind, TARGET};
@@ -35,14 +36,17 @@ pub use dsdamp_engine::{Error, Result};
 pub use dsdamp_sink::pcm::Visualiser;
 
 pub mod mpd;
+pub mod output;
 pub mod remote;
+
+pub use output::{OutputEntry, OutputId, OutputKind, OutputList};
 
 use dsdamp_engine::player::Player;
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 
 /// The version of this API. It changes when a command, state field or event changes meaning.
-pub const API_VERSION: u32 = 3;
+pub const API_VERSION: u32 = 4;
 
 /// A running core: a player on one renderer.
 #[derive(Debug)]
@@ -51,9 +55,20 @@ pub struct Session {
 }
 
 impl Session {
-    /// Starts a core playing through `renderer`.
+    /// Starts a core playing through `renderer`. [`State::output_id`] is empty until playback
+    /// moves to another output; [`Session::start_on`] sets it from the start.
     pub fn start(renderer: Box<dyn Renderer>) -> Result<Session> {
-        Ok(Session { player: Player::spawn(renderer)? })
+        Session::start_with(Opened { id: String::new(), renderer }, output::opener())
+    }
+
+    /// Opens the output `id` names, which can take seconds, and starts a core playing there.
+    pub fn start_on(id: &OutputId) -> Result<Session> {
+        Session::start_with(output::open(id)?, output::opener())
+    }
+
+    /// Starts a core on `first` that opens other outputs with `open`.
+    pub fn start_with(first: Opened, open: OpenOutput) -> Result<Session> {
+        Ok(Session { player: Player::spawn_switchable(first, open)? })
     }
 
     /// Sends a command.
@@ -102,6 +117,8 @@ pub fn convert(path: &Path, rate: DsdRate, volume_db: f64) -> Result<ConvertStat
 /// The renderers a front end can choose from.
 pub mod outputs {
     use super::Renderer;
+    #[cfg(feature = "network")]
+    use super::{OutputId, OutputKind};
     use dsdamp_engine::renderer::LocalRenderer;
     use dsdamp_sink::pcm::{NullSink, Pace};
 
@@ -117,13 +134,18 @@ pub mod outputs {
         Box::new(LocalRenderer::new(dsdamp_sink::system::SystemSink::new()))
     }
 
+    #[cfg(feature = "network")]
+    fn open(kind: OutputKind, device: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
+        Ok(super::output::open(&OutputId::new(kind, device))?.renderer)
+    }
+
     /// A Sonos speaker on the network.
     #[cfg(feature = "network")]
     pub use dsdamp_netout::sonos::SonosDevice;
 
     /// How long discovery listens for speakers.
     #[cfg(feature = "network")]
-    const DISCOVERY: std::time::Duration = std::time::Duration::from_secs(2);
+    pub(crate) const DISCOVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
     /// The Sonos speakers on the local network, by room name (grouped speakers play through
     /// their group).
@@ -137,9 +159,7 @@ pub mod outputs {
     /// HTTP. Never bit-perfect.
     #[cfg(feature = "network")]
     pub fn sonos(name: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
-        let all = dsdamp_netout::sonos::discover(DISCOVERY)?;
-        let device = dsdamp_netout::sonos::find_among(&all, name)?;
-        Ok(Box::new(dsdamp_netout::sonos::SonosRenderer::with_speakers(device, &all)))
+        open(OutputKind::Sonos, name)
     }
 
     /// A Chromecast or other Cast device on the network.
@@ -157,8 +177,7 @@ pub mod outputs {
     /// the device pulls over HTTP. Never bit-perfect.
     #[cfg(feature = "network")]
     pub fn cast(name: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
-        let device = dsdamp_netout::cast::find(name, DISCOVERY)?;
-        Ok(Box::new(dsdamp_netout::cast::CastRenderer::new(device)))
+        open(OutputKind::Cast, name)
     }
 
     /// A Roon Core discovered over SOOD on the local network.
@@ -176,16 +195,7 @@ pub mod outputs {
     /// a renderer streaming 24-bit FLAC over HTTP through `com.roonlabs.audioinput:1`.
     #[cfg(feature = "network")]
     pub fn roon(zone: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
-        let cores = dsdamp_netout::roon::discover(DISCOVERY)?;
-        let core = dsdamp_netout::roon::find_core_among(&cores, None)?;
-        let store = dsdamp_netout::roon::default_config_path();
-        let client = std::sync::Arc::new(dsdamp_netout::roon::RoonClient::connect(
-            &core.authority,
-            store,
-            dsdamp_netout::roon::PAIR_TIMEOUT,
-        )?);
-        let target = client.find_zone(zone)?;
-        Ok(Box::new(dsdamp_netout::roon::RoonRenderer::new(client, target)))
+        open(OutputKind::Roon, zone)
     }
 
     /// A connected SlimProto player.
@@ -201,10 +211,7 @@ pub mod outputs {
     /// standard integer WAV files are streamed bit-perfect; volume uses `audg`.
     #[cfg(feature = "network")]
     pub fn slimproto(name_or_mac: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
-        let addr = std::net::SocketAddr::from(([0, 0, 0, 0], dsdamp_netout::slimproto::DEFAULT_PORT));
-        let server = SlimprotoServer::bind_with_discovery(addr, addr, "dsdamp")?;
-        let device = server.wait_for_player(name_or_mac, std::time::Duration::from_secs(5))?;
-        Ok(Box::new(dsdamp_netout::slimproto::SlimprotoRenderer::new(server, &device)))
+        open(OutputKind::Slimproto, name_or_mac)
     }
 
     /// An AirPlay 1 (RAOP) receiver on the network.
@@ -222,8 +229,7 @@ pub mod outputs {
     /// bit-perfect.
     #[cfg(feature = "network")]
     pub fn airplay(name: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
-        let device = dsdamp_netout::airplay::find(name, DISCOVERY)?;
-        Ok(Box::new(dsdamp_netout::airplay::AirPlayRenderer::new(device)))
+        open(OutputKind::Airplay, name)
     }
 
     /// A UPnP AV MediaRenderer on the network.
@@ -241,7 +247,6 @@ pub mod outputs {
     /// otherwise converts to 24-bit FLAC at up to 192 kHz. Volume belongs to the renderer.
     #[cfg(feature = "network")]
     pub fn upnp(name: Option<&str>) -> crate::Result<Box<dyn Renderer>> {
-        let device = dsdamp_netout::upnp_renderer::find(name, DISCOVERY)?;
-        Ok(Box::new(dsdamp_netout::upnp_renderer::UpnpRenderer::new(device)))
+        open(OutputKind::Upnp, name)
     }
 }
