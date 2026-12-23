@@ -9,6 +9,8 @@ on:
   workflow_run:  # zizmor: ignore[dangerous-triggers] -- no checkout of the run's code, no secrets, issues: write only
     workflows: [codeql, fuzz, macos-pcm, packaging, release-plan, sanitizers, scorecard, simulated-dac, windows-packaging]
     types: [completed]
+  push:
+    branches: [agent/scheduled-failure-issue]  # TEMPORARY proof trigger
   workflow_dispatch:
     inputs:
       run-id:
@@ -22,7 +24,7 @@ jobs:
     name: report
     # Only the nightly and weekly runs: a failed push or manual run is its author's to see.
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      github.event_name != 'workflow_run' ||
       (github.event.workflow_run.event == 'schedule' && github.event.workflow_run.conclusion == 'failure')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -37,5 +39,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.event.workflow_run.id || inputs.run-id }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run-id || '51322371308' }}
         run: .github/scripts/scheduled-failure-issue.sh
