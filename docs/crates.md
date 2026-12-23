@@ -532,5 +532,39 @@ space request; quiet since its December 2025 release. X11 and Wayland only, load
 ### Not used yet
 
 tiny-skia (named in docs/design.md) is not needed: `dsdamp-skin` draws every pixel itself.
-rfd (native file pickers) waits for its own pull request: its Linux backends bring either
-GTK 3 development files at build time or an async D-Bus stack, and both need vetting first.
+
+### rfd 0.16.1, pollster 0.4 and log 0.4
+
+Checked on 23 December 2026 for the file dialogs (#226). Program-only dependencies of `dsdamp`.
+
+**Verdict: adopt rfd 0.16.1 while the MSRV is 1.85**, with default features off and
+`xdg-portal`, `async-std` and `wayland` on. MIT, released 22 October 2026 from the 0.16
+maintenance branch. The newer lines do not build with 1.85 on Linux: 0.17.0 to 0.17.2 use
+`Default` for raw pointers (Rust 1.88; the crate declares no `rust-version`), and 0.18.0 declares
+1.92. The `gtk3` feature would need GTK's development files at build time.
+
+**Cost.** On Linux it talks to the desktop portal through ashpd 0.11 and zbus 5, and runs
+`zenity` when that fails. That is about 80 more crates in the lock file, all permissive, none
+with a system library. `Cargo.lock` holds the newest releases that build with 1.85 (zbus 5.13.2,
+zvariant 5.9.2, icu 2.1); a plain `cargo update` can move them past it. `deny-programs.toml` has
+a `skip` for each second version and three ignored advisories: zvariant, zvariant_derive and
+zbus_names are marked unmaintained because they became part of zbus 6, which needs 1.89. They
+report no vulnerability. rfd 0.17 replaces all of it with libdbus loaded at run time, so move
+there, and drop these exceptions, as soon as the MSRV reaches 1.88.
+
+**Tracker.** 73 open issues, the oldest from December 2021. Busy: 23 pull requests merged since
+June 2026. What matters here:
+
+- A dialog that can't open looks like a cancelled one (#320). On Linux rfd logs the difference,
+  so `picker.rs` listens to its log. The Windows backend logs nothing, so a failure there looks
+  like a cancel, and so may one on macOS.
+- Without a portal, the zenity path splits names that contain `|` and drops names that are not
+  UTF-8. Both are fixed in 0.18 only (pull requests 347 and 352).
+- If the portal goes away while its dialog is open, the answer never comes (tried here).
+  Playback, the window and drag and drop go on, but no other dialog opens until dsdamp restarts.
+- Open crash reports: macOS (#239, #259); Windows, for repeated async dialogs (#280) and for
+  dragging a file out of the dialog onto a winit window (#71). The dialogs were run on Linux
+  only.
+
+`pollster` (Apache-2.0 or MIT, no dependencies) waits for rfd's answer, and `log` (MIT OR
+Apache-2.0) carries its errors. rfd already brings both in.
