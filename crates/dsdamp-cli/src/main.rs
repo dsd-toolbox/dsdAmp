@@ -9,7 +9,7 @@ mod tui;
 mod upsample;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use dsdamp_control::{Command, Event, Renderer, SacdArea, Session, State, Status, outputs, sacd};
+use dsdamp_control::{Command, Event, OutputId, OutputKind, SacdArea, Session, State, Status, outputs, sacd};
 use std::io::{BufRead as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -323,7 +323,7 @@ fn serve(
     code: Option<&str>,
     advertise: Option<&str>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let session = Session::start(renderer(output, device, None)?)?;
+    let session = start(output, device, None)?;
     remote_cmd::serve(session, bind, code, advertise)
 }
 
@@ -333,7 +333,7 @@ fn mpd(
     bind: &str,
     root: Option<&std::path::Path>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let session = Session::start(renderer(output, device, None)?)?;
+    let session = start(output, device, None)?;
     mpd_cmd::serve(session, bind, root)
 }
 
@@ -344,7 +344,7 @@ fn play(
     area: Area,
     files: Vec<PathBuf>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let session = Session::start(renderer(output, device, zone)?)?;
+    let session = start(output, device, zone)?;
     let events = session.subscribe();
     let (tx, keys) = mpsc::channel();
     std::thread::spawn(move || {
@@ -370,6 +370,7 @@ fn play(
                     failed = true;
                     eprintln!("skipped {}: {error}", path.display());
                 }
+                Event::OutputSwitchFailed { error, .. } => eprintln!("can't change the output: {error}"),
                 Event::OutputLost { error } => {
                     output_lost = true;
                     eprintln!("{error}");
@@ -404,7 +405,7 @@ fn tui_session(
     area: Area,
     files: Vec<PathBuf>,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let session = Session::start(renderer(output, device, zone)?)?;
+    let session = start(output, device, zone)?;
     session.send(Command::SetSacdArea(area.sacd_area()))?;
     if !files.is_empty() {
         session.send(Command::Open(files))?;
@@ -412,39 +413,26 @@ fn tui_session(
     tui::run(&session)
 }
 
-fn renderer(
-    output: Output,
-    device: Option<&str>,
-    zone: Option<&str>,
-) -> Result<Box<dyn Renderer>, Box<dyn std::error::Error>> {
-    Ok(match output {
-        Output::System => outputs::system(),
-        Output::Sonos => {
-            eprintln!("looking for Sonos speakers...");
-            outputs::sonos(device)?
-        }
-        Output::Cast => {
-            eprintln!("looking for Cast devices...");
-            outputs::cast(device)?
-        }
-        Output::Roon => {
-            eprintln!("looking for Roon Core (enable dsdamp in Roon Settings > Extensions if asked)...");
-            outputs::roon(zone)?
-        }
-        Output::Slimproto => {
-            eprintln!("waiting for SlimProto player on port 3483...");
-            outputs::slimproto(device)?
-        }
-        Output::Upnp => {
-            eprintln!("looking for UPnP renderers...");
-            outputs::upnp(device)?
-        }
-        Output::Airplay => {
-            eprintln!("looking for AirPlay receivers...");
-            outputs::airplay(device)?
-        }
-        Output::Null => outputs::null(),
-    })
+/// Opens the output the flags name and starts a session on it.
+fn start(output: Output, device: Option<&str>, zone: Option<&str>) -> dsdamp_control::Result<Session> {
+    let (kind, wait) = match output {
+        Output::System => (OutputKind::System, None),
+        Output::Sonos => (OutputKind::Sonos, Some("looking for Sonos speakers...")),
+        Output::Cast => (OutputKind::Cast, Some("looking for Cast devices...")),
+        Output::Roon => (
+            OutputKind::Roon,
+            Some("looking for Roon Core (enable dsdamp in Roon Settings > Extensions if asked)..."),
+        ),
+        Output::Slimproto => (OutputKind::Slimproto, Some("waiting for SlimProto player on port 3483...")),
+        Output::Upnp => (OutputKind::Upnp, Some("looking for UPnP renderers...")),
+        Output::Airplay => (OutputKind::Airplay, Some("looking for AirPlay receivers...")),
+        Output::Null => (OutputKind::Null, None),
+    };
+    if let Some(wait) = wait {
+        eprintln!("{wait}");
+    }
+    let device = if kind == OutputKind::Roon { zone } else { device };
+    Session::start_on(&OutputId::new(kind, device))
 }
 
 /// `true` when the line was quit.

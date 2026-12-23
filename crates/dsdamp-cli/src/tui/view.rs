@@ -29,6 +29,8 @@ pub(crate) enum Hit {
     Progress(f32),
     /// A queue row.
     Playlist(usize),
+    /// The output's name, which opens the list of outputs.
+    Output,
     /// Nothing that takes a click.
     None,
 }
@@ -55,7 +57,9 @@ pub(crate) struct Frame {
     pub progress: Band,
     /// Previous, play or pause, stop, next.
     pub buttons: [Band; 4],
-    /// First row of the list, help or dialog body.
+    /// The output's name in the status line.
+    pub output: Band,
+    /// First row of the list, help, outputs or dialog body.
     pub playlist_origin: u16,
     /// How many body rows were reserved.
     pub playlist_rows: u16,
@@ -77,7 +81,9 @@ pub(crate) fn draw(ui: &mut Ui, state: &State, vis: &Visualiser, width: u16, hei
     let plan = plan(height);
     let cols = usize::from(width);
     let mut lines = vec![" ".repeat(cols); usize::from(height)];
-    put(&mut lines, plan.status, &status_line(state));
+    let (status, output) = status_line(state);
+    put(&mut lines, plan.status, &status);
+    let output = Band { y: plan.status, ..output };
     if let Some(y) = plan.track {
         put(&mut lines, y, &track_line(state));
     }
@@ -94,6 +100,7 @@ pub(crate) fn draw(ui: &mut Ui, state: &State, vis: &Visualiser, width: u16, hei
         lines,
         progress,
         buttons,
+        output,
         playlist_origin: body.origin,
         playlist_rows: body.rows,
         scroll: body.scroll,
@@ -109,6 +116,9 @@ pub(crate) fn hit(frame: &Frame, x: u16, y: u16) -> Hit {
         if contains(*band, x, y) {
             return Hit::Button(index);
         }
+    }
+    if contains(frame.output, x, y) {
+        return Hit::Output;
     }
     if contains(frame.progress, x, y) {
         let frac = if frame.progress.w <= 1 {
@@ -132,6 +142,15 @@ pub(crate) fn hit(frame: &Frame, x: u16, y: u16) -> Hit {
 
 /// A click, drag or wheel on the frame that was just drawn.
 pub(crate) fn on_pointer(ui: &mut Ui, state: &State, frame: &Frame, pointer: Pointer) -> Option<Order> {
+    if let Pointer::Down(x, y) = pointer {
+        if matches!(ui.pane, Pane::Main | Pane::Playlist | Pane::Outputs) && hit(frame, x, y) == Hit::Output {
+            ui.toggle_outputs(state);
+            return None;
+        }
+    }
+    if ui.pane == Pane::Outputs {
+        return ui.outputs_pointer(state, frame.playlist_origin, frame.playlist_rows, pointer);
+    }
     match pointer {
         Pointer::Up => {
             ui.dragging = false;
@@ -231,6 +250,14 @@ fn fill_body(ui: &mut Ui, state: &State, lines: &mut [String], list: Option<(u16
             }
             Body { origin, rows, scroll: 0, len: 0, cursor: None, queue: false }
         }
+        Pane::Outputs => {
+            let (text, selected) = ui.outputs.lines(state, count);
+            for (index, line) in text.iter().enumerate() {
+                put(lines, origin + u16_from(index), line);
+            }
+            let cursor = selected.map(|row| origin + u16_from(row));
+            Body { origin, rows, scroll: 0, len: 0, cursor, queue: false }
+        }
         Pane::Main | Pane::Playlist => list_body(ui, state, lines, origin, rows, count),
     }
 }
@@ -327,7 +354,7 @@ fn scroll(ui: &mut Ui, state: &State, frame: &Frame, delta: i32) {
             ui.scroll_help(lines, rows, delta);
         }
         Pane::Main | Pane::Playlist => ui.scroll_list(state.queue.len(), rows, delta),
-        Pane::Dialog(_) => {}
+        Pane::Dialog(_) | Pane::Outputs => {}
     }
 }
 
@@ -451,9 +478,14 @@ fn repeat_text(repeat: Repeat) -> &'static str {
     }
 }
 
-fn status_line(state: &State) -> String {
+/// The status line, and where in it the output is.
+fn status_line(state: &State) -> (String, Band) {
     let at = state.index.map(|index| index + 1).unwrap_or(0);
-    format!("{}  {at}/{}  {}", status_word(state.status), state.queue.len(), state.renderer)
+    let before = format!("{}  {at}/{}  ", status_word(state.status), state.queue.len());
+    let opening = if state.switching_to.is_some() { ", opening another" } else { "" };
+    let output = format!("[output: {}{opening}]", state.renderer);
+    let band = Band { x: u16_from(columns(&before)), y: 0, w: u16_from(columns(&output)) };
+    (before + &output, band)
 }
 
 fn status_word(status: Status) -> &'static str {
@@ -511,6 +543,7 @@ fn message_line(ui: &Ui) -> String {
     match ui.pane {
         Pane::Help => "Esc closes help".to_string(),
         Pane::Dialog(_) => "Esc closes".to_string(),
+        Pane::Outputs => "Enter plays there, Esc closes".to_string(),
         Pane::Main | Pane::Playlist => "? help".to_string(),
     }
 }

@@ -368,6 +368,35 @@ keys = ["enter"]
 action = "play-selected"
 help = "play the selected row"
 
+[[binding]]
+front = "tui"
+context = "window"
+letters = "on"
+keys = ["u"]
+action = "outputs"
+help = "choose the output"
+
+[[binding]]
+front = "tui"
+context = "outputs"
+keys = ["up", "down", "j", "k"]
+action = "move"
+help = "move in the list of outputs"
+
+[[binding]]
+front = "tui"
+context = "outputs"
+keys = ["enter"]
+action = "choose-output"
+help = "play on the selected output"
+
+[[binding]]
+front = "tui"
+context = "outputs"
+keys = ["esc", "q", "u"]
+action = "close"
+help = "close the list of outputs"
+
 # --- Skin window ---
 # Classic letter keys apply while the window is focused, no text field is
 # focused, and single-key shortcuts are on. F5, F6 and F7 are not bound.
@@ -786,3 +815,32 @@ context = "dialog"
 keys = ["esc"]
 action = "close"
 help = "close the dialog"
+
+[[binding]]
+front = "skin"
+context = "window"
+letters = "on"
+keys = ["u"]
+action = "outputs"
+help = "choose the output"
+
+[[binding]]
+front = "skin"
+context = "outputs"
+keys = ["up", "down"]
+action = "move"
+help = "move in the list of outputs"
+
+[[binding]]
+front = "skin"
+context = "outputs"
+keys = ["enter"]
+action = "choose-output"
+help = "play on the selected output"
+
+[[binding]]
+front = "skin"
+context = "outputs"
+keys = ["esc", "u"]
+action = "close"
+help = "close the list of outputs"

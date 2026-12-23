@@ -10,6 +10,8 @@ use dsdamp_control::{Command, State, Status, VOLUME_MAX_DB, VOLUME_MIN_DB};
 
 use crate::keys;
 
+use super::outputs::Outputs;
+
 const VOLUME_STEP_DB: f32 = 1.0;
 
 /// Which keymap context is active.
@@ -21,6 +23,8 @@ pub(crate) enum Pane {
     Playlist,
     /// The keymap help list.
     Help,
+    /// The outputs to choose from.
+    Outputs,
     /// A short message that eats letter keys until it closes.
     Dialog(Dialog),
 }
@@ -55,6 +59,8 @@ pub(crate) struct Ui {
     pub message: String,
     /// The pointer is down on the progress bar.
     pub dragging: bool,
+    /// The list of outputs.
+    pub outputs: Outputs,
     /// Queue rows on the last frame. Keeps a moved selection on screen.
     rows: usize,
 }
@@ -70,6 +76,7 @@ impl Default for Ui {
             letters: true,
             message: String::new(),
             dragging: false,
+            outputs: Outputs::default(),
             rows: 0,
         }
     }
@@ -106,6 +113,7 @@ impl Ui {
             Pane::Main => "main",
             Pane::Playlist => "playlist",
             Pane::Help => "help",
+            Pane::Outputs => "outputs",
             Pane::Dialog(_) => "dialog",
         }
     }
@@ -184,8 +192,13 @@ impl Ui {
     ) -> Option<Order> {
         match action {
             "quit" => self.quit(state, confirm),
+            "outputs" => {
+                self.toggle_outputs(state);
+                None
+            }
+            "choose-output" => self.choose_output(state),
             "close" => {
-                self.close_dialog();
+                self.close_dialog(state);
                 None
             }
             "close-help" => {
@@ -195,6 +208,10 @@ impl Ui {
             "help" => {
                 self.pane = Pane::Help;
                 self.help_scroll = 0;
+                None
+            }
+            "move" if self.pane == Pane::Outputs => {
+                self.outputs.step(if matches!(key, "up" | "k") { -1 } else { 1 });
                 None
             }
             "move" => {
@@ -235,7 +252,10 @@ impl Ui {
         }
     }
 
-    fn close_dialog(&mut self) {
+    fn close_dialog(&mut self, state: &State) {
+        if self.pane == Pane::Outputs {
+            self.toggle_outputs(state);
+        }
         if matches!(self.pane, Pane::Dialog(_)) {
             self.pane = Pane::Main;
         }

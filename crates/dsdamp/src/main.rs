@@ -3,11 +3,12 @@
 //! API, equal to the terminal front end: it holds no playback logic, it sends commands and
 //! draws the core's state.
 
+mod output_menu;
 mod ui;
 mod window;
 
 use clap::{Parser, ValueEnum};
-use dsdamp_control::{Command, SacdArea, Session, outputs};
+use dsdamp_control::{Command, OutputId, OutputKind, SacdArea, Session};
 use dsdamp_skin::Skin;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -18,7 +19,8 @@ struct Cli {
     /// Where to play.
     #[arg(long, short, value_enum, default_value_t = Output::System)]
     output: Output,
-    /// The Sonos room or Cast device name, for `--output sonos` or `--output cast`.
+    /// The name of the room, zone or device, for an output on the network. Needed when there
+    /// are several.
     #[arg(long, short)]
     device: Option<String>,
     /// A classic skin (`.wsz`); the built-in skin fills in what it lacks.
@@ -60,8 +62,31 @@ enum Output {
     Sonos,
     /// A Chromecast or other Cast device on the local network (`--device` names it).
     Cast,
+    /// A Roon zone (`--device` names it).
+    Roon,
+    /// A SlimProto (squeezelite-compatible) player connecting on port 3483 (`--device` names it).
+    Slimproto,
+    /// A UPnP AV MediaRenderer on the local network (`--device` names it).
+    Upnp,
+    /// An AirPlay 1 (RAOP) receiver on the local network (`--device` names it).
+    Airplay,
     /// Play into nothing (for testing).
     Null,
+}
+
+impl Output {
+    fn kind(self) -> OutputKind {
+        match self {
+            Output::System => OutputKind::System,
+            Output::Sonos => OutputKind::Sonos,
+            Output::Cast => OutputKind::Cast,
+            Output::Roon => OutputKind::Roon,
+            Output::Slimproto => OutputKind::Slimproto,
+            Output::Upnp => OutputKind::Upnp,
+            Output::Airplay => OutputKind::Airplay,
+            Output::Null => OutputKind::Null,
+        }
+    }
 }
 
 /// The largest skin file read (the skin loader has its own, larger limits too).
@@ -98,13 +123,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     if !install_default_font() {
         eprintln!("dsdamp: no font could be installed: playlist text is hidden");
     }
-    let renderer = match cli.output {
-        Output::System => outputs::system(),
-        Output::Sonos => outputs::sonos(cli.device.as_deref())?,
-        Output::Cast => outputs::cast(cli.device.as_deref())?,
-        Output::Null => outputs::null(),
-    };
-    let session = Session::start(renderer)?;
+    let session = Session::start_on(&OutputId::new(cli.output.kind(), cli.device.as_deref()))?;
     // Subscribed before the first command, so no state change is missed.
     let events = session.subscribe();
     session.send(Command::SetSacdArea(cli.area.sacd_area()))?;

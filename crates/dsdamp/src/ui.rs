@@ -9,10 +9,12 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use dsdamp_control::{
-    Command, EQ_BANDS, Encoding, Event, Preset, Repeat, State, Status, TrackInfo, VOLUME_MIN_DB,
+    Command, EQ_BANDS, Encoding, Event, OutputList, Preset, Repeat, State, Status, TrackInfo, VOLUME_MIN_DB,
 };
 use dsdamp_skin::vis::{Analyzer, VisMode};
 use dsdamp_skin::{Frame, Skin, eq_window, main_window, playlist_window};
+
+use crate::output_menu::{self, OutputMenu};
 
 /// The marquee's scroll speed, in pixels per second.
 const SCROLL_PX_PER_S: f64 = 28.0;
@@ -68,6 +70,10 @@ pub enum Key {
     Enter,
     /// Ctrl+A: select every playlist entry.
     SelectAll,
+    /// U: open or close the menu of outputs.
+    Outputs,
+    /// Escape: close the menu of outputs.
+    Escape,
 }
 
 /// One of the classic windows.
@@ -131,6 +137,10 @@ pub struct Ui {
     playlist_top: usize,
     /// An open playlist menu and the item under the pointer.
     menu: Option<(playlist_window::Menu, Option<usize>)>,
+    /// The open menu of outputs.
+    outputs: Option<OutputMenu>,
+    /// Starts looking for outputs. Tests put a list of their own here.
+    find_outputs: fn() -> OutputList,
     show_remaining: bool,
     vis_mode: VisMode,
     analyzer: Analyzer,
@@ -165,6 +175,8 @@ impl Ui {
             shift: false,
             playlist_top: 0,
             menu: None,
+            outputs: None,
+            find_outputs: OutputList::discover,
             show_remaining: false,
             vis_mode: VisMode::Analyzer,
             analyzer: Analyzer::default(),
@@ -197,7 +209,8 @@ impl Ui {
     /// The size of all open windows, in layout pixels (1x).
     pub fn size(&self) -> (u32, u32) {
         let h = self.parts().iter().map(|(_, _, h)| *h).sum();
-        (main_window::WIDTH, h)
+        let menu = if self.outputs.is_some() { output_menu::MIN_HEIGHT } else { 0 };
+        (main_window::WIDTH, menu.max(h))
     }
 
     /// The window part under layout point `(x, y)`, and the point inside it.
@@ -358,6 +371,12 @@ impl Ui {
             let (sw, sh) = (i32::try_from(sw).unwrap_or(0), i32::try_from(sh).unwrap_or(0));
             frame.copy_from(&sub, 0, 0, sw, sh, 0, y);
         }
+        if let Some(menu) = &self.outputs {
+            let below = self.parts().last().map_or(0, |(_, y, h)| y + i32::try_from(*h).unwrap_or(0));
+            let (w, h) = (i32::try_from(w).unwrap_or(0), i32::try_from(h).unwrap_or(0));
+            frame.fill(0, below, w, h - below, dsdamp_skin::frame::argb([0, 0, 0]));
+            menu.draw(frame, &self.state);
+        }
     }
 
     /// The core's news.
@@ -370,6 +389,9 @@ impl Ui {
                 let len = s.queue.len();
                 self.selected.retain(|i| *i < len);
                 self.position = s.position;
+                if s.output_id != self.state.output_id {
+                    self.say(format!("OUTPUT: {}", s.renderer));
+                }
                 self.state = s;
             }
             Event::Position(p) => self.position = p,
@@ -378,8 +400,38 @@ impl Ui {
                 self.say(format!("CAN'T PLAY {name}: {error}"));
             }
             Event::OutputLost { error } => self.say(format!("OUTPUT LOST: {error}")),
+            Event::OutputSwitchFailed { error, .. } => self.say(format!("CAN'T CHANGE OUTPUT: {error}")),
             _ => {}
         }
+    }
+
+    /// Opens or closes the menu of outputs.
+    fn toggle_outputs(&mut self) -> Vec<Action> {
+        self.outputs = match self.outputs {
+            Some(_) => None,
+            None => {
+                let mut menu = OutputMenu::new((self.find_outputs)());
+                menu.poll(&self.state);
+                Some(menu)
+            }
+        };
+        vec![Action::Resize]
+    }
+
+    /// Moves playback to the highlighted output, if there is one, and closes the menu.
+    fn choose_output(&mut self) -> Vec<Action> {
+        let Some(id) = self.outputs.as_ref().and_then(OutputMenu::chosen).cloned() else { return Vec::new() };
+        self.outputs = None;
+        if id.to_string() != self.state.output_id {
+            self.say("CHANGING OUTPUT...".into());
+        }
+        vec![Action::Send(id.switch()), Action::Resize]
+    }
+
+    /// The pointer moved to layout point `(x, y)`. Returns whether to redraw.
+    pub fn hover(&mut self, x: i32, y: i32) -> bool {
+        let (_, h) = self.size();
+        self.outputs.as_mut().is_some_and(|menu| menu.hover(x, y, &self.state, h))
     }
 
     /// Whether the main window shows the visualiser now, so the window should feed it.
@@ -410,7 +462,7 @@ impl Ui {
     /// Returns whether to redraw.
     pub fn tick(&mut self, dt: Duration) -> bool {
         self.now += dt;
-        let mut redraw = false;
+        let mut redraw = self.outputs.as_mut().is_some_and(|menu| menu.poll(&self.state));
         if let Some((_, left)) = &mut self.message {
             *left = left.saturating_sub(dt);
             if left.is_zero() {
@@ -508,6 +560,14 @@ impl Ui {
     /// The pointer went down at layout point `(x, y)`.
     pub fn press(&mut self, x: i32, y: i32) -> Vec<Action> {
         use playlist_window::Control as P;
+        let (_, height) = self.size();
+        if let Some(menu) = &self.outputs {
+            if menu.contains(x, y, &self.state, height) {
+                self.hover(x, y);
+                return Vec::new();
+            }
+            return self.toggle_outputs();
+        }
         let hit = self.hit(x, y);
         if let Some((menu, _)) = self.menu {
             if hit != Some(Press::Playlist(P::Menu(menu))) {
@@ -523,6 +583,9 @@ impl Ui {
             ) => {
                 self.press = None;
                 vec![Action::DragWindow]
+            }
+            Some(Press::Main(main_window::Control::Options | main_window::Control::Clutter('o'))) => {
+                self.toggle_outputs()
             }
             Some(Press::Main(main_window::Control::Position)) if self.duration().is_some() => {
                 self.seeking = Some(main_window::position_at(x, self.main_shade));
@@ -627,6 +690,10 @@ impl Ui {
     /// The pointer moved to layout point `(x, y)` with the button down.
     pub fn drag(&mut self, x: i32, y: i32) -> Vec<Action> {
         use playlist_window::Control as P;
+        if self.outputs.is_some() {
+            self.hover(x, y);
+            return Vec::new();
+        }
         if self.seeking.is_some() {
             self.seeking = Some(main_window::position_at(x, self.main_shade));
             return Vec::new();
@@ -671,6 +738,10 @@ impl Ui {
     pub fn release(&mut self, x: i32, y: i32) -> Vec<Action> {
         let press = self.press.take();
         let moving = self.moving.take();
+        if self.outputs.is_some() {
+            self.hover(x, y);
+            return self.choose_output();
+        }
         if self.slide.take().is_some() {
             return Vec::new();
         }
@@ -777,7 +848,21 @@ impl Ui {
     /// A key went down.
     pub fn key(&mut self, key: Key) -> Vec<Action> {
         let send = |c: Command| vec![Action::Send(c)];
+        let (_, height) = self.size();
+        if let Some(menu) = &mut self.outputs {
+            match key {
+                Key::VolumeUp | Key::VolumeDown => {
+                    menu.step(key == Key::VolumeDown, &self.state, height);
+                    return Vec::new();
+                }
+                Key::Enter => return self.choose_output(),
+                Key::Escape => return self.toggle_outputs(),
+                _ => {}
+            }
+        }
         match key {
+            Key::Outputs => self.toggle_outputs(),
+            Key::Escape => Vec::new(),
             Key::Previous => send(Command::Previous),
             Key::Play => send(Command::Play),
             Key::Pause => send(Command::TogglePause),
@@ -815,6 +900,11 @@ impl Ui {
 
     /// The mouse wheel over the windows: scrolls the playlist by `rows`.
     pub fn wheel(&mut self, rows: i32) {
+        let (_, height) = self.size();
+        if let Some(menu) = &mut self.outputs {
+            menu.scroll(rows, height);
+            return;
+        }
         let v = self.playlist_view();
         let top = i64::try_from(v.top).unwrap_or(0) + i64::from(rows);
         self.playlist_top = usize::try_from(top.max(0)).unwrap_or(0).min(v.max_top());
@@ -1077,6 +1167,117 @@ mod tests {
         assert!(ui.main_view().analyzer.bars.iter().all(|b| *b == 0.0));
         assert!(!ui.tick(Duration::from_millis(40)));
     }
+
+    fn some_outputs() -> OutputList {
+        use dsdamp_control::OutputEntry;
+        let entry = |id: &str, name: &str| OutputEntry::new(id.parse().unwrap(), name, "");
+        let known = vec![entry("system", "System default output"), entry("sonos:R1", "Kitchen")];
+        let more = (0..20).map(|i| entry(&format!("cast:TV {i}"), &format!("TV {i}"))).collect();
+        OutputList::start(known, vec![(dsdamp_control::OutputKind::Cast, Box::new(|| Ok(more)))])
+    }
+
+    /// A window on the system output with only the main window open, and a menu that finds
+    /// [`some_outputs`].
+    fn ui_with_outputs() -> Ui {
+        let mut state = State::default();
+        state.output_id = "system".to_owned();
+        let mut ui = Ui::new(Skin::default_skin(), state);
+        ui.find_outputs = some_outputs;
+        (ui.show_eq, ui.show_playlist) = (false, false);
+        ui
+    }
+
+    /// Waits for the search of [`some_outputs`].
+    fn found(ui: &mut Ui) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while ui.outputs.as_mut().unwrap().poll(&ui.state) {
+            assert!(std::time::Instant::now() < deadline, "still searching");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn switch(id: &str) -> Action {
+        Action::Send(Command::SwitchOutput(id.to_owned()))
+    }
+
+    #[test]
+    fn the_output_menu_opens_by_mouse_and_picks_an_output() {
+        // The options button in the title bar, and the clutterbar's O.
+        for (x, y) in [(10, 7), (12, 28)] {
+            let mut ui = ui_with_outputs();
+            assert_eq!(click(&mut ui, x, y), vec![Action::Resize]);
+            assert_eq!(ui.size(), (275, output_menu::MIN_HEIGHT));
+            // Rows start at y 17 and are 18 high.
+            assert!(ui.hover(60, 17 + 18 + 5));
+            assert_eq!(click(&mut ui, 60, 17 + 18 + 5), vec![switch("sonos:R1"), Action::Resize]);
+            assert_eq!(ui.size(), (275, 116));
+        }
+        // Press on the button, drag to the row, release.
+        let mut ui = ui_with_outputs();
+        assert_eq!(ui.press(10, 7), vec![Action::Resize]);
+        assert!(ui.drag(60, 17 + 5).is_empty());
+        assert_eq!(ui.release(60, 17 + 5), vec![switch("system"), Action::Resize]);
+        // A press outside only closes it.
+        click(&mut ui, 10, 7);
+        assert_eq!(click(&mut ui, 270, 95), vec![Action::Resize]);
+        assert!(ui.outputs.is_none());
+    }
+
+    #[test]
+    fn the_output_menu_works_from_the_keyboard_and_scrolls() {
+        let mut ui = ui_with_outputs();
+        ui.main_shade = true;
+        assert_eq!(ui.key(Key::Outputs), vec![Action::Resize]);
+        assert!(ui.key(Key::Enter).is_empty(), "nothing is highlighted yet");
+        found(&mut ui);
+        // From the output in use down past the last visible row; the volume stays.
+        for _ in 0..30 {
+            assert!(ui.key(Key::VolumeDown).is_empty());
+        }
+        let mut frame = Frame::new(1, 1);
+        frame.set_scale(2);
+        ui.render(&mut frame);
+        assert_eq!(frame.layout_size(), (275, output_menu::MIN_HEIGHT));
+        ui.key(Key::VolumeUp);
+        assert_eq!(ui.key(Key::Enter), vec![switch("cast:TV 18"), Action::Resize]);
+        // The wheel scrolls the menu: the first row is now the third entry.
+        ui.key(Key::Outputs);
+        found(&mut ui);
+        ui.wheel(2);
+        assert_eq!(click(&mut ui, 60, 17 + 5), vec![switch("cast:TV 0"), Action::Resize]);
+        ui.key(Key::Outputs);
+        assert_eq!(ui.key(Key::Escape), vec![Action::Resize]);
+        assert!(ui.outputs.is_none());
+    }
+
+    #[test]
+    fn the_output_menu_marks_the_output_in_use_and_failures_are_shown() {
+        dsdamp_skin::font::install_system();
+        let mut ui = ui_with_outputs();
+        ui.key(Key::Outputs);
+        found(&mut ui);
+        let draw = |ui: &Ui| {
+            let mut frame = Frame::new(1, 1);
+            ui.render(&mut frame);
+            if let Ok(dir) = std::env::var("DSDAMP_SNAPSHOTS") {
+                frame.to_image().save(format!("{dir}/outputs.png")).unwrap();
+            }
+            // The check mark's column in the first two rows.
+            let dark = |row: i32| (0..18).any(|y| frame.get(LEFT_MARK, 17 + 18 * row + y) == 0xFF00_0000);
+            (dark(0), dark(1))
+        };
+        assert_eq!(draw(&ui), (true, false));
+        let mut state = State::default();
+        (state.output_id, state.renderer) = ("sonos:R1".to_owned(), "Sonos Kitchen".to_owned());
+        ui.event(Event::State(state));
+        assert_eq!(draw(&ui), (false, true));
+        assert_eq!(ui.message.as_ref().unwrap().0, "OUTPUT: Sonos Kitchen");
+        ui.event(Event::OutputSwitchFailed { output: "cast:TV".to_owned(), error: "no answer".to_owned() });
+        assert_eq!(ui.message.as_ref().unwrap().0, "CAN'T CHANGE OUTPUT: no answer");
+    }
+
+    /// The middle of a menu row's check mark.
+    const LEFT_MARK: i32 = 19 + 11;
 
     #[test]
     fn clock_formats() {

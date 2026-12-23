@@ -8,6 +8,7 @@
 //! Those reads can block when the terminal never answers.
 
 mod model;
+mod outputs;
 mod term;
 mod view;
 

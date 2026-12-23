@@ -234,6 +234,8 @@ impl ApplicationHandler<Event> for App {
                 if self.button_down {
                     let actions = self.ui.drag(self.cursor.0, self.cursor.1);
                     self.act(actions, event_loop);
+                } else if self.ui.hover(self.cursor.0, self.cursor.1) {
+                    self.act(Vec::new(), event_loop);
                 }
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
@@ -339,6 +341,7 @@ fn key(event: &KeyEvent, modifiers: ModifiersState) -> Option<Key> {
         WKey::Named(NamedKey::ArrowRight) => Key::Forward,
         WKey::Named(NamedKey::Delete) => Key::Delete,
         WKey::Named(NamedKey::Enter) => Key::Enter,
+        WKey::Named(NamedKey::Escape) => Key::Escape,
         WKey::Character(_) if event.repeat => return None,
         WKey::Character(c) => match (c.to_lowercase().as_str(), modifiers.control_key()) {
             ("a", true) => Key::SelectAll,
@@ -349,6 +352,7 @@ fn key(event: &KeyEvent, modifiers: ModifiersState) -> Option<Key> {
             ("v", _) => Key::Stop,
             ("b", _) => Key::Next,
             ("m", _) => Key::Mute,
+            ("u", _) => Key::Outputs,
             _ => return None,
         },
         _ => return None,

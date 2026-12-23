@@ -76,6 +76,9 @@ fn take_state(session: &Session, events: &Receiver<PlayerEvent>, ui: &mut Ui) ->
                 ui.message = format!("skipped {}: {error}", path.display());
             }
             PlayerEvent::OutputLost { error } => ui.message = error,
+            PlayerEvent::OutputSwitchFailed { error, .. } => {
+                ui.message = format!("can't change the output: {error}");
+            }
             PlayerEvent::QueueEnded if ui.message.is_empty() => {
                 ui.message = "end of queue".to_string();
             }

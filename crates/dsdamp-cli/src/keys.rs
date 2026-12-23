@@ -59,6 +59,8 @@ const ACTIONS: &[&str] = &[
     "jump-to-file",
     "side-pane",
     "help",
+    "outputs",
+    "choose-output",
 ];
 
 const CLI_ACTIONS: &[&str] = &[
@@ -78,8 +80,8 @@ const CLI_ACTIONS: &[&str] = &[
 
 const FRONTS: &[&str] = &["cli", "tui", "skin"];
 const LETTERS: &[&str] = &["on", "off", "any"];
-const CONTEXTS: &[&str] = &["any", "window", "main", "playlist", "dialog", "help", "text"];
-const FOCI: &[&str] = &["main", "playlist", "window", "dialog", "help", "text"];
+const CONTEXTS: &[&str] = &["any", "window", "main", "playlist", "dialog", "help", "outputs", "text"];
+const FOCI: &[&str] = &["main", "playlist", "window", "dialog", "help", "outputs", "text"];
 
 /// What a command-line key asks the player to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -880,6 +882,12 @@ mod tests {
         assert_eq!(action("tui", "main", true, "f9"), "menu");
         assert_eq!(action("tui", "main", true, "ctrl+a"), "select-all");
         assert_eq!(action("tui", "main", true, "ctrl+u"), "clear-marks");
+        assert_eq!(action("tui", "playlist", true, "u"), "outputs");
+        assert_eq!(action("tui", "outputs", true, "enter"), "choose-output");
+        assert_eq!(action("tui", "outputs", true, "down"), "move");
+        assert_eq!(action("tui", "outputs", true, "u"), "close");
+        assert_eq!(action("tui", "outputs", true, "f10"), "quit");
+        assert_eq!(action("tui", "outputs", true, "b"), "NONE");
     }
 
     #[test]
@@ -947,6 +955,10 @@ mod tests {
         assert_eq!(action("skin", "dialog", true, "f10"), "menu");
         assert_eq!(action("skin", "dialog", true, "esc"), "close");
         assert_eq!(action("skin", "main", true, "f10"), "menu");
+        assert_eq!(action("skin", "main", true, "u"), "outputs");
+        assert_eq!(action("skin", "outputs", true, "up"), "move");
+        assert_eq!(action("skin", "outputs", true, "enter"), "choose-output");
+        assert_eq!(action("skin", "outputs", true, "esc"), "close");
     }
 
     #[test]
