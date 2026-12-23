@@ -9,7 +9,7 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: "23 4 * * 1"  # weekly, picks up new queries without a code change
+    - cron: "23 8 * * 1"  # weekly, Mondays, 08:23 UTC: picks up new queries without a code change
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}

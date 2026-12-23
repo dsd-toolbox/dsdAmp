@@ -9,7 +9,7 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: "29 6 * * 1"  # weekly
+    - cron: "29 7 * * 1"  # weekly, Mondays, 07:29 UTC
 
 permissions:
   contents: read
