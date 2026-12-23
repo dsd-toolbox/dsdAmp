@@ -507,6 +507,22 @@ not. `cargo deny` skips the second `dsd2pcm` 0.1 until a release moves.
 
 Playback does not call it. The null consumer stands in for a DAC. A real DAC adds bit order,
 channel mapping and the USB path. This pin makes no real-time claim.
+
+## realfft 3.5.1
+
+**Verdict: adopt**, for the convolution of room correction. MIT. It adds no crate to the tree:
+rubato 4.0.0 already brings this release in, by the same author, so it has been running in every
+resampled stream. It wraps rustfft for real input. 3.5.1 is the newest release in the index on
+23 December 2026. Its rust-version is 1.61.
+
+**Unsafe.** Two blocks in the published source, each viewing a real buffer as complex numbers of
+the same layout. rustfft's SIMD code is the larger part, and it is in the tree already.
+
+**What matters here.** The inverse transform reports an error when the first or last bin is not
+real; the caller sets them real. The transforms take their scratch space from the caller, so a
+block does not allocate. The issue tracker was not read for this note (it was not reachable);
+read it before the pull request.
+
 ## GUI crates (dsdamp)
 
 Checked on 19 December 2026 for the skinned window (#15). Program-only dependencies of

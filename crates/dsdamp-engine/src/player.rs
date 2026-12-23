@@ -18,6 +18,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+mod room;
+
+pub use room::RoomState;
+
 /// How often the player checks the renderer while playing.
 const TICK: Duration = Duration::from_millis(20);
 /// How often a position event is sent while playing.
@@ -180,6 +184,12 @@ pub enum Command {
     /// Fixed volume, for an external preamp: engine volume and balance stay at unity while
     /// their settings are kept. Mute, headroom and the equalizer still apply.
     SetFixedVolume(bool),
+    /// Read this impulse response (WAV or FLAC) and correct the room with it, on PCM streams
+    /// the engine applies volume to. `None` removes it. A file that can't be used is reported
+    /// with [`Event::RoomFilterFailed`] and the filter before it stays.
+    SetRoomFilter(Option<PathBuf>),
+    /// Room correction on or off; the filter stays loaded. Nothing happens without one.
+    SetRoomEnabled(bool),
     /// Which area to read when opening or enqueuing a SACD ISO. Stereo is the default.
     SetSacdArea(SacdArea),
 }
@@ -244,6 +254,10 @@ pub struct State {
     pub headroom_db: f32,
     /// Fixed volume is on. See [`Command::SetFixedVolume`].
     pub fixed_volume: bool,
+    /// The room-correction filter loaded. See [`Command::SetRoomFilter`].
+    pub room: Option<RoomState>,
+    /// Whether [`Self::room`] is on. Applied under the same rule as [`Self::gain_applied`].
+    pub room_enabled: bool,
 }
 
 impl Default for State {
@@ -269,6 +283,8 @@ impl Default for State {
             bit_perfect: false,
             headroom_db: 0.0,
             fixed_volume: false,
+            room: None,
+            room_enabled: false,
         }
     }
 }
@@ -295,6 +311,13 @@ pub enum Event {
     /// The output cannot be reached. The queue has stopped on the current track.
     OutputLost {
         /// Why the output cannot be reached.
+        error: String,
+    },
+    /// An impulse response could not be used. The filter in [`State::room`] is unchanged.
+    RoomFilterFailed {
+        /// The file.
+        path: PathBuf,
+        /// Why.
         error: String,
     },
     /// The end of the queue was reached.
@@ -368,6 +391,7 @@ impl Player {
             bit_perfect: false,
             headroom_db: 0.0,
             fixed_volume: false,
+            room: room::Rooms::default(),
         };
         let thread =
             std::thread::Builder::new().name("dsdamp-player".to_owned()).spawn(move || core.run(&rx))?;
@@ -450,6 +474,7 @@ struct Core {
     bit_perfect: bool,
     headroom_db: f32,
     fixed_volume: bool,
+    room: room::Rooms,
 }
 
 impl Core {
@@ -487,6 +512,8 @@ impl Core {
         self.state.headroom_db = self.headroom_db;
         self.state.fixed_volume = self.fixed_volume;
         self.state.gain_applied = self.gain_enabled();
+        self.state.room = self.room.state();
+        self.state.room_enabled = self.room.enabled();
     }
 
     fn publish(&mut self) {
@@ -561,6 +588,8 @@ impl Core {
             Command::SetBitPerfect(on) => self.set_bit_perfect(on),
             Command::SetHeadroom(db) => self.set_headroom(db),
             Command::SetFixedVolume(on) => self.set_fixed_volume(on),
+            Command::SetRoomFilter(path) => self.set_room_filter(path),
+            Command::SetRoomEnabled(on) => self.set_room_enabled(on),
             Command::SetSacdArea(area) => {
                 self.sacd_area = area;
                 self.publish();
@@ -760,6 +789,7 @@ impl Core {
     fn set_bit_perfect(&mut self, on: bool) {
         self.bit_perfect = on;
         self.renderer.set_bit_perfect(on);
+        self.sync_room();
         self.push_gain(false);
         self.push_eq(false);
         self.publish();
@@ -780,13 +810,14 @@ impl Core {
         self.publish();
     }
 
-    /// Whether the current output is a DSP path: resampled, converted from DSD, or equalized.
+    /// Whether the current output is a DSP path: resampled, converted from DSD, equalized or
+    /// room-corrected.
     fn dsp_path(&self) -> bool {
         let resampled = self.state.output.as_ref().is_some_and(|o| o.resampled_from.is_some());
         let converted = self.state.track.as_ref().is_some_and(|t| t.converted);
         let eq = self.equalizer.on
             && (self.equalizer.preamp_db != 0.0 || self.equalizer.bands_db.iter().any(|b| *b != 0.0));
-        resampled || converted || eq
+        resampled || converted || eq || self.room.applied()
     }
 
     fn push_gain(&mut self, snap: bool) {

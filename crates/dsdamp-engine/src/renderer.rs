@@ -3,6 +3,7 @@
 
 use crate::decode::{self, DecoderCmd, SpawnParams, TrackBoundary};
 use crate::error::{Error, Result};
+use crate::room::RoomFilter;
 use crate::source::{Source, khz};
 pub use dsdamp_sink::pcm::MixerResampling;
 use dsdamp_sink::pcm::{EqSettings, PcmSink, Shared, StreamInfo, StreamSpec};
@@ -169,6 +170,13 @@ pub trait Renderer: Send + fmt::Debug {
     fn set_bit_perfect(&mut self, on: bool) {
         let _ = on;
     }
+    /// Sets or removes room correction, for the track playing (from the position it has
+    /// reached) and those after it. On an error the renderer keeps what it had. A no-op on
+    /// renderers that do not apply engine volume.
+    fn set_room(&mut self, room: Option<RoomFilter>) -> Result<()> {
+        let _ = room;
+        Ok(())
+    }
 }
 
 /// Plays through a local [`PcmSink`]: a decoder thread reads the source(s), runs the resampler
@@ -180,6 +188,7 @@ pub struct LocalRenderer<S: PcmSink> {
     gain: dsdamp_sink::pcm::Gain,
     eq: EqSettings,
     bit_perfect: bool,
+    room: Option<RoomFilter>,
     /// Rate and channels of the last stream opened, for the format-switch silence.
     last_format: Option<(u32, u16)>,
 }
@@ -237,6 +246,7 @@ impl<S: PcmSink> LocalRenderer<S> {
             gain: dsdamp_sink::pcm::Gain::default(),
             eq: EqSettings::default(),
             bit_perfect: false,
+            room: None,
             last_format: None,
         }
     }
@@ -340,6 +350,7 @@ impl<S: PcmSink> LocalRenderer<S> {
             boundaries: Arc::clone(&boundaries),
             cmds: cmd_rx,
             silence,
+            room: self.room.clone(),
         })?;
         self.current = Some(Playing {
             stream: shared,
@@ -562,6 +573,30 @@ impl<S: PcmSink> Renderer for LocalRenderer<S> {
 
     fn set_bit_perfect(&mut self, on: bool) {
         self.bit_perfect = on;
+    }
+
+    fn set_room(&mut self, room: Option<RoomFilter>) -> Result<()> {
+        if let Some(p) = &self.current {
+            let (ack_tx, ack_rx) = mpsc::channel();
+            let sent = p.cmds.send(DecoderCmd::SetRoom { room: room.clone(), ack: ack_tx }).is_ok();
+            // A decoder that has stopped reports why through `poll`; the next track gets the
+            // filter from here.
+            match ack_rx.recv() {
+                Ok(done) if sent => done?,
+                _ => {
+                    self.room = room;
+                    return Ok(());
+                }
+            }
+            // Half a second is in the ring with the old correction. Decode it again.
+            let frames = p.base_offset + p.stream.played_frames().saturating_sub(p.base_played);
+            let at = Duration::from_secs_f64(frames as f64 / f64::from(p.stream_info.rate.max(1)));
+            // The correction is changed even if the file can't be read again here: then it is
+            // heard once the ring has played, and `poll` reports a file that stays unreadable.
+            let _ = self.seek(at);
+        }
+        self.room = room;
+        Ok(())
     }
 
     fn pcm_shared(&self) -> Option<Arc<Shared>> {

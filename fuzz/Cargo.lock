@@ -305,6 +305,7 @@ dependencies = [
  "dsd-upsample",
  "dsd2pcm 0.2.1",
  "dsdamp-sink",
+ "realfft",
  "rubato",
  "scarletbook",
  "thiserror",

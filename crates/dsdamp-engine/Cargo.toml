@@ -13,6 +13,7 @@ readme.workspace = true
 dsd2pcm.workspace = true
 dsd-upsample.workspace = true
 dsdamp-sink.workspace = true
+realfft.workspace = true
 rubato.workspace = true
 audioadapter-buffers.workspace = true
 scarletbook.workspace = true

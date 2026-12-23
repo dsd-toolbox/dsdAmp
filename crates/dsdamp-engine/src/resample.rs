@@ -90,7 +90,7 @@ fn err(e: impl std::fmt::Display) -> Error {
     Error::Unsupported(format!("resampling: {e}"))
 }
 
-fn gcd(mut a: u32, mut b: u32) -> u32 {
+pub(crate) fn gcd(mut a: u32, mut b: u32) -> u32 {
     while b != 0 {
         (a, b) = (b, a % b);
     }

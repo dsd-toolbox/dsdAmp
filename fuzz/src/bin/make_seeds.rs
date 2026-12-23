@@ -116,6 +116,22 @@ fn main() {
     net_message_seeds();
     dsd_pack_seeds();
     playlist_seeds();
+    room_seeds();
+}
+
+/// Impulse responses for `room_filter`: files as `source_read` takes them.
+fn room_seeds() {
+    let dir = Path::new("corpus/room_filter");
+    fs::create_dir_all(dir).unwrap();
+    let seeds: [(&str, Vec<u8>); 4] = [
+        ("wav-i24-stereo.wav", wav(WavFormat::I24, 2, 44_100, 700)),
+        ("wav-i16-48k.wav", wav(WavFormat::I16, 1, 48_000, 2000)),
+        ("wav-i16-6ch.wav", wav(WavFormat::I16, 6, 96_000, 64)),
+        ("flac-stereo.flac", flac(2, 88_200, 300)),
+    ];
+    for (name, bytes) in seeds {
+        fs::write(dir.join(name), bytes).unwrap();
+    }
 }
 
 /// Inputs for `playlist_file`: a kind byte (0 M3U, 1 M3U8, 2 PLS), then the file.

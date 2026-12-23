@@ -191,6 +191,43 @@ starts, so the switch does not wait for opening, the DSD-to-PCM filters or the f
 A queue edit that changes the next entry drops it. A native DSD output, once one exists, uses its idle pattern (`0x69`) for the same
 pause; none exists yet (#175).
 
+## Room correction
+
+Room correction convolves the audio with an impulse response made by a measurement program. It
+was added after version 3 and changes nothing that existed.
+
+| Command | Effect |
+|---|---|
+| `SetRoomFilter(Option<PathBuf>)` | Load this file and turn it on, or remove the filter with `None`. |
+| `SetRoomEnabled(bool)` | On or off. The filter stays loaded. Without one, nothing happens. |
+
+| State field | Meaning |
+|---|---|
+| `room` | `path`, `rate`, `taps`, `channels` and `peak_gain_db` of the filter loaded, or `None`. |
+| `room_enabled` | Whether it is on. |
+
+| Event | Meaning |
+|---|---|
+| `RoomFilterFailed { path, error }` | The file can't be used and why. The filter before it stays. |
+
+The file is WAV or FLAC at 44.1, 48, 88.2, 96, 176.4, 192, 352.8 or 384 kHz, with at most 131,072
+taps (3 seconds at 44.1 kHz) and up to 6 channels. One channel serves every channel of the music.
+With more, each channel has its own response; a mono track, which plays on both speakers, gets
+the mean of the first two, and a channel without a response passes unchanged. The gain in the
+file is used as it is.
+
+The filter runs before volume, at the output's rate. A response made for another rate is
+resampled, so one file serves every track. The filter's delay is removed (the largest value of
+the response is time zero, and the channels keep their distance), a track keeps its length, and a
+gapless join is one stretch of audio to the filter. What rings on after the last track is cut.
+After a seek the filter starts from silence, as at the start of a track.
+
+It is applied where volume is (`gain_applied`): a local PCM stream, not in bit-perfect mode and
+not on a network speaker. It counts as a DSP path, so headroom applies. When `peak_gain_db` is
+above 0, that much headroom keeps the filter from clipping loud music. While playing, a change
+is heard at once: the audio waiting in the output's buffer is made again from the current
+position. Off, samples are not touched.
+
 ## Read-ahead report
 
 Version 3 also adds `State.feed`, the read-ahead of the current track. Nothing new is sent: the

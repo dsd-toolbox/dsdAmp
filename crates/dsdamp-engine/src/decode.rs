@@ -9,6 +9,8 @@
 use crate::error::{Error, Result};
 use crate::renderer::OutputInfo;
 use crate::resample::Resampler32;
+use crate::room::RoomFilter;
+use crate::room::stage::RoomStage;
 use crate::source::{Source, khz};
 use dsdamp_sink::pcm::{Shared, StreamInfo};
 use dsdamp_sink::rtrb::Producer;
@@ -71,6 +73,9 @@ pub(crate) enum DecoderCmd {
     },
     /// Drop the track opened for gapless playback and not yet started. The current push continues.
     DropPending,
+    /// Change the room correction. What is already in the ring keeps the old one, so a
+    /// [`DecoderCmd::Seek`] to the current position follows.
+    SetRoom { room: Option<RoomFilter>, ack: Sender<Result<()>> },
 }
 
 /// Parameters to start a decoder thread.
@@ -88,6 +93,8 @@ pub(crate) struct SpawnParams {
     pub(crate) cmds: Receiver<DecoderCmd>,
     /// Frames of silence to push before the first track.
     pub(crate) silence: u64,
+    /// Room correction, applied at the stream's rate.
+    pub(crate) room: Option<RoomFilter>,
 }
 
 struct InFlightTrack {
@@ -109,6 +116,7 @@ pub(crate) fn spawn(params: SpawnParams) -> Result<JoinHandle<Result<()>>> {
     } else {
         Some(Resampler32::new(info.rate, params.rate, out_channels)?)
     };
+    let stage = room_stage(params.room.as_ref(), params.rate, out_channels)?;
     let mut next_queue = VecDeque::new();
     if let Some(n) = params.next {
         next_queue.push_back(n);
@@ -123,6 +131,8 @@ pub(crate) fn spawn(params: SpawnParams) -> Result<JoinHandle<Result<()>>> {
         out_channels,
         out_rate: params.rate,
         resampler,
+        room: params.room,
+        stage,
         stream_base_out: 0,
         direct_frames: 0,
         total_pushed: 0,
@@ -134,6 +144,7 @@ pub(crate) fn spawn(params: SpawnParams) -> Result<JoinHandle<Result<()>>> {
         buf: Vec::new(),
         mapped: Vec::new(),
         converted: Vec::new(),
+        corrected: Vec::new(),
     };
     let silence = params.silence;
     std::thread::Builder::new()
@@ -143,6 +154,11 @@ pub(crate) fn spawn(params: SpawnParams) -> Result<JoinHandle<Result<()>>> {
             decoder.run()
         })
         .map_err(Error::Io)
+}
+
+/// The convolution for a stream, when there is room correction.
+fn room_stage(room: Option<&RoomFilter>, rate: u32, channels: usize) -> Result<Option<RoomStage>> {
+    room.map(|r| RoomStage::new(&r.for_stream(rate, channels)?)).transpose()
 }
 
 struct Decoder {
@@ -155,6 +171,10 @@ struct Decoder {
     out_channels: usize,
     out_rate: u32,
     resampler: Option<Resampler32>,
+    room: Option<RoomFilter>,
+    /// `room` at this stream's rate. It neither adds nor loses frames, but holds some back
+    /// until the end of the stream, so `total_pushed` can trail the frames resampled.
+    stage: Option<RoomStage>,
     stream_base_out: u64,
     direct_frames: u64,
     total_pushed: u64,
@@ -166,6 +186,7 @@ struct Decoder {
     buf: Vec<f32>,
     mapped: Vec<f32>,
     converted: Vec<f32>,
+    corrected: Vec<f32>,
 }
 
 impl Decoder {
@@ -219,22 +240,45 @@ impl Decoder {
                 if let Some(r) = &mut self.resampler {
                     r.push(&self.mapped, &mut conv)?;
                 }
-                let ok = self.push_or_interrupt(&conv)?;
-                let frames = (conv.len() / self.out_channels) as u64;
+                self.emit(&conv)?;
                 self.converted = conv;
-                if ok {
-                    self.total_pushed += frames;
-                }
             } else {
                 let mapped = std::mem::take(&mut self.mapped);
-                let ok = self.push_or_interrupt(&mapped)?;
+                let ok = self.emit(&mapped)?;
                 self.mapped = mapped;
                 if ok {
                     self.direct_frames += n as u64;
-                    self.total_pushed += n as u64;
                 }
             }
         }
+    }
+
+    /// Applies room correction, if any, to `data` and pushes the result. Returns `false` when
+    /// interrupted, as [`Self::push_or_interrupt`] does.
+    fn emit(&mut self, data: &[f32]) -> Result<bool> {
+        let Some(stage) = &mut self.stage else { return self.push_counted(data) };
+        let mut corrected = std::mem::take(&mut self.corrected);
+        corrected.clear();
+        stage.push(data, &mut corrected)?;
+        let ok = self.push_counted(&corrected);
+        self.corrected = corrected;
+        ok
+    }
+
+    /// Pushes what room correction held back, at the end of the last track.
+    fn finish_room(&mut self) -> Result<bool> {
+        let Some(stage) = &mut self.stage else { return Ok(true) };
+        let mut rest = Vec::new();
+        stage.finish(&mut rest)?;
+        self.push_counted(&rest)
+    }
+
+    fn push_counted(&mut self, data: &[f32]) -> Result<bool> {
+        let ok = self.push_or_interrupt(data)?;
+        if ok {
+            self.total_pushed += (data.len() / self.out_channels) as u64;
+        }
+        Ok(ok)
     }
 
     fn on_eof(&mut self) -> Result<()> {
@@ -255,13 +299,14 @@ impl Decoder {
             if let Some(r) = &mut self.resampler {
                 r.finish(&mut conv)?;
             }
-            let ok = self.push_or_interrupt(&conv)?;
-            let frames = (conv.len() / self.out_channels) as u64;
+            let ok = self.emit(&conv)?;
             self.converted = conv;
             if !ok {
                 return Ok(());
             }
-            self.total_pushed += frames;
+        }
+        if !self.finish_room()? {
+            return Ok(());
         }
         self.pushed.store(self.total_pushed, Ordering::Release);
         self.eof = true;
@@ -340,6 +385,14 @@ impl Decoder {
                 self.next_queue.clear();
                 Ok(())
             }
+            DecoderCmd::SetRoom { room, ack } => {
+                let res = room_stage(room.as_ref(), self.out_rate, self.out_channels).map(|stage| {
+                    self.room = room;
+                    self.stage = stage;
+                });
+                let _ = ack.send(res);
+                Ok(())
+            }
         }
     }
 
@@ -367,6 +420,9 @@ impl Decoder {
         let actual_preroll = target.saturating_sub(landed_start);
         if let Some(r) = &mut self.resampler {
             r.reset_with_preroll(actual_preroll);
+        }
+        if let Some(stage) = &mut self.stage {
+            stage.reset();
         }
         // The ack does not wait for room in the ring. If the ring is still full of pre-seek
         // samples, the next push waits for the callback to drop that prefix; commands are
@@ -403,6 +459,7 @@ impl Decoder {
         if let Some(r) = &mut new_resampler {
             r.reset_with_preroll(actual_preroll);
         }
+        let stage = room_stage(self.room.as_ref(), rate, out_channels)?;
         self.current_output = output_info_for(&stream_info, info.rate);
         for (src, out) in &mut self.next_queue {
             *out = output_info_for(&stream_info, src.info().rate);
@@ -412,6 +469,7 @@ impl Decoder {
         self.out_channels = out_channels;
         self.out_rate = rate;
         self.resampler = new_resampler;
+        self.stage = stage;
         self.stream_base_out = 0;
         self.direct_frames = 0;
         self.total_pushed = 0;
