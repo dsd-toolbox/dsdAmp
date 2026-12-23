@@ -24,5 +24,32 @@ expect green pull_request '{"changes":{"result":"success","outputs":{"code":"fal
 expect red   pull_request '{"changes":{"result":"success","outputs":{}},"lint":{"result":"skipped"}}'   # no explicit output
 expect red   merge_group "{$chg,$base,\"test-other\":{\"result\":\"skipped\"}}"
 expect green merge_group "{$chg,$base,\"test-other\":{$ok},\"dependency-review\":{\"result\":\"skipped\"},\"fuzz-affected\":{\"result\":\"skipped\"}}"
+# The macOS tests on a push to main: skipped only with the merge queue's proof for the same commit.
+mv() { echo "\"merge-verified\":{\"result\":\"$1\",\"outputs\":{\"verified\":\"$2\"}}"; }
+mac_skip='"test-macos":{"result":"skipped"}'
+expect green push "{$chg,$base,$mac_skip,$(mv success true)}"
+expect red   push "{$chg,$base,$mac_skip,$(mv success false)}"
+expect red   push "{$chg,$base,$mac_skip,$(mv failure true)}"                        # the check itself broke
+expect red   push "{$chg,$base,$mac_skip,$(mv skipped true)}"
+expect red   push "{$chg,$base,$mac_skip}"                                           # no merge-verified at all
+expect red   push "{$chg,$base,$mac_skip,$(mv success '')}"
+expect red   merge_group "{$chg,$base,$mac_skip,$(mv success true)}"                # the queue always runs it
+expect green merge_group "{$chg,$base,\"test-macos\":{$ok},$(mv success false)}"
+expect green pull_request "{$chg,$base,$mac_skip,\"merge-verified\":{\"result\":\"skipped\"}}"
+expect red   push "{$chg,$base,\"test-macos\":{\"result\":\"cancelled\"},$(mv success true)}"   # verified does not excuse a red run
+expect red   push "{$chg,$base,\"test-macos\":{\"result\":\"failure\"},$(mv success false)}"
+
+# A macOS job GitHub never started (no runner, no step) stays red and says why; a test failure
+# does not get that message.
+needs_cancelled="{$chg,$base,\"test-macos\":{\"result\":\"cancelled\"},$(mv success false)}"
+unstarted='{"jobs":[{"name":"tests (aarch64-macos)","conclusion":"cancelled","runner_name":"","steps":[]}]}'
+ran='{"jobs":[{"name":"tests (aarch64-macos)","conclusion":"failure","runner_name":"Mac 7","steps":[{"name":"Tests (debug)"}]}]}'
+verdict() { NEEDS_JSON="$needs_cancelled" EVENT=push JOBS_JSON="$1" "$script" 2>&1; }
+out=$(verdict "$unstarted"); rc=$?
+[[ $rc == 1 && "$out" == *"GitHub had no Mac runner"* ]] || { echo "FAIL: never-started macOS job: rc=$rc $out"; fail=1; }
+out=$(verdict "$ran"); rc=$?
+[[ $rc == 1 && "$out" != *"no Mac runner"* && "$out" == *"RED      test-macos (cancelled)"* ]] || { echo "FAIL: a macOS job that ran: rc=$rc $out"; fail=1; }
+out=$(verdict ''); rc=$?
+[[ $rc == 1 && "$out" != *"no Mac runner"* ]] || { echo "FAIL: no job data: rc=$rc $out"; fail=1; }
 [[ $fail == 0 ]] && echo "ci-ok self-test: all cases behave"
 exit $fail

@@ -151,7 +151,35 @@ jobs:
         if: needs.changes.outputs.code == 'true' && matrix.name == 'x86_64-linux'
         run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test -p dsdamp --locked -- --ignored x11_xdnd_drop_reaches_session_queue
 
-  # macOS arm64 and Windows x86_64, on the runners' own rustup.
+  # Whether the merge queue already tested this exact commit. A push to main carries the same SHA
+  # the queue's merge_group run tested (the queue fast-forwards main to it), so the scarce macOS
+  # runner need not run it a second time. Fails closed (.github/scripts/merge-verified.sh):
+  # `verified` is true only when a green ci run of event merge_group for this SHA is found; any
+  # other answer, or an API error, means false and the tests run.
+  merge-verified:
+    if: github.event_name != 'pull_request'
+    name: merge queue verdict
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read  # list this workflow's runs
+    outputs:
+      verified: ${{ steps.verdict.outputs.verified }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Green merge_group run for this commit?
+        id: verdict
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+        run: .github/scripts/merge-verified.sh
+
+  # Windows x86_64, on the runners' own rustup. macOS arm64 is the next job.
   # macOS and Windows runners are scarce (the organisation shares about 20 runners, 5 of them
   # macOS), so these tests run once per pull request, in the merge queue, and on main; not on
   # every pull request push. On a pull request the job below reports the same check names as
@@ -165,8 +193,40 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: aarch64-macos, runner: macos-15}
           - {name: x86_64-windows, runner: windows-2025}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        if: needs.changes.outputs.code == 'true'
+        with:
+          persist-credentials: false
+      - name: Rust
+        if: needs.changes.outputs.code == 'true'
+        run: |
+          rustup toolchain install "$RUST_STABLE" --profile minimal
+          rustup default "$RUST_STABLE"
+          rustc -vV
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        if: needs.changes.outputs.code == 'true'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Tests (debug)
+        if: needs.changes.outputs.code == 'true'
+        run: cargo test --workspace --locked
+      - name: Tests (release)
+        if: needs.changes.outputs.code == 'true'
+        run: cargo test --workspace --locked --release
+
+  # macOS arm64: in the merge queue always, on a push to main only when the queue's verdict for
+  # the same commit is not proven (`merge-verified`). Skipped on pull requests (the deferred job
+  # below reports the name). ci-ok accepts the skip on a push only with that proof.
+  test-macos:
+    needs: [changes, merge-verified]
+    if: github.event_name != 'pull_request' && needs.merge-verified.outputs.verified != 'true'
+    name: tests (aarch64-macos)
+    runs-on: macos-15
     defaults:
       run:
         shell: bash
@@ -486,6 +546,7 @@ jobs:
         with:
           persist-credentials: false
       - run: .github/scripts/ci-ok-test.sh
+      - run: .github/scripts/merge-verified-test.sh
 
   # The single required check. It fails closed (.github/scripts/ci-ok.sh): a skipped job passes
   # only when `changes` succeeded and its explicit output says that job's area was untouched (or
@@ -493,7 +554,10 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, changelog, lint, test-linux, test-other, test-other-deferred, deny, msrv, zizmor, dependency-review, resampler, fuzz-affected, miri-affected, asan-affected, ci-ok-selftest]
+    permissions:
+      contents: read
+      actions: read  # to tell a job that never started from one that failed
+    needs: [changes, merge-verified, changelog, lint, test-linux, test-other, test-macos, test-other-deferred, deny, msrv, zizmor, dependency-review, resampler, fuzz-affected, miri-affected, asan-affected, ci-ok-selftest]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -503,4 +567,7 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
         run: .github/scripts/ci-ok.sh
