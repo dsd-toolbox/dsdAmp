@@ -1,10 +1,10 @@
-//! `dsdamp-cli serve` and `dsdamp-cli remote`: the terminal front end over the control transport.
+//! `dsdamp-cli remote`: the terminal front end over the control transport.
 //!
-//! The full-screen terminal UI is not this. These subcommands send the same keys as `play`.
+//! The full-screen terminal UI is not this. This subcommand sends the same keys as `play`.
 
 use crate::keys::{self, Step, Transport};
-use dsdamp_control::remote::{self, RemoteClient};
-use dsdamp_control::{Command, Session};
+use dsdamp_control::Command;
+use dsdamp_control::remote::{self, Notice, RemoteClient};
 use std::io::{BufRead as _, Write as _};
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -12,38 +12,6 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 const IO_WAIT: Duration = Duration::from_secs(5);
-
-/// Listens, prints the address and the pairing code, and runs until standard input closes or `q`.
-pub(crate) fn serve(
-    session: Session,
-    bind: &str,
-    code: Option<&str>,
-    advertise: Option<&str>,
-) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let addr: SocketAddr = bind.parse().map_err(|_| format!("not an address: {bind}"))?;
-    let pairing = match code {
-        Some(code) => remote::Pairing::new(code)?,
-        None => remote::Pairing::generate()?,
-    };
-    let shown = pairing.code().to_owned();
-    let server = remote::RemoteServer::spawn(addr, session, pairing, advertise)?;
-    let mut out = std::io::stdout().lock();
-    writeln!(out, "listen {}", server.local_addr())?;
-    writeln!(out, "pairing {shown}")?;
-    if advertise.is_some() {
-        writeln!(out, "advertise {}", remote::SERVICE)?;
-    }
-    drop(out);
-    eprintln!("pairing code {shown}. Waiting until q or end of input.");
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
-        if line.trim() == "q" {
-            break;
-        }
-    }
-    drop(server);
-    Ok(ExitCode::SUCCESS)
-}
 
 /// Pairs with `addr` and sends the same keys as `play`.
 pub(crate) fn drive(
@@ -74,7 +42,14 @@ pub(crate) fn drive(
                     return Ok(ExitCode::SUCCESS);
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            // Read what the player reports: a listener drops a client that never reads.
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                for event in client.poll()? {
+                    if let Notice::Position { ms } = event {
+                        position = Duration::from_millis(ms);
+                    }
+                }
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(ExitCode::SUCCESS),
         }
     }

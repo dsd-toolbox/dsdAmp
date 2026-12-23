@@ -5,6 +5,7 @@
 mod keys;
 mod mpd_cmd;
 mod remote_cmd;
+mod serve_cmd;
 mod tui;
 mod upsample;
 
@@ -95,22 +96,38 @@ enum Cmd {
     },
     /// Listen for a remote front end. Prints the address and the pairing code.
     /// The default bind is the loopback interface. `--advertise` publishes mDNS.
+    /// `--headless` runs it as a daemon: no terminal, until SIGINT or SIGTERM.
     Serve {
         /// Where this machine plays. The remote does not open a device of its own.
         #[arg(long, short, value_enum, default_value_t = Output::Null)]
         output: Output,
-        /// The room or device name, for `--output sonos` or `--output cast`.
+        /// The device name, for the outputs that take one.
         #[arg(long, short)]
         device: Option<String>,
+        /// The Roon zone name, for `--output roon`.
+        #[arg(long)]
+        zone: Option<String>,
+        /// Run without a terminal: ignore standard input, write to standard error only, and
+        /// stop on SIGINT or SIGTERM.
+        #[arg(long)]
+        headless: bool,
         /// `host:port`. Port 0 picks a free port. Default `127.0.0.1:57056`.
         #[arg(long, default_value = "127.0.0.1:57056")]
         bind: String,
-        /// Six-digit pairing code. Generated and printed when omitted.
+        /// Six-digit pairing code. Generated and printed when omitted. Other users of this
+        /// machine can see it in the process list.
         #[arg(long)]
         code: Option<String>,
         /// mDNS instance name. Omit to stay undiscoverable.
         #[arg(long)]
         advertise: Option<String>,
+        /// Also listen for the MPD text protocol on this loopback address, for example
+        /// `127.0.0.1:6600`. It has no pairing, so no other address is accepted.
+        #[arg(long)]
+        mpd: Option<String>,
+        /// The library directory of the MPD listener.
+        #[arg(long, requires = "mpd")]
+        root: Option<PathBuf>,
     },
     /// Drive a listener with the same keys as `play`.
     Remote {
@@ -194,8 +211,16 @@ fn main() -> ExitCode {
         Cmd::Speakers { slimproto } => speakers(slimproto),
         Cmd::Info { area, files } => info(area, &files),
         Cmd::Convert { rate, volume, file } => upsample::convert(rate, volume, &file),
-        Cmd::Serve { output, device, bind, code, advertise } => {
-            serve(output, device.as_deref(), &bind, code.as_deref(), advertise.as_deref())
+        Cmd::Serve { output, device, zone, headless, bind, code, advertise, mpd, root } => {
+            serve_cmd::Plan::new(
+                &bind,
+                code.as_deref(),
+                advertise.as_deref(),
+                mpd.as_deref(),
+                root.as_deref(),
+                headless,
+            )
+            .and_then(|plan| serve(output, device.as_deref(), zone.as_deref(), plan))
         }
         Cmd::Remote { addr, code, token } => remote_cmd::drive(&addr, code.as_deref(), token.as_deref()),
         Cmd::Remotes => remote_cmd::list_remotes(),
@@ -319,12 +344,10 @@ fn speakers(listen_slimproto: bool) -> Result<ExitCode, Box<dyn std::error::Erro
 fn serve(
     output: Output,
     device: Option<&str>,
-    bind: &str,
-    code: Option<&str>,
-    advertise: Option<&str>,
+    zone: Option<&str>,
+    plan: serve_cmd::Plan,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    let session = Session::start(renderer(output, device, None)?)?;
-    remote_cmd::serve(session, bind, code, advertise)
+    plan.run(Session::start(renderer(output, device, zone)?)?)
 }
 
 fn mpd(
