@@ -65,6 +65,7 @@ jobs:
           workspaces: fuzz -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}  # PRs read main's cache, only main writes it
           prefix-key: v0-rust-fedora44-fuzz
+          shared-key: fuzz  # ci.yml's fuzz-affected jobs read this cache: same keys, toolchain and env there
       - name: cargo-fuzz (pinned version, its own lock file)
         run: cargo install cargo-fuzz --locked --version "$CARGO_FUZZ_VERSION"
       - name: This shard's targets

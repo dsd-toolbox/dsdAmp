@@ -372,6 +372,10 @@ jobs:
     env:
       RUST_NIGHTLY: nightly-2026-11-01  # cargo-fuzz's sanitizers need a nightly
       CARGO_FUZZ_VERSION: 0.13.2
+      # Empty, so that rust-cache leaves it out of the cache key: it hashes every CARGO*, CC*, CXX*,
+      # CMAKE* and RUST* variable that has a value, and fuzz.yml, which writes the cache, has no
+      # RUST_STABLE. The two variables above must equal fuzz.yml's for the same reason.
+      RUST_STABLE: ""
     container:
       image: registry.fedoraproject.org/fedora@sha256:a72f477f7aab1348dfba1ecfee1662f55e7ffe1de50ca48f25d5ea2dd69c06ac
     defaults:
@@ -388,8 +392,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
         with:
           workspaces: fuzz -> target
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false  # pull requests only read the cache; fuzz.yml writes it on main
           prefix-key: v0-rust-fedora44-fuzz
+          shared-key: fuzz  # the same key as fuzz.yml, in place of this job's name
       - name: cargo-fuzz (pinned version, its own lock file)
         run: cargo install cargo-fuzz --locked --version "$CARGO_FUZZ_VERSION"
       - name: Affected targets, 60 s each
