@@ -54,3 +54,117 @@ fn a_bad_code_is_rejected_and_a_command_before_pairing_is_refused() {
     let frames = read_frames(&mut stream, &mut dec, &mut scratch).unwrap();
     assert!(matches!(frames.first(), Some(Frame::Reject { .. })), "{frames:?}");
 }
+
+#[expect(clippy::unwrap_used, reason = "a failed stand-in setup fails the test")]
+fn raw(addr: SocketAddr) -> TcpStream {
+    let stream = TcpStream::connect(addr).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream
+}
+
+#[expect(clippy::unwrap_used, reason = "a failed stand-in setup fails the test")]
+fn send(stream: &mut TcpStream, frame: &Frame) {
+    let mut bytes = Vec::new();
+    encode(frame, &mut bytes).unwrap();
+    stream.write_all(&bytes).unwrap();
+}
+
+/// The next frame that is not an event.
+fn next(stream: &mut TcpStream, dec: &mut Decoder) -> super::Result<Frame> {
+    let mut scratch = [0u8; 8192];
+    loop {
+        for frame in read_frames(stream, dec, &mut scratch)? {
+            if !matches!(frame, Frame::Event { .. }) {
+                return Ok(frame);
+            }
+        }
+    }
+}
+
+#[test]
+fn version_3_settings_reach_the_player_and_come_back() {
+    let server = serve();
+    let mut client =
+        RemoteClient::connect_pair(server.local_addr(), "135790", Duration::from_secs(2)).unwrap();
+    assert!(client.has_details());
+    client.command(Command::SetBitPerfect(true)).unwrap();
+    client.command(Command::SetHeadroom(-3.0)).unwrap();
+    client.command(Command::SetFixedVolume(true)).unwrap();
+    client.command(Command::SetSacdArea(crate::SacdArea::Multichannel)).unwrap();
+    let details = client.state().unwrap().details.unwrap();
+    assert!(details.bit_perfect && details.fixed_volume);
+    assert_eq!((details.headroom_db, details.sacd_area.as_str()), (-3.0, "multichannel"));
+    assert_eq!(details.feed.byte_cap, crate::BYTE_CAP as u64);
+}
+
+/// A client released before the details never asks for them and must not see them: it closes
+/// the connection on a field it does not know.
+#[test]
+fn an_older_client_gets_states_without_details() {
+    let server = serve();
+    let mut old = raw(server.local_addr());
+    let mut dec = Decoder::new();
+    send(&mut old, &Frame::Hello { api: 3, token: None });
+    assert_eq!(next(&mut old, &mut dec).unwrap(), Frame::Challenge);
+    send(&mut old, &Frame::Pair { code: "135790".to_owned() });
+    assert!(matches!(next(&mut old, &mut dec).unwrap(), Frame::Paired { .. }));
+    let bare = |frame| matches!(frame, Frame::State { state } if state.details.is_none());
+    assert!(bare(next(&mut old, &mut dec).unwrap()));
+    send(&mut old, &Frame::Cmd { cmd: WireCmd::SetVolume { db: -9.0 } });
+    assert!(bare(next(&mut old, &mut dec).unwrap()));
+
+    // The pushed state is bare too.
+    let mut other =
+        RemoteClient::connect_pair(server.local_addr(), "135790", Duration::from_secs(2)).unwrap();
+    other.command(Command::SetMute(true)).unwrap();
+    let mut scratch = [0u8; 8192];
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        assert!(std::time::Instant::now() < deadline, "no pushed state");
+        let frames = read_frames(&mut old, &mut dec, &mut scratch).unwrap();
+        let muted = frames.into_iter().find_map(|frame| match frame {
+            Frame::Event { event: super::Notice::State { state } } if state.muted => Some(state),
+            _ => None,
+        });
+        if let Some(state) = muted {
+            assert!(state.details.is_none());
+            break;
+        }
+    }
+}
+
+/// A listener released before the details closes the connection on that frame. The client
+/// connects again and works without them.
+#[test]
+fn an_older_listener_still_takes_the_older_commands() {
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let state = || Frame::State { state: super::Snapshot::from_state(&crate::State::default()) };
+    let token = "ab".repeat(32);
+    let issued = token.clone();
+    let old = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut dec = Decoder::new();
+        assert_eq!(next(&mut stream, &mut dec).unwrap(), Frame::Hello { api: 3, token: None });
+        send(&mut stream, &Frame::Challenge);
+        assert!(matches!(next(&mut stream, &mut dec).unwrap(), Frame::Pair { .. }));
+        send(&mut stream, &Frame::Paired { token: issued.clone() });
+        send(&mut stream, &state());
+        assert_eq!(next(&mut stream, &mut dec).unwrap(), Frame::Details);
+        drop(stream);
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut dec = Decoder::new();
+        assert_eq!(next(&mut stream, &mut dec).unwrap(), Frame::Hello { api: 3, token: Some(issued) });
+        send(&mut stream, &state());
+        assert_eq!(next(&mut stream, &mut dec).unwrap(), Frame::Cmd { cmd: WireCmd::Stop });
+        send(&mut stream, &state());
+    });
+    let mut client = RemoteClient::connect_pair(addr, "135790", Duration::from_secs(2)).unwrap();
+    assert!(!client.has_details());
+    assert_eq!(client.token(), token);
+    assert!(matches!(client.command(Command::SetBitPerfect(true)), Err(super::Error::Unsupported)));
+    assert!(matches!(client.state(), Err(super::Error::Unsupported)));
+    assert_eq!(client.command(Command::Stop).unwrap().status, "stopped");
+    old.join().unwrap();
+}

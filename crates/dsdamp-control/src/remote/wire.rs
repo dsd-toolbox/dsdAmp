@@ -5,17 +5,22 @@
 //! not allocate to match a hostile length: it only copies bytes it has already received, and
 //! it rejects the frame before parsing when the header is over the cap.
 
+use super::details::{Details, queue_paths};
 use super::{Error, Result};
 use crate::{
-    Command, EQ_BANDS, EQ_MAX_DB, EQ_MIN_DB, Event, Preset, Repeat, State, Status, VOLUME_MAX_DB,
-    VOLUME_MIN_DB,
+    Command, EQ_BANDS, EQ_MAX_DB, EQ_MIN_DB, Event, HEADROOM_MIN_DB, Preset, Repeat, SacdArea, State, Status,
+    VOLUME_MAX_DB, VOLUME_MIN_DB,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Largest JSON payload, in bytes. A longer header is rejected.
 pub const MAX_FRAME: usize = 262_144;
+/// The `api` a client says hello with: the control API version of the frames as they were first
+/// released. A listener takes this up to its own [`crate::API_VERSION`]. Anything newer than
+/// this version is asked for with [`Frame::Details`], so it does not need another number.
+pub const WIRE_API: u32 = 3;
 /// Queue paths carried in one state. [`Snapshot::queue_total`] is the real length.
 pub const MAX_QUEUE: usize = 256;
 /// Paths in one command.
@@ -24,6 +29,9 @@ pub const MAX_PATHS: usize = 256;
 pub const MAX_PATH: usize = 4_096;
 /// How many complete frames one [`Decoder::push`] returns. The rest stays buffered.
 const MAX_PER_PUSH: usize = 64;
+/// Bytes of JSON the queue may take in one state. The rest of [`MAX_FRAME`] is for the other
+/// fields, so a queue of long paths shortens the list instead of failing the frame.
+const QUEUE_BUDGET: usize = 160 * 1024;
 
 /// One message.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -31,7 +39,7 @@ const MAX_PER_PUSH: usize = 64;
 pub enum Frame {
     /// The client announces the API version and, on a later connection, its secret.
     Hello {
-        /// [`crate::API_VERSION`].
+        /// The oldest control API version the client can use: [`WIRE_API`].
         api: u32,
         /// Present when this client has paired before.
         #[serde(default)]
@@ -69,6 +77,10 @@ pub enum Frame {
         /// The report.
         event: Notice,
     },
+    /// The client can read [`Snapshot::details`]. The listener answers with the state, and sends
+    /// the details in every state from then on. A listener that predates this closes the
+    /// connection.
+    Details,
     /// The client is done.
     Bye,
 }
@@ -124,11 +136,13 @@ pub enum WireCmd {
     /// Volume in decibels.
     SetVolume {
         /// Decibels.
+        #[serde(deserialize_with = "finite_f32")]
         db: f32,
     },
     /// Balance, -1 through 1.
     SetBalance {
         /// -1 left, 0 centre, 1 right.
+        #[serde(deserialize_with = "finite_f32")]
         balance: f32,
     },
     /// Silence. The decibel value is kept.
@@ -158,6 +172,7 @@ pub enum WireCmd {
     /// Equalizer preamp in decibels.
     SetPreamp {
         /// Decibels.
+        #[serde(deserialize_with = "finite_f32")]
         db: f32,
     },
     /// One equalizer band.
@@ -165,6 +180,7 @@ pub enum WireCmd {
         /// Band index, low frequency first.
         band: u8,
         /// Decibels.
+        #[serde(deserialize_with = "finite_f32")]
         db: f32,
     },
     /// A built-in equalizer curve.
@@ -172,6 +188,40 @@ pub enum WireCmd {
         /// `flat`, `rock`, `pop`, `jazz` or `classical`.
         preset: String,
     },
+    /// Bit-perfect mode on or off.
+    SetBitPerfect {
+        /// On when true.
+        on: bool,
+    },
+    /// Headroom on DSP paths, in decibels.
+    SetHeadroom {
+        /// Decibels, -12 through 0.
+        #[serde(deserialize_with = "finite_f32")]
+        db: f32,
+    },
+    /// Fixed volume on or off.
+    SetFixedVolume {
+        /// On when true.
+        on: bool,
+    },
+    /// Which area of a SACD ISO `open` and `enqueue` read.
+    SetSacdArea {
+        /// `stereo` or `multichannel`.
+        area: String,
+    },
+}
+
+impl WireCmd {
+    /// Whether only a listener that answers [`Frame::Details`] knows this command.
+    pub(super) fn needs_details(&self) -> bool {
+        matches!(
+            self,
+            WireCmd::SetBitPerfect { .. }
+                | WireCmd::SetHeadroom { .. }
+                | WireCmd::SetFixedVolume { .. }
+                | WireCmd::SetSacdArea { .. }
+        )
+    }
 }
 
 /// The state a remote front end draws.
@@ -180,7 +230,8 @@ pub enum WireCmd {
 pub struct Snapshot {
     /// `stopped`, `playing` or `paused`.
     pub status: String,
-    /// At most [`MAX_QUEUE`] paths, from the start of the queue.
+    /// At most [`MAX_QUEUE`] paths, from the start of the queue. Fewer when long paths would
+    /// not fit in the frame.
     pub queue: Vec<String>,
     /// How many entries the queue really has.
     pub queue_total: u64,
@@ -191,8 +242,10 @@ pub struct Snapshot {
     /// Played time of the current track, in milliseconds.
     pub position_ms: u64,
     /// Engine volume in decibels.
+    #[serde(deserialize_with = "finite_f32")]
     pub volume_db: f32,
     /// Balance, -1 through 1.
+    #[serde(deserialize_with = "finite_f32")]
     pub balance: f32,
     /// Silence.
     pub muted: bool,
@@ -207,9 +260,14 @@ pub struct Snapshot {
     /// The equalizer is on.
     pub equalizer_on: bool,
     /// Equalizer preamp in decibels.
+    #[serde(deserialize_with = "finite_f32")]
     pub preamp_db: f32,
     /// Ten band gains in decibels, low frequency first.
+    #[serde(deserialize_with = "finite_f32s")]
     pub bands_db: Vec<f32>,
+    /// What [`Frame::Details`] adds. Absent until the client asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Box<Details>>,
 }
 
 /// A report the player pushed.
@@ -243,9 +301,18 @@ pub enum Notice {
 }
 
 impl Snapshot {
-    /// The wire view of `state`. The queue is capped at [`MAX_QUEUE`].
+    /// The wire view of `state` with [`Snapshot::details`]. `clipped_samples` is
+    /// [`crate::Session::clipped_samples`].
+    pub fn detailed(state: &State, clipped_samples: u64) -> Snapshot {
+        let mut snapshot = Snapshot::from_state(state);
+        let details = Details::from_state(state, clipped_samples, snapshot.queue.len());
+        snapshot.details = Some(Box::new(details));
+        snapshot
+    }
+
+    /// The wire view of `state`, without the details. The queue is capped at [`MAX_QUEUE`].
     pub fn from_state(state: &State) -> Snapshot {
-        let queue: Vec<String> = state.queue.iter().take(MAX_QUEUE).map(|p| path_string(p)).collect();
+        let queue = queue_paths(state, MAX_QUEUE, QUEUE_BUDGET);
         Snapshot {
             status: status_name(state.status).to_owned(),
             queue_total: u64::try_from(state.queue.len()).unwrap_or(u64::MAX),
@@ -263,6 +330,7 @@ impl Snapshot {
             equalizer_on: state.equalizer.on,
             preamp_db: finite(state.equalizer.preamp_db, 0.0),
             bands_db: state.equalizer.bands_db.iter().copied().map(|db| finite(db, 0.0)).collect(),
+            details: None,
         }
     }
 }
@@ -384,6 +452,10 @@ pub fn to_command(cmd: WireCmd) -> Result<Command> {
             Command::SetEqBand { band, db: db_of(db, EQ_MIN_DB, EQ_MAX_DB)? }
         }
         WireCmd::SetEqPreset { preset } => Command::SetEqPreset(preset_of(&preset)?),
+        WireCmd::SetBitPerfect { on } => Command::SetBitPerfect(on),
+        WireCmd::SetHeadroom { db } => Command::SetHeadroom(db_of(db, HEADROOM_MIN_DB, 0.0)?),
+        WireCmd::SetFixedVolume { on } => Command::SetFixedVolume(on),
+        WireCmd::SetSacdArea { area } => Command::SetSacdArea(area_of(&area)?),
     })
 }
 
@@ -420,6 +492,11 @@ pub fn from_command(cmd: Command) -> Result<WireCmd> {
         Command::SetPreamp(db) => WireCmd::SetPreamp { db },
         Command::SetEqBand { band, db } => WireCmd::SetEqBand { band, db },
         Command::SetEqPreset(preset) => WireCmd::SetEqPreset { preset: preset_name(preset)?.to_owned() },
+        Command::SetBitPerfect(on) => WireCmd::SetBitPerfect { on },
+        Command::SetHeadroom(db) => WireCmd::SetHeadroom { db },
+        Command::SetFixedVolume(on) => WireCmd::SetFixedVolume { on },
+        Command::SetSacdArea(area) => WireCmd::SetSacdArea { area: area_name(area)?.to_owned() },
+        // A new command is a decision: carry it above, or list it in `NOT_CARRIED` in the tests.
         _ => return Err(Error::Unsupported),
     })
 }
@@ -483,6 +560,22 @@ fn preset_of(name: &str) -> Result<Preset> {
     })
 }
 
+fn area_of(name: &str) -> Result<SacdArea> {
+    Ok(match name {
+        "stereo" => SacdArea::Stereo,
+        "multichannel" => SacdArea::Multichannel,
+        _ => return Err(Error::Malformed),
+    })
+}
+
+fn area_name(area: SacdArea) -> Result<&'static str> {
+    Ok(match area {
+        SacdArea::Stereo => "stereo",
+        SacdArea::Multichannel => "multichannel",
+        _ => return Err(Error::Unsupported),
+    })
+}
+
 fn status_name(status: Status) -> &'static str {
     match status {
         Status::Stopped => "stopped",
@@ -512,15 +605,43 @@ fn preset_name(preset: Preset) -> Result<&'static str> {
     })
 }
 
-fn finite(value: f32, fallback: f32) -> f32 {
+pub(super) fn finite(value: f32, fallback: f32) -> f32 {
     if value.is_finite() { value } else { fallback }
 }
 
-fn path_string(path: &Path) -> String {
+/// A JSON number that fits an `f32`. `1e300` is valid JSON and would become infinity, which
+/// JSON can't write back.
+pub(super) fn finite_f32<'de, D: Deserializer<'de>>(de: D) -> std::result::Result<f32, D::Error> {
+    let value = f32::deserialize(de)?;
+    if value.is_finite() { Ok(value) } else { Err(serde::de::Error::custom("number out of range")) }
+}
+
+fn finite_f32s<'de, D: Deserializer<'de>>(de: D) -> std::result::Result<Vec<f32>, D::Error> {
+    let values = Vec::<f32>::deserialize(de)?;
+    if values.iter().all(|v| v.is_finite()) {
+        Ok(values)
+    } else {
+        Err(serde::de::Error::custom("number out of range"))
+    }
+}
+
+/// At least the bytes `text` takes as a JSON string, quotes and escapes included.
+pub(super) fn json_len(text: &str) -> usize {
+    2 + text
+        .bytes()
+        .map(|b| match b {
+            b'"' | b'\\' => 2,
+            0..=0x1f => 6,
+            _ => 1,
+        })
+        .sum::<usize>()
+}
+
+pub(super) fn path_string(path: &Path) -> String {
     truncate_chars(&path.to_string_lossy(), MAX_PATH)
 }
 
-fn truncate_chars(text: &str, max: usize) -> String {
+pub(super) fn truncate_chars(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_owned();
     }
@@ -532,62 +653,4 @@ fn truncate_chars(text: &str, max: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn roundtrip(frame: &Frame) {
-        let mut buf = Vec::new();
-        encode(frame, &mut buf).unwrap();
-        let got = Decoder::new().push(&buf).unwrap();
-        assert_eq!(got, vec![frame.clone()]);
-        if buf.len() > 3 {
-            let mut split = Decoder::new();
-            assert!(split.push(&buf[..3]).unwrap().is_empty());
-            assert_eq!(split.push(&buf[3..]).unwrap(), vec![frame.clone()]);
-        }
-    }
-
-    #[test]
-    fn commands_and_state_roundtrip() {
-        roundtrip(&Frame::Hello { api: 2, token: None });
-        roundtrip(&Frame::Hello { api: 2, token: Some("ab".repeat(32)) });
-        roundtrip(&Frame::Challenge);
-        roundtrip(&Frame::Pair { code: "135790".to_owned() });
-        roundtrip(&Frame::Cmd { cmd: WireCmd::SetVolume { db: -12.0 } });
-        roundtrip(&Frame::Cmd { cmd: WireCmd::Open { paths: vec!["a.flac".to_owned()] } });
-        roundtrip(&Frame::Bye);
-    }
-
-    #[test]
-    fn a_long_header_is_rejected_without_reading_a_body() {
-        let mut buf = Vec::new();
-        buf.extend_from_slice(&u32::MAX.to_le_bytes());
-        let err = Decoder::new().push(&buf).unwrap_err();
-        assert!(matches!(err, Error::TooLarge));
-    }
-
-    #[test]
-    fn junk_json_is_malformed() {
-        let body = b"{\"op\":\"nope\"}";
-        let mut buf = Vec::new();
-        buf.extend_from_slice(&u32::try_from(body.len()).unwrap().to_le_bytes());
-        buf.extend_from_slice(body);
-        assert!(matches!(Decoder::new().push(&buf).unwrap_err(), Error::Malformed));
-    }
-
-    #[test]
-    fn an_empty_length_is_rejected() {
-        assert!(matches!(Decoder::new().push(&[0, 0, 0, 0]).unwrap_err(), Error::TooLarge));
-    }
-
-    #[test]
-    fn volume_and_repeat_become_commands() {
-        let cmd = to_command(WireCmd::SetVolume { db: -6.5 }).unwrap();
-        assert_eq!(cmd, Command::SetVolume(-6.5));
-        let cmd = to_command(WireCmd::SetRepeat { mode: "all".to_owned() }).unwrap();
-        assert_eq!(cmd, Command::SetRepeat(Repeat::All));
-        assert!(to_command(WireCmd::SetRepeat { mode: "nope".to_owned() }).is_err());
-        assert!(to_command(WireCmd::Open { paths: vec![String::new()] }).is_err());
-        assert!(to_command(WireCmd::SetEqBand { band: 99, db: 0.0 }).is_err());
-    }
-}
+mod tests;

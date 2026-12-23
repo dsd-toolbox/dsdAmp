@@ -221,7 +221,7 @@ directory and what the loopback tests stand in for are
 
 ## Over the network
 
-The same commands travel over TCP. Pairing, the frame layout and what the loopback tests stand
+The same commands and the same state travel over TCP. Pairing, the frame layout and what the loopback tests stand
 in for are [the control transport](control-remote.md). The visualiser stays in-process.
 ## Terminal UI
 

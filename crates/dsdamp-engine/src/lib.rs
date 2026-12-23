@@ -21,6 +21,7 @@
 //! Converted audio is always labelled as converted ([`source::TrackInfo::converted`]); this
 //! path makes no bit-perfect claim.
 
+mod command_name;
 mod decode;
 pub mod error;
 pub mod player;

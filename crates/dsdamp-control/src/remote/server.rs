@@ -3,7 +3,7 @@
 use super::discover::Advertiser;
 use super::io::{read_frames, write_frame};
 use super::pair::Pairing;
-use super::wire::{Frame, Notice, Snapshot, WireCmd, to_command};
+use super::wire::{Frame, Notice, Snapshot, WIRE_API, WireCmd, to_command};
 use super::{Error, Result};
 use crate::{Event, Session};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -59,8 +59,16 @@ impl Hub {
         }
     }
 
-    fn publish(&self, event: &Event) {
-        let Some(notice) = Notice::from_event(event) else { return };
+    fn publish(&self, event: &Event, session: &Mutex<Session>) {
+        let notice = match event {
+            Event::State(state) => {
+                Notice::State { state: Snapshot::detailed(state, lock(session).clipped_samples()) }
+            }
+            other => match Notice::from_event(other) {
+                Some(notice) => notice,
+                None => return,
+            },
+        };
         if let Notice::State { state } = &notice {
             *lock(&self.state) = state.clone();
             self.seq.fetch_add(1, Ordering::SeqCst);
@@ -85,6 +93,17 @@ struct Shared {
     pairing: Pairing,
     hub: Hub,
     active: AtomicUsize,
+}
+
+impl Shared {
+    fn snapshot(&self, detailed: bool) -> Snapshot {
+        let session = lock(&self.session);
+        if detailed {
+            Snapshot::detailed(&session.state(), session.clipped_samples())
+        } else {
+            Snapshot::from_state(&session.state())
+        }
+    }
 }
 
 /// A control listener. Dropping it stops the threads and the advertisement.
@@ -181,7 +200,7 @@ fn fanout(events: Receiver<Event>, shared: Arc<Shared>) {
             break;
         }
         match events.recv_timeout(Duration::from_millis(200)) {
-            Ok(event) => shared.hub.publish(&event),
+            Ok(event) => shared.hub.publish(&event, &shared.session),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -220,6 +239,7 @@ fn spawn_conn(stream: TcpStream, shared: &Arc<Shared>, joins: &Mutex<Vec<JoinHan
             stream,
             dec: super::wire::Decoder::new(),
             authed: false,
+            detailed: false,
             attempts: 0,
             started: std::time::Instant::now(),
             events,
@@ -239,6 +259,8 @@ struct Conn {
     stream: TcpStream,
     dec: super::wire::Decoder,
     authed: bool,
+    /// The client asked for [`Snapshot::details`].
+    detailed: bool,
     attempts: u8,
     started: std::time::Instant,
     events: Receiver<Notice>,
@@ -273,6 +295,11 @@ impl Conn {
         }
         match frame {
             Frame::Cmd { cmd } => self.command(cmd, shared),
+            Frame::Details => {
+                self.detailed = true;
+                self.send(&Frame::State { state: shared.snapshot(true) })?;
+                Ok(false)
+            }
             Frame::Bye => Ok(true),
             _ => self.reject("unexpected"),
         }
@@ -287,7 +314,7 @@ impl Conn {
     }
 
     fn hello(&mut self, api: u32, token: Option<&str>, shared: &Shared) -> Result<bool> {
-        if api != crate::API_VERSION {
+        if !(WIRE_API..=crate::API_VERSION).contains(&api) {
             return self.reject("version");
         }
         if token.is_some_and(|token| shared.pairing.accept_token(token)) {
@@ -317,19 +344,14 @@ impl Conn {
         let seq = shared.hub.seq.load(Ordering::SeqCst);
         lock(&shared.session).send(command)?;
         shared.hub.wait_after(seq, APPLY);
-        let state = {
-            let session = lock(&shared.session);
-            Snapshot::from_state(&session.state())
-        };
-        self.send(&Frame::State { state })?;
+        self.send(&Frame::State { state: shared.snapshot(self.detailed) })?;
         Ok(false)
     }
 
     fn mark_authed(&mut self, shared: &Shared) -> Result<()> {
         while self.events.try_recv().is_ok() {}
         self.authed = true;
-        let state = Snapshot::from_state(&lock(&shared.session).state());
-        self.send(&Frame::State { state })
+        self.send(&Frame::State { state: shared.snapshot(self.detailed) })
     }
 
     fn flush_events(&mut self) -> Result<()> {
@@ -337,7 +359,12 @@ impl Conn {
             while self.events.try_recv().is_ok() {}
             return Ok(());
         }
-        while let Ok(event) = self.events.try_recv() {
+        while let Ok(mut event) = self.events.try_recv() {
+            if let Notice::State { state } = &mut event {
+                if !self.detailed {
+                    state.details = None;
+                }
+            }
             self.send(&Frame::Event { event })?;
         }
         Ok(())
