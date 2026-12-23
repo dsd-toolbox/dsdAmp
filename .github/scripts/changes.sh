@@ -28,8 +28,20 @@ echo "code=$code" >> "$out"
 # Anything that can change what they build with (Cargo.lock, fuzz/, the toolchain pin, the
 # workflows and CI scripts) selects every crate. Other events select none: the long tier covers
 # pushes to main.
+# JSON matrix entries for the crates given, each as {"crate":..,"shard":"i/n"}: netout has ten
+# fuzz targets, so it runs as four parallel shards; the others as one.
+shards() {
+    local c n i sep='' json='['
+    for c in "$@"; do
+        n=1; [[ "$c" == netout ]] && n=4
+        for ((i = 1; i <= n; i++)); do json+="$sep{\"crate\":\"$c\",\"shard\":\"$i/$n\"}"; sep=,; done
+    done
+    echo "$json]"
+}
+
 deep() {
-    local all='["engine","control","netout","net","sink","skin"]'
+    local all
+    all=$(shards engine control netout net sink skin)
     if [[ "${EVENT:-}" != pull_request ]]; then echo "[] false false"; return; fi
     local files
     files=$(git diff --name-only "${BASE_SHA:?}...${HEAD_SHA:?}") || { echo "$all true true"; return; }
@@ -38,9 +50,10 @@ deep() {
     fi
     local crates=() c
     for c in engine control netout net sink skin; do
-        grep -qE "^crates/dsdamp-$c/" <<< "$files" && crates+=("\"$c\"")
+        grep -qE "^crates/dsdamp-$c/" <<< "$files" && crates+=("$c")
     done
-    local json="[$(IFS=,; echo "${crates[*]}")]"
+    local json
+    json=$([[ ${#crates[@]} -gt 0 ]] && shards "${crates[@]}" || echo '[]')
     local miri=false asan=false
     grep -qE '^crates/dsdamp-(sink|engine|control)/' <<< "$files" && miri=true
     grep -qE '^crates/dsdamp-netout/' <<< "$files" && asan=true

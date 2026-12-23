@@ -371,7 +371,7 @@ jobs:
   # the Miri / AddressSanitizer subsets of sanitizers.yml. Not triggered = skipped = passing.
   # Pushes to main run the full long tier (fuzz.yml, sanitizers.yml).
   fuzz-affected:
-    name: fuzz (${{ matrix.crate }})
+    name: fuzz (${{ matrix.crate }} ${{ matrix.shard }})
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.fuzz != '[]'
     runs-on: ubuntu-24.04
@@ -379,7 +379,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: ${{ fromJSON(needs.changes.outputs.fuzz) }}
+        include: ${{ fromJSON(needs.changes.outputs.fuzz) }}  # [{crate, shard}]
     env:
       RUST_NIGHTLY: nightly-2026-11-01  # cargo-fuzz's sanitizers need a nightly
       CARGO_FUZZ_VERSION: 0.13.2
@@ -406,11 +406,12 @@ jobs:
       - name: Affected targets, 60 s each
         env:
           FUZZ_CRATE: ${{ matrix.crate }}
+          FUZZ_SHARD: ${{ matrix.shard }}
         run: .github/scripts/fuzz-smoke.sh 60
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: failure()
         with:
-          name: fuzz-artifacts-${{ matrix.crate }}
+          name: fuzz-artifacts-${{ matrix.crate }}-${{ matrix.shard == '1/1' && 'all' || matrix.shard == '1/4' && 'a' || matrix.shard == '2/4' && 'b' || matrix.shard == '3/4' && 'c' || 'd' }}
           path: fuzz/artifacts/
           retention-days: 30
 
@@ -475,18 +476,31 @@ jobs:
       - name: Network outputs under AddressSanitizer
         run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu --locked -p dsdamp-netout --lib
 
-  # The single required check. Skipped jobs (documentation-only changes, dependency review
-  # outside a pull request, the macOS and Windows stand-in) count as passing; a failed or
-  # cancelled job does not.
+  # Self-test of the verdict script below: a failed job, a cancelled job and a skip with no
+  # reason must all be red.
+  ci-ok-selftest:
+    name: ci-ok self-test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/scripts/ci-ok-test.sh
+
+  # The single required check. It fails closed (.github/scripts/ci-ok.sh): a skipped job passes
+  # only when `changes` succeeded and its explicit output says that job's area was untouched (or
+  # the event is one the job does not run on). Failed, cancelled and unexplained skips are red.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, changelog, lint, test-linux, test-other, test-other-deferred, deny, msrv, zizmor, dependency-review, resampler, fuzz-affected, miri-affected, asan-affected]
+    needs: [changes, changelog, lint, test-linux, test-other, test-other-deferred, deny, msrv, zizmor, dependency-review, resampler, fuzz-affected, miri-affected, asan-affected, ci-ok-selftest]
     runs-on: ubuntu-24.04
     steps:
-      - name: Every job passed or was skipped
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every job passed, or was skipped for a stated reason
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "results: $RESULTS"
-          case " $RESULTS " in *" failure "*|*" cancelled "*) exit 1 ;; esac
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+        run: .github/scripts/ci-ok.sh

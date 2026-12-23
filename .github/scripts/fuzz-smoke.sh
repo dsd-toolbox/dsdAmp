@@ -7,6 +7,7 @@
 #     .github/scripts/fuzz-smoke.sh [SECONDS]
 #
 # FUZZ_CRATE=<crate> (netout, engine, ...) limits the run to the targets that use that crate.
+# FUZZ_SHARD=i/n then runs only the i-th of n slices of those targets.
 # Does nothing (exit 0) when fuzz/ does not exist.
 set -euo pipefail
 
@@ -25,6 +26,15 @@ while read -r t; do
     if [[ -n "${FUZZ_CRATE:-}" ]] && ! grep -q "dsdamp_${FUZZ_CRATE}\b" "fuzz_targets/$t.rs"; then continue; fi
     targets+=("$t")
 done < <(cargo fuzz list)
+# FUZZ_SHARD=i/n keeps every n-th target from the i-th (a crate's targets split across jobs).
+if [[ -n "${FUZZ_SHARD:-}" ]]; then
+    idx=${FUZZ_SHARD%/*}; cnt=${FUZZ_SHARD#*/}
+    kept=()
+    for k in "${!targets[@]}"; do
+        if (( k % cnt == idx - 1 )); then kept+=("${targets[$k]}"); fi
+    done
+    targets=("${kept[@]}")
+fi
 [[ ${#targets[@]} -gt 0 ]] || { echo "::error::cargo fuzz list found no targets"; exit 1; }
 cargo fuzz build -O
 # Seeds made by the crate's own writers (nothing binary is committed).
