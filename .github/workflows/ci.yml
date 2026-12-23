@@ -152,7 +152,7 @@ jobs:
         if: needs.changes.outputs.code == 'true' && matrix.name == 'x86_64-linux'
         run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test -p dsdamp --locked -- --ignored x11_xdnd_drop_reaches_session_queue
 
-  # macOS arm64 and Windows x86_64, on the runners' own rustup.
+  # Windows x86_64 here and macOS arm64 below, on the runners' own rustup.
   # macOS and Windows runners are scarce (the organisation shares about 20 runners, 5 of them
   # macOS), so these tests run once per pull request, in the merge queue, and on main; not on
   # every pull request push. On a pull request the job below reports the same check names as
@@ -166,7 +166,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: aarch64-macos, runner: macos-15}
           - {name: x86_64-windows, runner: windows-2025}
     defaults:
       run:
@@ -201,10 +200,72 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        name: [aarch64-macos, x86_64-windows]
+        name: [x86_64-windows]
     steps:
       - name: Deferred to the merge queue
         run: echo "macOS and Windows tests run in the merge queue and on main, not on pull request pushes."
+
+  # GitHub gives up on a macOS job after about 15 minutes without a runner; its result is then
+  # `abandoned`, not `cancelled` or `failure`, and no step has run. Only that is tried again.
+  # Tests that fail, hang (the step limits make a hang a failure) or are cancelled are not.
+  test-macos-1:
+    needs: changes
+    if: github.event_name != 'pull_request'
+    name: macOS tests, attempt 1
+    runs-on: macos-15
+    defaults: &macos-defaults
+      run:
+        shell: bash
+    steps: &macos-steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_STABLE" --profile minimal
+          rustup default "$RUST_STABLE"
+          rustc -vV
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        with:
+          shared-key: test-macos
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Tests (debug)
+        timeout-minutes: 20
+        run: cargo test --workspace --locked
+      - name: Tests (release)
+        timeout-minutes: 20
+        run: cargo test --workspace --locked --release
+
+  test-macos-2:
+    needs: test-macos-1
+    if: always() && needs.test-macos-1.result == 'abandoned'
+    name: macOS tests, attempt 2
+    runs-on: macos-15
+    defaults: *macos-defaults
+    steps: *macos-steps
+
+  test-macos-3:
+    needs: test-macos-2
+    if: always() && needs.test-macos-2.result == 'abandoned'
+    name: macOS tests, attempt 3
+    runs-on: macos-15
+    defaults: *macos-defaults
+    steps: *macos-steps
+
+  # The macOS verdict, under the required check's name: green only when an attempt passed.
+  test-macos:
+    needs: [test-macos-1, test-macos-2, test-macos-3]
+    if: always()
+    name: tests (aarch64-macos)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: One attempt passed (on a pull request, deferred to the merge queue)
+        env:
+          EVENT: ${{ github.event_name }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "event: $EVENT; attempts: $RESULTS"
+          [[ "$EVENT" == pull_request || " $RESULTS " == *" success "* ]]
 
   deny:
     needs: changes
@@ -490,7 +551,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, changelog, lint, test-linux, test-other, test-other-deferred, deny, msrv, zizmor, dependency-review, resampler, fuzz-affected, miri-affected, asan-affected, ci-ok-selftest]
+    needs: [changes, changelog, lint, test-linux, test-other, test-other-deferred, test-macos, deny, msrv, zizmor, dependency-review, resampler, fuzz-affected, miri-affected, asan-affected, ci-ok-selftest]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
