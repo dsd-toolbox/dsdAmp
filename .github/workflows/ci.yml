@@ -466,7 +466,8 @@ jobs:
         run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu --locked -p dsdamp-netout --lib
 
   # Self-test of the verdict script below: a failed job, a cancelled job and a skip with no
-  # reason must all be red. Also of changes.sh, whose outputs the verdict trusts.
+  # reason must all be red. Also of changes.sh, whose outputs the verdict trusts, and of
+  # fuzz-smoke.sh (no target left out).
   ci-ok-selftest:
     name: ci-ok self-test
     runs-on: ubuntu-24.04
@@ -476,6 +477,7 @@ jobs:
           persist-credentials: false
       - run: .github/scripts/ci-ok-test.sh
       - run: .github/scripts/changes-test.sh
+      - run: .github/scripts/fuzz-smoke-test.sh
 
   # The single required check. It fails closed (.github/scripts/ci-ok.sh): a skipped job passes
   # only when `changes` succeeded and its explicit output says that job's area was untouched (or
