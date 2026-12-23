@@ -189,7 +189,8 @@ balance, shuffle, repeat and the equalizer (on, preamp, bands, presets) all work
 playlist, double-click plays an entry, dragging moves it, Shift and Ctrl select, and Delete or
 the Remove menu removes. Winamp's keys work: Z previous, X play, C pause, V stop, B next, up
 and down for volume, left and right to seek, M to mute. Volume and the equalizer apply to PCM
-output only. Click the visualiser to switch between the spectrum, the oscilloscope and off.
+output only. Click the visualiser to switch between the spectrum, the oscilloscope and off. Click the status
+line to show the last error or long message again; playback errors are also written to stderr.
 The title bar moves the window, and the EQ and PL buttons and the shade buttons open, close
 and roll up the windows. `--skin` loads a classic `.wsz` skin, and `--zoom` sets the
 size (2, Winamp's double size, by default). Playlist text uses a bundled Liberation Sans font

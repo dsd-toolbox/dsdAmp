@@ -17,7 +17,19 @@ use dsdamp_skin::{Frame, Skin, eq_window, main_window, playlist_window};
 /// The marquee's scroll speed, in pixels per second.
 const SCROLL_PX_PER_S: f64 = 28.0;
 
-/// How long a message replaces the title.
+/// The marquee's visible width, in layout pixels (matching `main_window::draw`).
+const MARQUEE_WIDTH: usize = 154;
+
+/// Width of one character cell in the skin font, in layout pixels.
+const MARQUEE_CHAR_W: usize = 5;
+
+/// Padding characters appended by `main_window::draw` when scrolling (`"  ***  "`).
+const MARQUEE_PAD_CHARS: usize = 7;
+
+/// Minimum number of full passes a scrolling status message makes.
+const MESSAGE_PASSES: f64 = 2.0;
+
+/// How long a short message replaces the title.
 const MESSAGE_TIME: Duration = Duration::from_secs(4);
 
 /// Two presses on one playlist row within this time play it.
@@ -138,6 +150,9 @@ pub struct Ui {
     preset: usize,
     marquee: f64,
     message: Option<(String, Duration)>,
+    message_scroll: f64,
+    /// Last error or scrolling status message, replayed when the status line is clicked.
+    last_message: Option<String>,
     /// Time since the windows opened.
     now: Duration,
 }
@@ -172,6 +187,8 @@ impl Ui {
             preset: 0,
             marquee: 0.0,
             message: None,
+            message_scroll: 0.0,
+            last_message: None,
             now: Duration::ZERO,
         }
     }
@@ -250,7 +267,7 @@ impl Ui {
             elapsed: self.position.as_secs_f64(),
             duration: self.duration().map(|d| d.as_secs_f64()),
             title: self.title(),
-            scroll: self.marquee as i32,
+            scroll: if self.message.is_some() { self.message_scroll as i32 } else { self.marquee as i32 },
             message: self.message.as_ref().map(|(m, _)| m.clone()),
             show_remaining: self.show_remaining,
             kbps: track.and_then(|t| t.bit_rate_bps).map(|b| u32::try_from(b / 1000).unwrap_or(u32::MAX)),
@@ -360,8 +377,21 @@ impl Ui {
         }
     }
 
-    /// The core's news.
+    /// The core's news. Failure events are also written to stderr so they reach the journal
+    /// under Flatpak.
     pub fn event(&mut self, event: Event) {
+        self.event_with_log(event, &mut std::io::stderr());
+    }
+
+    /// The core's news, writing any failure log line to `log`.
+    pub fn event_with_log(&mut self, event: Event, log: &mut impl std::io::Write) {
+        if let Some(line) = failure_log(&event) {
+            let _ = writeln!(log, "{line}");
+        }
+        self.handle_event(event);
+    }
+
+    fn handle_event(&mut self, event: Event) {
         match event {
             Event::State(s) => {
                 if s.index != self.state.index {
@@ -374,10 +404,12 @@ impl Ui {
             }
             Event::Position(p) => self.position = p,
             Event::TrackFailed { path, error } => {
-                let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                self.say(format!("CAN'T PLAY {name}: {error}"));
+                let name = path
+                    .file_name()
+                    .map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+                self.say_sticky(format!("CAN'T PLAY {name}: {error}"));
             }
-            Event::OutputLost { error } => self.say(format!("OUTPUT LOST: {error}")),
+            Event::OutputLost { error } => self.say_sticky(format!("OUTPUT LOST: {error}")),
             _ => {}
         }
     }
@@ -406,15 +438,23 @@ impl Ui {
         self.wave = samples.iter().step_by(step).copied().collect();
     }
 
-    /// Time passed: scrolls the title, ages the message and lets the analyzer fall.
-    /// Returns whether to redraw.
+    /// Time passed: scrolls the title or status message, ages short messages and lets the
+    /// analyzer fall. Returns whether to redraw.
     pub fn tick(&mut self, dt: Duration) -> bool {
         self.now += dt;
         let mut redraw = false;
-        if let Some((_, left)) = &mut self.message {
-            *left = left.saturating_sub(dt);
-            if left.is_zero() {
-                self.message = None;
+        if let Some((text, left)) = &mut self.message {
+            if let Some(width) = message_scroll_width(text) {
+                self.message_scroll += dt.as_secs_f64() * SCROLL_PX_PER_S;
+                if self.message_scroll >= width as f64 * MESSAGE_PASSES {
+                    self.message = None;
+                    self.message_scroll = 0.0;
+                }
+            } else {
+                *left = left.saturating_sub(dt);
+                if left.is_zero() {
+                    self.message = None;
+                }
             }
             redraw = true;
         }
@@ -432,8 +472,23 @@ impl Ui {
         redraw
     }
 
-    /// Shows `text` in the title for a few seconds.
+    /// Shows `text` in the title: short messages stay for [`MESSAGE_TIME`], longer ones
+    /// scroll at least two full passes and stay reachable by clicking the status line.
     pub fn say(&mut self, text: String) {
+        let sticky = message_scroll_width(&text).is_some();
+        self.show_message(text, sticky);
+    }
+
+    /// Shows `text` in the title and always keeps it reachable by clicking the status line.
+    fn say_sticky(&mut self, text: String) {
+        self.show_message(text, true);
+    }
+
+    fn show_message(&mut self, text: String, sticky: bool) {
+        if sticky {
+            self.last_message = Some(text.clone());
+        }
+        self.message_scroll = 0.0;
         self.message = Some((text, MESSAGE_TIME));
     }
 
@@ -725,6 +780,14 @@ impl Ui {
                 self.say(format!("REPEAT: {next}"));
                 send(Command::CycleRepeat)
             }
+            Press::Main(M::Marquee) => {
+                let text = self.message.as_ref().map(|(m, _)| m).or(self.last_message.as_ref()).cloned();
+                if let Some(text) = text {
+                    let sticky = self.last_message.as_deref() == Some(text.as_str());
+                    self.show_message(text, sticky);
+                }
+                Vec::new()
+            }
             Press::Main(M::Time) => {
                 self.show_remaining = !self.show_remaining;
                 Vec::new()
@@ -833,6 +896,22 @@ impl Ui {
             vec![Action::Send(Command::Open(files))]
         }
     }
+}
+
+/// Formats a failure event for stderr so it reaches the journal under Flatpak.
+fn failure_log(event: &Event) -> Option<String> {
+    match event {
+        Event::TrackFailed { path, error } => Some(format!("dsdamp: can't play {}: {error}", path.display())),
+        Event::OutputLost { error } => Some(format!("dsdamp: output lost: {error}")),
+        _ => None,
+    }
+}
+
+/// Total scroll width in layout pixels when `text` is wider than the marquee display.
+/// Uppercases first to match `main_window::draw`.
+fn message_scroll_width(text: &str) -> Option<usize> {
+    let chars = text.to_uppercase().chars().count();
+    (chars * MARQUEE_CHAR_W > MARQUEE_WIDTH).then_some((chars + MARQUEE_PAD_CHARS) * MARQUEE_CHAR_W)
 }
 
 /// Slider position (0..1) to engine decibels: an amplitude-squared law, so the middle of
@@ -1099,5 +1178,145 @@ mod tests {
         assert_eq!(view.tracks.len(), 1);
         assert_eq!(view.tracks[0].title, "Soloist - Opening");
         assert_eq!(view.tracks[0].length, "2:05");
+    }
+
+    fn marquee_pixels(ui: &Ui) -> Vec<u32> {
+        let mut f = Frame::new(1, 1);
+        ui.render(&mut f);
+        let mut out = Vec::with_capacity(MARQUEE_WIDTH * 6);
+        for y in 27..33 {
+            for x in 111..(111 + MARQUEE_WIDTH as i32) {
+                out.push(f.get(x, y));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn long_track_failure_scrolls_twice_logs_to_stderr_and_replays_on_click() {
+        let mut ui = ui();
+        let path = std::path::PathBuf::from("/music/album/very-long-track-name.dsf");
+        let error = "unsupported sample rate 45158400 Hz for this output device".to_owned();
+        let expected_msg = format!("CAN'T PLAY very-long-track-name.dsf: {error}");
+        let padded_px = message_scroll_width(&expected_msg).expect("message must scroll");
+
+        let mut log = Vec::new();
+        ui.event_with_log(Event::TrackFailed { path, error }, &mut log);
+        assert_eq!(
+            String::from_utf8(log).expect("utf-8 log"),
+            "dsdamp: can't play /music/album/very-long-track-name.dsf: unsupported sample rate 45158400 Hz for this output device\n"
+        );
+
+        let v = ui.main_view();
+        assert_eq!(v.message.as_deref(), Some(expected_msg.as_str()));
+        assert_eq!(v.scroll, 0);
+        let start_px = marquee_pixels(&ui);
+
+        // Even while stopped, a long status message scrolls through at least two full passes.
+        let mut max_scroll = 0;
+        let mut ticks = 0;
+        let mut reason_px = None;
+        let mut reached_second_pass = false;
+        while ui.main_view().message.is_some() {
+            let s = ui.main_view().scroll;
+            if s > max_scroll {
+                max_scroll = s;
+            }
+            if reason_px.is_none() && s >= MARQUEE_WIDTH as i32 {
+                reason_px = Some(marquee_pixels(&ui));
+            }
+            if s >= padded_px as i32 {
+                reached_second_pass = true;
+            }
+            assert!(ui.tick(Duration::from_millis(40)));
+            ticks += 1;
+            assert!(ticks < 2000, "scrolling message never expired");
+        }
+        assert!(reached_second_pass, "expected second pass past {padded_px} px, max was {max_scroll}");
+        assert!(
+            max_scroll as f64 >= padded_px as f64 * MESSAGE_PASSES - 2.0,
+            "expected at least two passes ({}), got {max_scroll}",
+            padded_px * 2
+        );
+        assert_ne!(start_px, reason_px.expect("marquee never reached error reason"));
+
+        // A short status message must not overwrite the saved long error.
+        click(&mut ui, 180, 95); // Shuffle toggle
+        assert_eq!(ui.main_view().message.as_deref(), Some("SHUFFLE: ON"));
+        ui.tick(MESSAGE_TIME);
+        assert!(ui.main_view().message.is_none());
+
+        // Clicking the status line (marquee box at x 111..265, y 24..36) replays the error.
+        assert!(click(&mut ui, 150, 30).is_empty());
+        assert_eq!(ui.main_view().message.as_deref(), Some(expected_msg.as_str()));
+        assert_eq!(ui.main_view().scroll, 0);
+
+        // Clicking while mid-scroll restarts from the beginning.
+        ui.tick(Duration::from_secs(2));
+        assert!(ui.main_view().scroll > 0);
+        assert!(click(&mut ui, 150, 30).is_empty());
+        assert_eq!(ui.main_view().scroll, 0);
+    }
+
+    #[test]
+    fn output_lost_logs_to_stderr_and_stays_reachable() {
+        let mut ui = ui();
+        let mut log = Vec::new();
+        ui.event_with_log(Event::Position(Duration::from_secs(1)), &mut log);
+        assert!(log.is_empty());
+
+        let error = "audio output device disconnected while streaming PCM".to_owned();
+        ui.event_with_log(Event::OutputLost { error }, &mut log);
+        assert_eq!(
+            String::from_utf8(log).expect("utf-8 log"),
+            "dsdamp: output lost: audio output device disconnected while streaming PCM\n"
+        );
+        assert_eq!(
+            ui.main_view().message.as_deref(),
+            Some("OUTPUT LOST: audio output device disconnected while streaming PCM")
+        );
+
+        ui.tick(Duration::from_secs(60));
+        assert!(ui.main_view().message.is_none());
+        assert!(click(&mut ui, 150, 30).is_empty());
+        assert_eq!(
+            ui.main_view().message.as_deref(),
+            Some("OUTPUT LOST: audio output device disconnected while streaming PCM")
+        );
+    }
+
+    #[test]
+    fn short_failure_stays_for_message_time_and_replays_on_click() {
+        let mut ui = ui();
+        let mut log = Vec::new();
+        ui.event_with_log(Event::TrackFailed { path: "/a/b.dsf".into(), error: "EOF".into() }, &mut log);
+        assert_eq!(String::from_utf8(log).expect("utf-8 log"), "dsdamp: can't play /a/b.dsf: EOF\n");
+        assert_eq!(ui.main_view().message.as_deref(), Some("CAN'T PLAY b.dsf: EOF"));
+        ui.tick(Duration::from_secs(2));
+        assert_eq!(ui.main_view().scroll, 0);
+        assert!(ui.main_view().message.is_some());
+        ui.tick(Duration::from_secs(2));
+        assert!(ui.main_view().message.is_none());
+        assert!(click(&mut ui, 150, 30).is_empty());
+        assert_eq!(ui.main_view().message.as_deref(), Some("CAN'T PLAY b.dsf: EOF"));
+    }
+
+    #[test]
+    fn status_message_does_not_disturb_title_marquee() {
+        let mut ui = ui();
+        ui.event(Event::State(playing(1)));
+        ui.tick(Duration::from_secs(2));
+        let before = ui.main_view().scroll;
+        assert!(before > 0);
+
+        ui.say("CAN'T PLAY long-track.dsf: unsupported audio format for device".into());
+        assert_eq!(ui.main_view().scroll, 0);
+        ui.tick(Duration::from_secs(1));
+        let msg_scroll = ui.main_view().scroll;
+        assert!(msg_scroll > 0 && msg_scroll < before);
+
+        ui.tick(Duration::from_secs(60));
+        assert!(ui.main_view().message.is_none());
+        assert!(ui.main_view().scroll > before);
     }
 }
