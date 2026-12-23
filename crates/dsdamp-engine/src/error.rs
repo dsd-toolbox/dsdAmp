@@ -13,6 +13,9 @@ pub enum Error {
     /// dsd-upsample refused the conversion, or a conversion thread stopped.
     #[error("upsample: {0}")]
     Upsample(String),
+    /// A conversion profile holds a value the conversion does not take, or can't be saved.
+    #[error("conversion profile: {0}")]
+    Profile(String),
     /// The read-ahead reader failed or stopped.
     #[error("read-ahead: {0}")]
     Feed(String),

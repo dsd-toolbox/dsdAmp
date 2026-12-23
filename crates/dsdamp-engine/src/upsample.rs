@@ -2,11 +2,15 @@
 //!
 //! Playback does not call this. Each channel runs on its own thread, because the
 //! published [`dsd_upsample::Stream`] ignores `Options::threads` and allocates on
-//! every push. The sink thread never converts. Dither and room correction stay
-//! off: with both off, one mono stream per channel matches one multi-channel
-//! stream byte for byte. A volume of 0 dB does not add gain; the library's
-//! default of −6 dB stays, which is the start-up cap. A negative volume
-//! attenuates before the modulator, down to the engine floor of −80 dB.
+//! every push. The sink thread never converts. One mono stream per channel gives the
+//! same bytes as one multi-channel stream, with two exceptions, which run as one stream
+//! on one thread: dither, whose generator is seeded by the channel's index, and a room
+//! filter whose channels peak at different times, because a mono stream would remove
+//! each channel's own delay instead of the common one.
+//!
+//! What is converted how is a [`ConversionProfile`]. A volume of 0 dB does not add gain;
+//! the profile's gain stays, by default the library's −6 dB. A negative volume attenuates
+//! before the modulator, down to the engine floor of −80 dB.
 //!
 //! The consumer counts the DSD bytes and drops them. That stands in for a DAC.
 //! A real DAC adds bit order, channel mapping and the USB path. This is not a
@@ -16,10 +20,14 @@
 
 use crate::error::{Error, Result};
 use crate::player::{VOLUME_MAX_DB, VOLUME_MIN_DB};
-use dsd_upsample::{DEFAULT_GAIN_DB, InputFormat, Options, Output, Stream};
+use crate::profile::{ConversionProfile, DEFAULT_PROFILE_GAIN_DB};
+use crate::room::RoomFilter;
+use dsd_upsample::modulator::Counters;
+use dsd_upsample::{InputFormat, Options, Room, Stream};
 use dsd2pcm::Input;
 use dsd2pcm::io::{DsdRead, PcmRead};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -30,6 +38,10 @@ const CHUNK: usize = 2048;
 const QUEUE: usize = 2;
 /// Slack for the first chunk, so process start is not an underrun.
 const FIRST_SLACK: Duration = Duration::from_secs(1);
+/// Lowest gain dsd-upsample takes, in decibels.
+const LIBRARY_GAIN_MIN_DB: f64 = -120.0;
+/// The rate of the PCM that dsd-upsample makes from DSD input, in Hz.
+const DSD_FRONT_RATE: u32 = 352_800;
 
 /// DSD output rates this conversion offers. DSD64 output is not one of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +58,9 @@ pub enum DsdRate {
 }
 
 impl DsdRate {
+    /// Every rate, lowest first.
+    pub const ALL: [DsdRate; 4] = [DsdRate::Dsd128, DsdRate::Dsd256, DsdRate::Dsd512, DsdRate::Dsd1024];
+
     /// `128`, `256`, `512` or `1024`.
     pub fn multiplier(self) -> u32 {
         match self {
@@ -80,7 +95,8 @@ impl std::fmt::Display for DsdRate {
 }
 
 /// What a conversion counted. The bytes themselves were dropped.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ConvertStats {
     /// The requested DSD rate.
     pub rate: DsdRate,
@@ -93,19 +109,52 @@ pub struct ConvertStats {
     /// Chunks whose wait ran longer than the audio they hold.
     /// The first chunk may take up to one second.
     pub underruns: u64,
+    /// Samples limited before the modulator, summed over channels. The signal was louder than
+    /// the profile's input limit.
+    pub limited: u64,
+    /// Samples in which the modulator clipped its own state, summed over channels.
+    pub clipped: u64,
+    /// Modulator restarts after lasting overload, summed over channels.
+    pub resets: u64,
+    /// The gain of the room filter, when there was one.
+    pub room: Option<RoomHeadroom>,
 }
 
-/// Library gain for an engine volume, in dB.
+/// What a room filter's gain asks of a profile.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RoomHeadroom {
+    /// The filter's largest gain at any frequency, in decibels.
+    pub peak_gain_db: f64,
+    /// The [`ConversionProfile::gain_db`] that leaves a filtered signal the headroom the
+    /// profile's own gain leaves without the filter. The profile's own when the filter does not
+    /// amplify, and never below what a profile takes.
+    pub suggested_gain_db: f64,
+}
+
+impl RoomHeadroom {
+    fn new(peak_gain_db: f64, profile: &ConversionProfile) -> RoomHeadroom {
+        let suggested = profile.gain_db - peak_gain_db.max(0.0);
+        RoomHeadroom { peak_gain_db, suggested_gain_db: suggested.max(crate::profile::GAIN_MIN_DB) }
+    }
+}
+
+/// Library gain for an engine volume at the default profile's gain, in dB.
 ///
-/// A non-finite volume, or one at or above 0 dB, leaves [`DEFAULT_GAIN_DB`].
+/// A non-finite volume, or one at or above 0 dB, leaves [`dsd_upsample::DEFAULT_GAIN_DB`].
 /// The engine does not boost past the library's start-up cap. A negative
 /// volume is added to that cap and clamped at [`VOLUME_MIN_DB`].
 pub fn modulator_gain_db(volume_db: f64) -> f64 {
+    attenuated(DEFAULT_PROFILE_GAIN_DB, volume_db)
+}
+
+/// `gain_db` turned down by a volume. The volume never turns it up.
+fn attenuated(gain_db: f64, volume_db: f64) -> f64 {
     let floor = f64::from(VOLUME_MIN_DB);
     if !volume_db.is_finite() || volume_db >= f64::from(VOLUME_MAX_DB) {
-        DEFAULT_GAIN_DB
+        gain_db
     } else {
-        DEFAULT_GAIN_DB + volume_db.max(floor)
+        (gain_db + volume_db.max(floor)).max(LIBRARY_GAIN_MIN_DB)
     }
 }
 
@@ -122,28 +171,65 @@ pub fn chunk_is_late(waited: Duration, audio: Duration, primed: bool) -> bool {
     waited > limit
 }
 
-/// Converts `path` to `rate` and drops the DSD bytes after counting them.
+/// Converts `path` to `rate` with the default choices and drops the DSD bytes after counting
+/// them. [`convert_file_with`] takes the choices.
+pub fn convert_file(path: &Path, rate: DsdRate, volume_db: f64) -> Result<ConvertStats> {
+    convert_file_with(path, &ConversionProfile::new("", rate), volume_db)
+}
+
+/// Converts `path` as `profile` says and drops the DSD bytes after counting them.
 ///
 /// The count stands in for a DAC. A real DAC adds bit order, channel mapping
 /// and the USB path. A seek or a volume change is another call: the published
 /// stream has no reset, so the previous stream is dropped.
-pub fn convert_file(path: &Path, rate: DsdRate, volume_db: f64) -> Result<ConvertStats> {
-    let opts = options(rate, volume_db)?;
-    match dsd2pcm::open_input(path)? {
-        Input::Pcm(reader) => convert_pcm(reader, rate, opts),
-        Input::Dsd(reader) => convert_dsd(reader, rate, opts),
-    }
+pub fn convert_file_with(path: &Path, profile: &ConversionProfile, volume_db: f64) -> Result<ConvertStats> {
+    convert(path, profile, volume_db, false).map(|(stats, _)| stats)
 }
 
-fn options(rate: DsdRate, volume_db: f64) -> Result<Options> {
-    let mut opts = Options::new(Output::Dsd { mult: rate.multiplier() });
-    opts.gain_db = modulator_gain_db(volume_db);
-    opts.dither = false;
-    opts.room = None;
-    opts.threads = false;
-    opts.salvage = false;
-    opts.validate().map_err(up_err)?;
-    Ok(opts)
+/// The conversion. With `keep`, also its bytes, per channel.
+fn convert(
+    path: &Path,
+    profile: &ConversionProfile,
+    volume_db: f64,
+    keep: bool,
+) -> Result<(ConvertStats, Vec<Vec<u8>>)> {
+    let mut opts = profile.options(attenuated(profile.gain_db, volume_db))?;
+    let filter = profile.room.as_deref().map(RoomFilter::open).transpose()?;
+    let (done, channels) = match dsd2pcm::open_input(path)? {
+        Input::Pcm(reader) => {
+            let info = reader.info();
+            let fmt = pcm_format(info.sample_rate)?;
+            opts.room = filter.as_ref().map(|f| f.for_conversion(info.sample_rate)).transpose()?;
+            (convert_pcm(reader, spawn_workers(info.channels, fmt, &opts, keep)?)?, info.channels)
+        }
+        Input::Dsd(reader) => {
+            let info = reader.info();
+            let fmt = dsd_format(info.sample_rate)?;
+            opts.room = filter.as_ref().map(|f| f.for_conversion(DSD_FRONT_RATE)).transpose()?;
+            (convert_dsd(reader, spawn_workers(info.channels, fmt, &opts, keep)?)?, info.channels)
+        }
+    };
+    let mut stats = ConvertStats {
+        rate: profile.rate,
+        out_rate_hz: profile.rate.hz(),
+        channels,
+        bytes: 0,
+        underruns: 0,
+        limited: 0,
+        clipped: 0,
+        resets: 0,
+        room: filter.map(|f| RoomHeadroom::new(f.peak_gain_db(), profile)),
+    };
+    let mut kept = Vec::new();
+    for worker in done {
+        stats.bytes += worker.bytes;
+        stats.underruns += worker.underruns;
+        stats.limited += worker.counters.limited;
+        stats.clipped += worker.counters.clipped;
+        stats.resets += worker.counters.resets;
+        kept.extend(worker.kept);
+    }
+    Ok((stats, kept))
 }
 
 fn up_err(err: dsd_upsample::Error) -> Error {
@@ -170,102 +256,85 @@ fn audio_of(samples: u64, rate: u32) -> Duration {
     Duration::from_secs_f64(samples as f64 / f64::from(rate.max(1)))
 }
 
-fn add_bytes(total: &mut u64, out: &[Vec<u8>]) {
-    for ch in out {
-        *total += ch.len() as u64;
-    }
-}
-
+/// One chunk for a worker: the samples or bytes of each of its channels.
 enum Piece {
-    Pcm(Vec<f64>),
-    Dsd(Vec<u8>),
+    Pcm(Vec<Vec<f64>>),
+    Dsd(Vec<Vec<u8>>),
     End { samples: u64, exact: bool },
 }
 
+#[derive(Default)]
 struct WorkerStat {
     bytes: u64,
     underruns: u64,
+    counters: Counters,
+    /// The bytes per channel, when they are kept.
+    kept: Vec<Vec<u8>>,
+}
+
+impl WorkerStat {
+    fn take(&mut self, out: &[Vec<u8>]) {
+        self.bytes += out.iter().map(|ch| ch.len() as u64).sum::<u64>();
+        for (kept, ch) in self.kept.iter_mut().zip(out) {
+            kept.extend_from_slice(ch);
+        }
+    }
 }
 
 type WorkerJoin = JoinHandle<std::result::Result<WorkerStat, String>>;
 
-fn convert_pcm(mut reader: Box<dyn PcmRead + Send>, rate: DsdRate, opts: Options) -> Result<ConvertStats> {
-    let info = reader.info();
-    let fmt = pcm_format(info.sample_rate)?;
-    let (txs, joins) = spawn_workers(info.channels, fmt, &opts)?;
-    let mut bufs = vec![Vec::new(); info.channels as usize];
+/// A conversion thread and the channels it converts, taken in order.
+struct Worker {
+    tx: SyncSender<Piece>,
+    channels: usize,
+    join: WorkerJoin,
+}
+
+fn convert_pcm(mut reader: Box<dyn PcmRead + Send>, workers: Vec<Worker>) -> Result<Vec<WorkerStat>> {
+    let mut bufs = vec![Vec::new(); usize::from(reader.info().channels)];
     let mut frames = 0u64;
-    let read = read_pcm(&mut *reader, &txs, &mut bufs, &mut frames);
-    if let Err(err) = read {
-        return Err(stop(txs, joins, err));
-    }
-    finish(txs, joins, frames, false, rate, info.channels)
-}
-
-fn read_pcm(
-    reader: &mut dyn PcmRead,
-    txs: &[SyncSender<Piece>],
-    bufs: &mut [Vec<f64>],
-    frames: &mut u64,
-) -> Result<()> {
     loop {
-        for buf in bufs.iter_mut() {
-            buf.clear();
+        bufs.iter_mut().for_each(Vec::clear);
+        let sent = match reader.read_frames(CHUNK, &mut bufs) {
+            Ok(0) => return finish(workers, frames, false),
+            Ok(n) => {
+                frames += n as u64;
+                send(&workers, &mut bufs, Piece::Pcm)
+            }
+            Err(e) => Err(e.into()),
+        };
+        if let Err(e) = sent {
+            return Err(stop(workers, e));
         }
-        let n = reader.read_frames(CHUNK, bufs)?;
-        if n == 0 {
-            return Ok(());
-        }
-        *frames += n as u64;
-        send_pcm(txs, bufs)?;
     }
 }
 
-fn send_pcm(txs: &[SyncSender<Piece>], bufs: &mut [Vec<f64>]) -> Result<()> {
-    for (tx, buf) in txs.iter().zip(bufs.iter_mut()) {
-        let piece = Piece::Pcm(std::mem::take(buf));
-        tx.send(piece).map_err(|_| Error::Upsample("a conversion thread stopped".to_owned()))?;
-    }
-    Ok(())
-}
-
-fn convert_dsd(mut reader: Box<dyn DsdRead + Send>, rate: DsdRate, opts: Options) -> Result<ConvertStats> {
+fn convert_dsd(mut reader: Box<dyn DsdRead + Send>, workers: Vec<Worker>) -> Result<Vec<WorkerStat>> {
     let info = reader.info();
-    let fmt = dsd_format(info.sample_rate)?;
-    let (txs, joins) = spawn_workers(info.channels, fmt, &opts)?;
-    let mut bufs = vec![Vec::new(); info.channels as usize];
+    let mut bufs = vec![Vec::new(); usize::from(info.channels)];
     let mut pushed = 0u64;
-    let read = read_dsd(&mut *reader, &txs, &mut bufs, &mut pushed);
-    if let Err(err) = read {
-        return Err(stop(txs, joins, err));
-    }
-    let samples = finish_samples(pushed, info.samples);
-    finish(txs, joins, samples, true, rate, info.channels)
-}
-
-fn read_dsd(
-    reader: &mut dyn DsdRead,
-    txs: &[SyncSender<Piece>],
-    bufs: &mut [Vec<u8>],
-    pushed: &mut u64,
-) -> Result<()> {
     loop {
-        for buf in bufs.iter_mut() {
-            buf.clear();
+        bufs.iter_mut().for_each(Vec::clear);
+        let sent = match reader.read_bytes(CHUNK, &mut bufs) {
+            Ok(0) => return finish(workers, finish_samples(pushed, info.samples), true),
+            Ok(n) => {
+                pushed += (n as u64).saturating_mul(8);
+                send(&workers, &mut bufs, Piece::Dsd)
+            }
+            Err(e) => Err(e.into()),
+        };
+        if let Err(e) = sent {
+            return Err(stop(workers, e));
         }
-        let n = reader.read_bytes(CHUNK, bufs)?;
-        if n == 0 {
-            return Ok(());
-        }
-        *pushed += (n as u64).saturating_mul(8);
-        send_dsd(txs, bufs)?;
     }
 }
 
-fn send_dsd(txs: &[SyncSender<Piece>], bufs: &mut [Vec<u8>]) -> Result<()> {
-    for (tx, buf) in txs.iter().zip(bufs.iter_mut()) {
-        let piece = Piece::Dsd(std::mem::take(buf));
-        tx.send(piece).map_err(|_| Error::Upsample("a conversion thread stopped".to_owned()))?;
+/// Hands each worker the buffers of its channels.
+fn send<T>(workers: &[Worker], bufs: &mut [Vec<T>], piece: fn(Vec<Vec<T>>) -> Piece) -> Result<()> {
+    let mut bufs = bufs.iter_mut().map(std::mem::take);
+    for worker in workers {
+        let own: Vec<Vec<T>> = bufs.by_ref().take(worker.channels).collect();
+        worker.tx.send(piece(own)).map_err(|_| Error::Upsample("a conversion thread stopped".to_owned()))?;
     }
     Ok(())
 }
@@ -276,61 +345,74 @@ fn finish_samples(pushed: u64, declared: u64) -> u64 {
     if declared <= pushed && declared > pushed.saturating_sub(8) { declared } else { pushed }
 }
 
-fn finish(
-    txs: Vec<SyncSender<Piece>>,
-    joins: Vec<WorkerJoin>,
-    samples: u64,
-    exact: bool,
-    rate: DsdRate,
-    channels: u16,
-) -> Result<ConvertStats> {
-    for tx in txs {
-        let end = Piece::End { samples, exact };
-        if tx.send(end).is_err() {
+fn finish(workers: Vec<Worker>, samples: u64, exact: bool) -> Result<Vec<WorkerStat>> {
+    for worker in &workers {
+        if worker.tx.send(Piece::End { samples, exact }).is_err() {
             break;
         }
     }
-    let workers = join_workers(joins)?;
-    let bytes = workers.iter().map(|w| w.bytes).sum();
-    let underruns = workers.iter().map(|w| w.underruns).sum();
-    Ok(ConvertStats { rate, out_rate_hz: rate.hz(), channels, bytes, underruns })
+    join_workers(workers)
 }
 
-fn stop(txs: Vec<SyncSender<Piece>>, joins: Vec<WorkerJoin>, fallback: Error) -> Error {
-    drop(txs);
-    match join_workers(joins) {
+fn stop(workers: Vec<Worker>, fallback: Error) -> Error {
+    match join_workers(workers) {
         Err(Error::Upsample(msg)) if msg != "conversion stopped before the end" => Error::Upsample(msg),
         _ => fallback,
     }
 }
 
-fn spawn_workers(
-    channels: u16,
-    fmt: InputFormat,
-    opts: &Options,
-) -> Result<(Vec<SyncSender<Piece>>, Vec<WorkerJoin>)> {
+/// How the channels are divided over streams that together give the bytes of one stream with
+/// all channels: how many channels each takes, and its options.
+fn split(channels: u16, opts: &Options) -> Result<Vec<(u16, Options)>> {
+    let whole = || Ok(vec![(channels, opts.clone())]);
+    if channels <= 1 || opts.dither {
+        return whole();
+    }
+    let Some(room) = &opts.room else { return Ok(vec![(1, opts.clone()); usize::from(channels)]) };
+    if room.channels() == 1 {
+        return Ok(vec![(1, opts.clone()); usize::from(channels)]);
+    }
+    if room.channels() != usize::from(channels) {
+        // One stream, which refuses it and says why.
+        return whole();
+    }
+    let mut parts = Vec::with_capacity(usize::from(channels));
+    for channel in 0..usize::from(channels) {
+        // A channel that is all zeros can't stand alone; the filter as a whole can hold one.
+        let Ok(own) = Room::new(room.rate(), vec![room.taps(channel).to_vec()]) else { return whole() };
+        if own.delay() != room.delay() {
+            return whole();
+        }
+        let mut opts = opts.clone();
+        opts.room = Some(Arc::new(own));
+        parts.push((1, opts));
+    }
+    Ok(parts)
+}
+
+fn spawn_workers(channels: u16, fmt: InputFormat, opts: &Options, keep: bool) -> Result<Vec<Worker>> {
     if channels == 0 {
         return Err(Error::Unsupported("the file has no channels".to_owned()));
     }
-    let mut txs = Vec::with_capacity(usize::from(channels));
-    let mut joins = Vec::with_capacity(usize::from(channels));
-    for i in 0..channels {
+    let mut workers = Vec::with_capacity(usize::from(channels));
+    for (i, (channels, opts)) in split(channels, opts)?.into_iter().enumerate() {
+        // Here, so that a setting that does not fit is reported before any thread runs.
+        let stream = Stream::new(fmt, channels, &opts).map_err(up_err)?;
         let (tx, rx) = sync_channel(QUEUE);
-        let opts = opts.clone();
-        let name = format!("dsdamp-up-{i}");
-        let handle = std::thread::Builder::new()
-            .name(name)
-            .spawn(move || run_worker(fmt, opts, rx))
+        let join = std::thread::Builder::new()
+            .name(format!("dsdamp-up-{i}"))
+            .spawn(move || run_worker(stream, fmt.rate(), keep, rx))
             .map_err(|err| Error::Upsample(format!("could not start a conversion thread: {err}")))?;
-        txs.push(tx);
-        joins.push(handle);
+        workers.push(Worker { tx, channels: usize::from(channels), join });
     }
-    Ok((txs, joins))
+    Ok(workers)
 }
 
-fn join_workers(joins: Vec<WorkerJoin>) -> Result<Vec<WorkerStat>> {
-    let mut stats = Vec::with_capacity(joins.len());
+fn join_workers(workers: Vec<Worker>) -> Result<Vec<WorkerStat>> {
+    let mut stats = Vec::with_capacity(workers.len());
     let mut error = None;
+    // Every sender goes first: a worker that was not told the end stops when its sender does.
+    let joins: Vec<WorkerJoin> = workers.into_iter().map(|w| w.join).collect();
     for join in joins {
         match join.join() {
             Ok(Ok(stat)) => stats.push(stat),
@@ -345,88 +427,64 @@ fn join_workers(joins: Vec<WorkerJoin>) -> Result<Vec<WorkerStat>> {
 }
 
 fn run_worker(
-    fmt: InputFormat,
-    opts: Options,
+    mut stream: Stream,
+    in_rate: u32,
+    keep: bool,
     rx: Receiver<Piece>,
 ) -> std::result::Result<WorkerStat, String> {
-    let mut stream = Stream::new(fmt, 1, &opts).map_err(|err| err.to_string())?;
-    let mut bytes = 0u64;
-    let mut underruns = 0u64;
+    let mut stat = WorkerStat::default();
+    if keep {
+        stat.kept = vec![Vec::new(); stream.channels()];
+    }
     let mut primed = false;
-    let mut finished = false;
-    let in_rate = fmt.rate();
     while let Ok(piece) = rx.recv() {
-        match piece {
+        let started = Instant::now();
+        let mut emit = |out: &[Vec<u8>]| {
+            stat.take(out);
+            Ok(())
+        };
+        let samples = match piece {
             Piece::End { samples, exact } => {
-                end_stream(&mut stream, samples, exact, &mut bytes)?;
-                finished = true;
-                break;
-            }
-            Piece::Pcm(samples) => {
-                let audio = audio_of(samples.len() as u64, in_rate);
-                let started = Instant::now();
-                stream
-                    .push_pcm(&[&samples], &mut |out| {
-                        add_bytes(&mut bytes, out);
-                        Ok(())
-                    })
-                    .map_err(|err| err.to_string())?;
-                if chunk_is_late(started.elapsed(), audio, primed) {
-                    underruns += 1;
+                let ended =
+                    if exact { stream.finish_exact(samples, &mut emit) } else { stream.finish(&mut emit) };
+                ended.map_err(|err| err.to_string())?;
+                for channel in stream.counters() {
+                    stat.counters.add(&channel);
                 }
-                primed = true;
+                return Ok(stat);
+            }
+            Piece::Pcm(data) => {
+                let chans: Vec<&[f64]> = data.iter().map(Vec::as_slice).collect();
+                stream.push_pcm(&chans, &mut emit).map_err(|err| err.to_string())?;
+                data.first().map_or(0, Vec::len) as u64
             }
             Piece::Dsd(data) => {
-                let audio = audio_of((data.len() as u64).saturating_mul(8), in_rate);
-                let started = Instant::now();
-                stream
-                    .push_dsd(&[&data], &mut |out| {
-                        add_bytes(&mut bytes, out);
-                        Ok(())
-                    })
-                    .map_err(|err| err.to_string())?;
-                if chunk_is_late(started.elapsed(), audio, primed) {
-                    underruns += 1;
-                }
-                primed = true;
+                let chans: Vec<&[u8]> = data.iter().map(Vec::as_slice).collect();
+                stream.push_dsd(&chans, &mut emit).map_err(|err| err.to_string())?;
+                (data.first().map_or(0, Vec::len) as u64).saturating_mul(8)
             }
+        };
+        if chunk_is_late(started.elapsed(), audio_of(samples, in_rate), primed) {
+            stat.underruns += 1;
         }
+        primed = true;
     }
-    if finished {
-        Ok(WorkerStat { bytes, underruns })
-    } else {
-        Err("conversion stopped before the end".to_owned())
-    }
-}
-
-fn end_stream(
-    stream: &mut Stream,
-    samples: u64,
-    exact: bool,
-    bytes: &mut u64,
-) -> std::result::Result<(), String> {
-    let mut emit = |out: &[Vec<u8>]| {
-        add_bytes(bytes, out);
-        Ok(())
-    };
-    if exact {
-        stream.finish_exact(samples, &mut emit).map_err(|err| err.to_string())?;
-    } else {
-        stream.finish(&mut emit).map_err(|err| err.to_string())?;
-    }
-    Ok(())
+    Err("conversion stopped before the end".to_owned())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CHUNK, DsdRate, chunk_is_late, convert_file, modulator_gain_db};
-    use dsd_upsample::{DEFAULT_GAIN_DB, InputFormat, Stream};
+    use super::{CHUNK, ConversionProfile, DsdRate, chunk_is_late, convert, convert_file, modulator_gain_db};
+    use super::{Input, split};
+    use crate::profile::ConversionFilter;
+    use crate::room::RoomFilter;
+    use dsd_upsample::{DEFAULT_GAIN_DB, InputFormat, Options, Output, Stream};
     use dsd2pcm::dsf::DsfWriter;
     use dsd2pcm::io::DsdWrite as _;
     use dsd2pcm::wav::{WavFormat, WavWriter};
     use std::fs::File;
     use std::io::BufWriter;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     fn scratch(name: &str) -> PathBuf {
@@ -458,6 +516,61 @@ mod tests {
         let mut w = DsfWriter::new(BufWriter::new(File::create(path).unwrap()), 2, 2_822_400, None).unwrap();
         w.write_bytes(&[left, right]).unwrap();
         w.finish(samples).unwrap();
+    }
+
+    /// The options `convert_file` used before there were profiles.
+    fn defaults(rate: DsdRate, volume_db: f64) -> Options {
+        let mut opts = Options::new(Output::Dsd { mult: rate.multiplier() });
+        opts.gain_db = modulator_gain_db(volume_db);
+        opts.dither = false;
+        opts.room = None;
+        opts.threads = false;
+        opts.salvage = false;
+        opts
+    }
+
+    /// A stereo impulse response at 44.1 kHz whose channels peak at these taps.
+    fn write_room(path: &PathBuf, peaks: [usize; 2], gain: f32) {
+        let mut raw = Vec::new();
+        for i in 0..64usize {
+            for (channel, peak) in peaks.into_iter().enumerate() {
+                let tail = 0.1 / (1.0 + i as f32 + channel as f32);
+                let tap = if i == peak { gain } else { tail };
+                raw.extend_from_slice(&tap.to_le_bytes());
+            }
+        }
+        let out = BufWriter::new(File::create(path).unwrap());
+        let mut w = WavWriter::new(out, WavFormat::F32, 2, 44_100).unwrap();
+        w.write_raw(&raw).unwrap();
+        w.finish().unwrap();
+    }
+
+    /// The whole of `path` through one stream with all channels.
+    fn one_stream(path: &Path, opts: &Options) -> Vec<Vec<u8>> {
+        match dsd2pcm::open_input(path).unwrap() {
+            Input::Pcm(mut reader) => {
+                let mut bufs = vec![Vec::new(); 2];
+                while reader.read_frames(CHUNK, &mut bufs).unwrap() > 0 {}
+                render_pcm(&[&bufs[0], &bufs[1]], 2, opts)
+            }
+            Input::Dsd(mut reader) => {
+                let info = reader.info();
+                let mut bufs = vec![Vec::new(); 2];
+                while reader.read_bytes(CHUNK, &mut bufs).unwrap() > 0 {}
+                let fmt = InputFormat::Dsd { rate: info.sample_rate };
+                let mut stream = Stream::new(fmt, 2, opts).unwrap();
+                let mut out = vec![Vec::new(); 2];
+                let mut emit = |got: &[Vec<u8>]| {
+                    for (dst, src) in out.iter_mut().zip(got) {
+                        dst.extend_from_slice(src);
+                    }
+                    Ok(())
+                };
+                stream.push_dsd(&[&bufs[0], &bufs[1]], &mut emit).unwrap();
+                stream.finish_exact(info.samples, &mut emit).unwrap();
+                out
+            }
+        }
     }
 
     fn render_pcm(chans: &[&[f64]], channels: u16, opts: &dsd_upsample::Options) -> Vec<Vec<u8>> {
@@ -514,7 +627,7 @@ mod tests {
         let n = 256;
         let left: Vec<f64> = (0..n).map(|i| 0.2 * (i as f64 / 20.0).sin()).collect();
         let right: Vec<f64> = (0..n).map(|i| 0.1 * (i as f64 / 13.0).sin()).collect();
-        let opts = super::options(DsdRate::Dsd128, 0.0).unwrap();
+        let opts = defaults(DsdRate::Dsd128, 0.0);
         let multi = render_pcm(&[&left, &right], 2, &opts);
         let split = vec![render_pcm_split(&left, &opts), render_pcm_split(&right, &opts)];
         assert_eq!(multi, split);
@@ -522,8 +635,8 @@ mod tests {
         let rebuilt = render_pcm(&[&left[80..], &right[80..]], 2, &opts);
         assert_eq!(again, rebuilt);
         assert_ne!(again, multi);
-        let louder = super::options(DsdRate::Dsd128, 0.0).unwrap();
-        let quieter = super::options(DsdRate::Dsd128, -12.0).unwrap();
+        let louder = defaults(DsdRate::Dsd128, 0.0);
+        let quieter = defaults(DsdRate::Dsd128, -12.0);
         assert_ne!(louder.gain_db, quieter.gain_db);
         assert_ne!(render_pcm(&[&left], 1, &louder), render_pcm(&[&left], 1, &quieter));
     }
@@ -543,7 +656,7 @@ mod tests {
         };
         let mut bufs = vec![Vec::new(), Vec::new()];
         reader.read_frames(CHUNK * 2, &mut bufs).unwrap();
-        let opts = super::options(DsdRate::Dsd128, 0.0).unwrap();
+        let opts = defaults(DsdRate::Dsd128, 0.0);
         let rendered = render_pcm(&[&bufs[0], &bufs[1]], 2, &opts);
         let expected: u64 = rendered.iter().map(|ch| ch.len() as u64).sum();
         assert_eq!(stats.bytes, expected);
@@ -564,6 +677,98 @@ mod tests {
         write_wav(&wav, 22_050, 64);
         let err = convert_file(&wav, DsdRate::Dsd128, 0.0).unwrap_err();
         assert!(matches!(err, crate::Error::Unsupported(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_default_profile_gives_the_bytes_it_always_gave() {
+        let dir = scratch("golden");
+        let (wav, dsf) = (dir.join("tone.wav"), dir.join("tone.dsf"));
+        write_wav(&wav, 44_100, CHUNK * 2 + 77);
+        write_dsf(&dsf, CHUNK + 33);
+        for path in [&wav, &dsf] {
+            for volume in [0.0, -7.5] {
+                let profile = ConversionProfile::new("x", DsdRate::Dsd128);
+                let (stats, bytes) = convert(path, &profile, volume, true).unwrap();
+                assert!(bytes == one_stream(path, &defaults(DsdRate::Dsd128, volume)), "{path:?} {volume}");
+                assert_eq!((stats.limited, stats.clipped, stats.resets), (0, 0, 0));
+                assert_eq!(stats.room, None);
+                assert_eq!(stats.bytes, convert_file(path, DsdRate::Dsd128, volume).unwrap().bytes);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dither_gives_the_bytes_of_one_stream() {
+        let dir = scratch("dither");
+        let (wav, dsf) = (dir.join("tone.wav"), dir.join("tone.dsf"));
+        write_wav(&wav, 44_100, CHUNK + 500);
+        write_dsf(&dsf, CHUNK + 33);
+        let mut profile = ConversionProfile::new("x", DsdRate::Dsd128);
+        (profile.filter, profile.order) = (ConversionFilter::Minimum, 7);
+        let (_, plain) = convert(&wav, &profile, 0.0, true).unwrap();
+        profile.dither = true;
+        let opts = profile.options(profile.gain_db).unwrap();
+        assert_eq!(split(2, &opts).unwrap().len(), 1);
+        for path in [&wav, &dsf] {
+            let (_, bytes) = convert(path, &profile, 0.0, true).unwrap();
+            assert!(bytes == one_stream(path, &opts), "{path:?}");
+            assert!(bytes != plain);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_room_filter_gives_the_bytes_of_one_stream() {
+        let dir = scratch("room");
+        let (wav, ir) = (dir.join("tone.wav"), dir.join("room.wav"));
+        write_wav(&wav, 44_100, CHUNK * 2 + 77);
+        let mut profile = ConversionProfile::new("x", DsdRate::Dsd128);
+        let (_, dry) = convert(&wav, &profile, 0.0, true).unwrap();
+        profile.room = Some(ir.clone());
+        // Channels that peak together run apart; channels that do not run in one stream.
+        for (peaks, streams) in [([9, 9], 2), ([9, 21], 1), ([21, 9], 1)] {
+            write_room(&ir, peaks, 0.9);
+            let mut opts = profile.options(profile.gain_db).unwrap();
+            opts.room = Some(RoomFilter::open(&ir).unwrap().for_conversion(44_100).unwrap());
+            assert_eq!(split(2, &opts).unwrap().len(), streams, "{peaks:?}");
+            let (_, bytes) = convert(&wav, &profile, 0.0, true).unwrap();
+            assert!(bytes == one_stream(&wav, &opts), "{peaks:?}");
+            assert!(bytes != dry);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_loud_room_filter_is_limited_and_the_suggested_gain_is_not() {
+        let dir = scratch("loud");
+        let (wav, ir) = (dir.join("tone.wav"), dir.join("room.wav"));
+        write_wav(&wav, 44_100, CHUNK * 2);
+        write_room(&ir, [0, 0], 24.0);
+        let mut profile = ConversionProfile::new("x", DsdRate::Dsd128);
+        profile.room = Some(ir);
+        let (loud, _) = convert(&wav, &profile, 0.0, false).unwrap();
+        assert!(loud.limited > 0);
+        let room = loud.room.unwrap();
+        assert!((27.0..29.0).contains(&room.peak_gain_db), "{room:?}");
+        assert!((room.suggested_gain_db - (profile.gain_db - room.peak_gain_db)).abs() < 1e-9);
+        profile.gain_db = room.suggested_gain_db;
+        assert_eq!(convert(&wav, &profile, 0.0, false).unwrap().0.limited, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bad_profile_or_room_filter_is_refused() {
+        let dir = scratch("refused");
+        let wav = dir.join("tone.wav");
+        write_wav(&wav, 44_100, 256);
+        let mut profile = ConversionProfile::new("x", DsdRate::Dsd128);
+        profile.order = 9;
+        assert!(matches!(convert(&wav, &profile, 0.0, false), Err(crate::Error::Profile(_))));
+        profile.order = 6;
+        profile.room = Some(dir.join("none.wav"));
+        assert!(convert(&wav, &profile, 0.0, false).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

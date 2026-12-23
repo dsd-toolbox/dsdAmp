@@ -15,6 +15,7 @@
 //!   `dsdamp_sink::pcm::PcmSink`.
 //! - [`player`]: the queue and transport on its own thread, its state and events.
 //! - [`config`]: the folder for dsdamp's own files, and writing them whole.
+//! - [`profile`]: named choices for that conversion: filter, modulator order, gain and more.
 //! - [`upsample`]: opt-in live conversion to DSD128–DSD1024 through dsd-upsample.
 //!   Playback does not use it. The bytes are counted and dropped; that stands in
 //!   for a DAC.
@@ -27,6 +28,7 @@ mod decode;
 pub mod error;
 pub mod player;
 pub mod playlist_file;
+pub mod profile;
 mod queue;
 pub mod readahead;
 pub mod renderer;
