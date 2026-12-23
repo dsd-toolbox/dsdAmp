@@ -205,12 +205,42 @@ jobs:
       - name: Deferred to the merge queue
         run: echo "macOS and Windows tests run in the merge queue and on main, not on pull request pushes."
 
+  # Whether the merge queue already tested this exact commit. A push to main carries the same SHA
+  # the queue's merge_group run tested (the queue fast-forwards main to it), so the scarce macOS
+  # runner need not run it a second time. Fails closed (.github/scripts/merge-verified.sh):
+  # `verified` is true only when a green ci run of event merge_group for this SHA is found; any
+  # other answer, or an API error, means false and the tests run.
+  merge-verified:
+    if: github.event_name != 'pull_request'
+    name: merge queue verdict
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read  # list this workflow's runs
+    outputs:
+      verified: ${{ steps.verdict.outputs.verified }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Green merge_group run for this commit?
+        id: verdict
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+        run: .github/scripts/merge-verified.sh
+
   # GitHub gives up on a macOS job after about 15 minutes without a runner; its result is then
   # `abandoned`, not `cancelled` or `failure`, and no step has run. Only that is tried again.
   # Tests that fail, hang (the step limits make a hang a failure) or are cancelled are not.
+  # On a push to main it does not run at all when `merge-verified` proved the queue ran this
+  # commit green; the verdict job below accepts that only with the proof.
   test-macos-1:
-    needs: changes
-    if: github.event_name != 'pull_request'
+    needs: [changes, merge-verified]
+    if: github.event_name != 'pull_request' && needs.merge-verified.outputs.verified != 'true'
     name: macOS tests, attempt 1
     runs-on: macos-15
     defaults: &macos-defaults
@@ -252,20 +282,27 @@ jobs:
     defaults: *macos-defaults
     steps: *macos-steps
 
-  # The macOS verdict, under the required check's name: green only when an attempt passed.
+  # The macOS verdict, under the required check's name: green only when an attempt passed, on a
+  # pull request (deferred to the queue), or on a push to main with the queue's proof and no
+  # attempt run (.github/scripts/macos-verdict.sh).
   test-macos:
-    needs: [test-macos-1, test-macos-2, test-macos-3]
+    needs: [merge-verified, test-macos-1, test-macos-2, test-macos-3]
     if: always()
     name: tests (aarch64-macos)
     runs-on: ubuntu-24.04
     steps:
-      - name: One attempt passed (on a pull request, deferred to the merge queue)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: An attempt passed, or the merge queue proved this commit
         env:
           EVENT: ${{ github.event_name }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "event: $EVENT; attempts: $RESULTS"
-          [[ "$EVENT" == pull_request || " $RESULTS " == *" success "* ]]
+          ATTEMPTS: ${{ needs.test-macos-1.result }} ${{ needs.test-macos-2.result }} ${{ needs.test-macos-3.result }}
+          MV_RESULT: ${{ needs.merge-verified.result }}
+          MV_VERIFIED: ${{ needs.merge-verified.outputs.verified }}
+        run: .github/scripts/macos-verdict.sh
 
   deny:
     needs: changes
@@ -542,6 +579,8 @@ jobs:
         with:
           persist-credentials: false
       - run: .github/scripts/ci-ok-test.sh
+      - run: .github/scripts/merge-verified-test.sh
+      - run: .github/scripts/macos-verdict-test.sh
       - run: .github/scripts/changes-test.sh
       - run: .github/scripts/fuzz-smoke-test.sh
 
@@ -551,7 +590,10 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [changes, changelog, lint, test-linux, test-other, test-other-deferred, test-macos, deny, msrv, zizmor, dependency-review, resampler, fuzz-affected, miri-affected, asan-affected, ci-ok-selftest]
+    permissions:
+      contents: read
+      actions: read  # to tell a job that never started from one that failed
+    needs: [changes, merge-verified, changelog, lint, test-linux, test-other, test-other-deferred, test-macos, deny, msrv, zizmor, dependency-review, resampler, fuzz-affected, miri-affected, asan-affected, ci-ok-selftest]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -561,4 +603,7 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
         run: .github/scripts/ci-ok.sh

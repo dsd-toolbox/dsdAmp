@@ -24,5 +24,26 @@ expect green pull_request '{"changes":{"result":"success","outputs":{"code":"fal
 expect red   pull_request '{"changes":{"result":"success","outputs":{}},"lint":{"result":"skipped"}}'   # no explicit output
 expect red   merge_group "{$chg,$base,\"test-other\":{\"result\":\"skipped\"}}"
 expect green merge_group "{$chg,$base,\"test-other\":{$ok},\"dependency-review\":{\"result\":\"skipped\"},\"fuzz-affected\":{\"result\":\"skipped\"}}"
+# A macOS job GitHub never started (no runner, no step) stays red and says why; a test failure
+# does not get that message. Attempts 2 and 3 are skipped when attempt 1 never ran.
+needs_failed="{$chg,$base,\"test-macos\":{\"result\":\"failure\"}}"
+att() { echo "{\"name\":\"macOS tests, attempt $1\",\"conclusion\":\"$2\",\"runner_name\":\"$3\",\"steps\":$4}"; }
+step='[{"name":"Tests (debug)"}]'
+unstarted="{\"jobs\":[$(att 1 cancelled '' '[]'),$(att 2 cancelled '' '[]'),$(att 3 skipped '' '[]')]}"
+ran="{\"jobs\":[$(att 1 cancelled '' '[]'),$(att 2 failure 'Mac 7' "$step")]}"
+none='{"jobs":[]}'
+verdict() { NEEDS_JSON="$needs_failed" EVENT=push JOBS_JSON="$1" "$script" 2>&1; }
+out=$(verdict "$unstarted"); rc=$?
+[[ $rc == 1 && "$out" == *"GitHub had no Mac runner"* ]] || { echo "FAIL: never-started macOS: rc=$rc $out"; fail=1; }
+out=$(verdict "$ran"); rc=$?
+[[ $rc == 1 && "$out" != *"no Mac runner"* && "$out" == *"RED      test-macos (failure)"* ]] || { echo "FAIL: macOS that ran: rc=$rc $out"; fail=1; }
+for j in "$none" ''; do
+    out=$(verdict "$j"); rc=$?
+    [[ $rc == 1 && "$out" != *"no Mac runner"* ]] || { echo "FAIL: no job data: rc=$rc $out"; fail=1; }
+done
+# merge-verified: skipped only on a pull request.
+expect green pull_request "{$chg,$base,\"merge-verified\":{\"result\":\"skipped\"}}"
+expect red   push "{$chg,$base,\"merge-verified\":{\"result\":\"skipped\"}}"
+expect green push "{$chg,$base,\"merge-verified\":{$ok}}"
 [[ $fail == 0 ]] && echo "ci-ok self-test: all cases behave"
 exit $fail
