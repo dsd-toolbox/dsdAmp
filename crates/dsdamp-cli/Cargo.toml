@@ -18,6 +18,8 @@ clap = { version = "4.5", default-features = false, features = ["std", "help", "
 # events: keyboard and mouse. windows: the Windows console backend. Bracketed paste stays
 # off; its parser can wait forever for an end marker that never arrives.
 crossterm = { version = "=0.29.0", default-features = false, features = ["events", "windows"] }
+# SIGINT and SIGTERM for `serve`, through its safe flag API. Already in the tree (crossterm).
+signal-hook = { version = "0.3.18", default-features = false }
 dsdamp-control = { workspace = true, features = ["system", "network"] }
 
 [lints]

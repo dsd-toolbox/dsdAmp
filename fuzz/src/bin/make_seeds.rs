@@ -117,6 +117,7 @@ fn main() {
         fs::write(dir.join(name), bytes).unwrap();
     }
     net_message_seeds();
+    control_remote_seeds();
     dsd_pack_seeds();
     playlist_seeds();
     settings_seeds();
@@ -135,6 +136,58 @@ fn settings_seeds() {
 {"path":"/m/d.iso#sacd:stereo:1","meta":{"title":"T","artist":"A","duration_ms":9000}}]},"output":{"name":"DAC"}}"#;
     fs::write(dir.join("full.json"), full).unwrap();
     fs::write(dir.join("newer.json"), br#"{"version":2,"sound":7}"#).unwrap();
+}
+
+/// Inputs for `control_remote`: one frame of each kind, every command value kind, and two frames
+/// that must be refused.
+fn control_remote_seeds() {
+    use dsdamp_control::remote::{Decoder, Frame, Notice, Snapshot, WireCmd, encode};
+    use dsdamp_control::{OutputInfo, QueueMeta, State};
+    let dir = Path::new("corpus/control_remote");
+    fs::create_dir_all(dir).unwrap();
+    let mut state = State::default();
+    state.queue = vec!["disc.iso#1".into(), "b.flac".into()];
+    let meta = QueueMeta::new("One", Some("Someone".to_owned()), std::time::Duration::from_secs(61));
+    state.queue_meta.insert("disc.iso#1".into(), meta);
+    state.output = Some(OutputInfo::new("DAC", "PCM 48 kHz, 2 ch"));
+    let detailed = Snapshot::detailed(&state, 7);
+    let mut frames = vec![
+        Frame::Hello { api: 3, token: Some("ab".repeat(32)) },
+        Frame::Challenge,
+        Frame::Pair { code: "135790".to_owned() },
+        Frame::Paired { token: "ab".repeat(32) },
+        Frame::Reject { why: "version".to_owned() },
+        Frame::Details,
+        Frame::State { state: Snapshot::from_state(&state) },
+        Frame::State { state: detailed.clone() },
+        Frame::Event { event: Notice::State { state: detailed } },
+        Frame::Event { event: Notice::Position { ms: 1 } },
+        Frame::Bye,
+    ];
+    frames.extend(
+        [
+            WireCmd::Open { paths: vec!["a.flac".to_owned()] },
+            WireCmd::Remove { indexes: vec![0, 2] },
+            WireCmd::SetRepeat { mode: "one".to_owned() },
+            WireCmd::SetEqBand { band: 9, db: 4.5 },
+            WireCmd::SetBitPerfect { on: true },
+            WireCmd::SetHeadroom { db: -3.0 },
+            WireCmd::SetFixedVolume { on: true },
+            WireCmd::SetSacdArea { area: "multichannel".to_owned() },
+        ]
+        .map(|cmd| Frame::Cmd { cmd }),
+    );
+    for (index, frame) in frames.into_iter().enumerate() {
+        let mut buf = Vec::new();
+        encode(&frame, &mut buf).unwrap();
+        assert_eq!(Decoder::new().push(&buf).unwrap(), vec![frame]);
+        fs::write(dir.join(format!("frame-{index}.bin")), buf).unwrap();
+    }
+    let body = br#"{"op":"cmd","cmd":{"do":"set_headroom","db":-1e300}}"#;
+    let mut huge = u32::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+    huge.extend_from_slice(body);
+    fs::write(dir.join("not-an-f32.bin"), huge).unwrap();
+    fs::write(dir.join("oversize.bin"), u32::MAX.to_le_bytes()).unwrap();
 }
 
 /// Inputs for `playlist_file`: a kind byte (0 M3U, 1 M3U8, 2 PLS), then the file.

@@ -11,6 +11,7 @@
 //! The byte layout is `docs/control-remote.md`.
 
 mod client;
+mod details;
 mod discover;
 mod error;
 mod io;
@@ -22,10 +23,12 @@ mod wire;
 mod loopback;
 
 pub use client::RemoteClient;
+pub use details::{Details, Feed, Output, QueueEntry, Track};
 pub use discover::{Advertiser, Found, SERVICE, browse, service_info};
 pub use error::{Error, Result};
 pub use pair::Pairing;
 pub use server::RemoteServer;
 pub use wire::{
-    Decoder, Frame, MAX_FRAME, MAX_PATH, MAX_PATHS, MAX_QUEUE, Notice, Snapshot, WireCmd, encode,
+    Decoder, Frame, MAX_FRAME, MAX_PATH, MAX_PATHS, MAX_QUEUE, Notice, Snapshot, WIRE_API, WireCmd, encode,
+    from_command, to_command,
 };

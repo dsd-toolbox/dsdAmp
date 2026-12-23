@@ -3,6 +3,7 @@
 use super::error::{Error, Result};
 use super::paths;
 use super::proto::{self, Cmd, LineDecoder, MAX_ENTRIES, MAX_LIST};
+use crate::conns::{ACCEPT_RETRY, Conns, WRITE_WAIT, wake};
 use crate::{Command, Event, Repeat, Session, State, Status};
 use std::fs;
 use std::io::{Read, Write};
@@ -23,7 +24,7 @@ pub struct MpdServer {
     addr: SocketAddr,
     accept: Option<JoinHandle<()>>,
     versions: Option<JoinHandle<()>>,
-    conns: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    conns: Arc<Conns>,
 }
 
 impl std::fmt::Debug for MpdServer {
@@ -57,11 +58,11 @@ impl MpdServer {
             let hub = Arc::clone(&hub);
             move || version_loop(&hub)
         })?;
-        let conns = Arc::new(Mutex::new(Vec::new()));
+        let conns = Arc::new(Conns::default());
         let accept = spawn_named("dsdamp-mpd", {
             let hub = Arc::clone(&hub);
             let conns = Arc::clone(&conns);
-            move || accept_loop(listener, hub, conns)
+            move || accept_loop(&listener, &hub, &conns)
         })?;
         Ok(MpdServer { stop, addr: bound, accept: Some(accept), versions: Some(versions), conns })
     }
@@ -75,18 +76,14 @@ impl MpdServer {
 impl Drop for MpdServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let _ = TcpStream::connect(self.addr);
+        wake(self.addr);
         if let Some(thread) = self.accept.take() {
             let _ = thread.join();
         }
         if let Some(thread) = self.versions.take() {
             let _ = thread.join();
         }
-        if let Ok(mut conns) = self.conns.lock() {
-            for thread in conns.drain(..) {
-                let _ = thread.join();
-            }
-        }
+        self.conns.close();
     }
 }
 
@@ -143,7 +140,7 @@ fn version_loop(hub: &Hub) {
     }
 }
 
-fn accept_loop(listener: TcpListener, hub: Arc<Hub>, conns: Arc<Mutex<Vec<JoinHandle<()>>>>) {
+fn accept_loop(listener: &TcpListener, hub: &Arc<Hub>, conns: &Conns) {
     let clients = Arc::new(AtomicUsize::new(0));
     loop {
         if hub.stop.load(Ordering::Relaxed) {
@@ -152,7 +149,11 @@ fn accept_loop(listener: TcpListener, hub: Arc<Hub>, conns: Arc<Mutex<Vec<JoinHa
         let (stream, _) = match listener.accept() {
             Ok(pair) => pair,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
+            // A peer that is already gone, or no free descriptor: neither ends the listener.
+            Err(_) => {
+                std::thread::sleep(ACCEPT_RETRY);
+                continue;
+            }
         };
         if hub.stop.load(Ordering::Relaxed) {
             break;
@@ -161,29 +162,22 @@ fn accept_loop(listener: TcpListener, hub: Arc<Hub>, conns: Arc<Mutex<Vec<JoinHa
             clients.fetch_sub(1, Ordering::Relaxed);
             continue;
         }
-        let hub = Arc::clone(&hub);
+        let hub = Arc::clone(hub);
         let clients = Arc::clone(&clients);
         let on_fail = Arc::clone(&clients);
-        let thread = spawn_named("dsdamp-mpd-conn", move || {
+        let served = conns.serve("dsdamp-mpd-conn", stream, move |stream| {
             client(stream, &hub);
             clients.fetch_sub(1, Ordering::Relaxed);
         });
-        match thread {
-            Ok(thread) => {
-                if let Ok(mut guard) = conns.lock() {
-                    guard.retain(|t| !t.is_finished());
-                    guard.push(thread);
-                }
-            }
-            Err(_) => {
-                on_fail.fetch_sub(1, Ordering::Relaxed);
-            }
+        if served.is_err() {
+            on_fail.fetch_sub(1, Ordering::Relaxed);
         }
     }
 }
 
 fn client(mut stream: TcpStream, hub: &Hub) {
     let _ = stream.set_nodelay(true);
+    let _ = stream.set_write_timeout(Some(WRITE_WAIT));
     if stream.write_all(GREETING).is_err() {
         return;
     }
@@ -233,6 +227,11 @@ impl Conn<'_> {
 
     fn drain_lines(&mut self) -> std::io::Result<()> {
         while let Some(line) = self.dec.next_line() {
+            // A web page can make the browser on this machine send an HTTP request here, with
+            // commands as its body. Close before the body is read as commands.
+            if proto::is_http(&line) {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
             if self.on_line(&line)? {
                 return Ok(());
             }

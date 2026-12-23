@@ -1,15 +1,18 @@
 //! Pairing codes and the secrets a paired client shows on the next connection.
 
 use super::{Error, Result};
+use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 /// Failures on one listener before pairing pauses.
 const MAX_FAILS: u32 = 8;
-/// How long pairing stays paused after [`MAX_FAILS`].
+/// How long pairing stays paused after the first [`MAX_FAILS`]. Each further pause is twice as
+/// long, until a client pairs.
 const LOCKOUT: Duration = Duration::from_secs(5);
-/// Paired clients remembered by one listener.
+/// The longest pause. At 8 guesses in 5 minutes, trying all codes takes more than a year.
+const LOCKOUT_MAX: Duration = Duration::from_secs(300);
+/// Paired clients remembered by one listener. A further one replaces the oldest.
 const MAX_TOKENS: usize = 32;
 /// Bytes of randomness in a paired secret. Hex-encoded, so 64 characters.
 const TOKEN_BYTES: usize = 32;
@@ -18,9 +21,39 @@ const TOKEN_BYTES: usize = 32;
 #[derive(Debug)]
 pub struct Pairing {
     code: String,
-    tokens: Mutex<Vec<String>>,
-    fails: AtomicU32,
-    locked_until: Mutex<Instant>,
+    tokens: Mutex<VecDeque<String>>,
+    guard: Mutex<Guard>,
+}
+
+/// Wrong codes so far, and the pause they led to.
+#[derive(Debug)]
+struct Guard {
+    fails: u32,
+    pause: Duration,
+    locked_until: Option<Instant>,
+}
+
+impl Guard {
+    fn new() -> Guard {
+        Guard { fails: 0, pause: LOCKOUT, locked_until: None }
+    }
+
+    fn check(&mut self, matches: bool, now: Instant) -> Result<()> {
+        if self.locked_until.is_some_and(|until| now < until) {
+            return Err(Error::Locked);
+        }
+        if matches {
+            *self = Guard::new();
+            return Ok(());
+        }
+        self.fails += 1;
+        if self.fails >= MAX_FAILS {
+            self.locked_until = Some(now + self.pause);
+            self.pause = (self.pause * 2).min(LOCKOUT_MAX);
+            self.fails = 0;
+        }
+        Err(Error::Rejected("bad pairing code".to_owned()))
+    }
 }
 
 impl Pairing {
@@ -30,12 +63,7 @@ impl Pairing {
         if !code_ok(&code) {
             return Err(Error::Malformed);
         }
-        Ok(Pairing {
-            code,
-            tokens: Mutex::new(Vec::new()),
-            fails: AtomicU32::new(0),
-            locked_until: Mutex::new(Instant::now()),
-        })
+        Ok(Pairing { code, tokens: Mutex::new(VecDeque::new()), guard: Mutex::new(Guard::new()) })
     }
 
     /// A listener with a fresh six-digit code.
@@ -53,20 +81,8 @@ impl Pairing {
 
     /// `Ok` when `offered` is this listener's code. A mismatch counts toward the lockout.
     pub fn check_code(&self, offered: &str) -> Result<()> {
-        if Instant::now() < *lock(&self.locked_until) {
-            return Err(Error::Locked);
-        }
         let matches = offered.len() == self.code.len() && ct_eq(self.code.as_bytes(), offered.as_bytes());
-        if !matches {
-            let n = self.fails.fetch_add(1, Ordering::Relaxed) + 1;
-            if n >= MAX_FAILS {
-                *lock(&self.locked_until) = Instant::now() + LOCKOUT;
-                self.fails.store(0, Ordering::Relaxed);
-            }
-            return Err(Error::Rejected("bad pairing code".to_owned()));
-        }
-        self.fails.store(0, Ordering::Relaxed);
-        Ok(())
+        lock(&self.guard).check(matches, Instant::now())
     }
 
     /// Remembers a new secret and returns it. The client sends it on the next connection.
@@ -76,9 +92,9 @@ impl Pairing {
         let token = hex_encode(&raw);
         let mut tokens = lock(&self.tokens);
         if tokens.len() >= MAX_TOKENS {
-            return Err(Error::Rejected("too many paired clients".to_owned()));
+            tokens.pop_front();
         }
-        tokens.push(token.clone());
+        tokens.push_back(token.clone());
         Ok(token)
     }
 
@@ -138,5 +154,33 @@ mod tests {
         assert!(pairing.accept_token(&token));
         assert!(!pairing.accept_token("aa"));
         assert!(!pairing.accept_token(&"ab".repeat(32)));
+    }
+
+    #[test]
+    fn wrong_codes_pause_pairing_for_longer_each_time() {
+        let mut guard = Guard::new();
+        let mut now = Instant::now();
+        let mut pauses = Vec::new();
+        for _ in 0..9 {
+            for _ in 0..MAX_FAILS {
+                assert!(matches!(guard.check(false, now), Err(Error::Rejected(_))));
+            }
+            // Even the right code waits.
+            assert!(matches!(guard.check(true, now), Err(Error::Locked)));
+            let until = guard.locked_until.expect("a pause");
+            pauses.push((until - now).as_secs());
+            now = until;
+        }
+        assert_eq!(pauses, [5, 10, 20, 40, 80, 160, 300, 300, 300]);
+        guard.check(true, now).expect("the pause is over");
+        assert_eq!(guard.pause, LOCKOUT);
+    }
+
+    #[test]
+    fn a_long_running_listener_forgets_the_oldest_client_not_the_newest() {
+        let pairing = Pairing::new("135790").expect("six digits");
+        let tokens: Vec<String> = (0..=MAX_TOKENS).map(|_| pairing.issue_token().expect("secret")).collect();
+        assert!(!pairing.accept_token(&tokens[0]));
+        assert!(tokens[1..].iter().all(|token| pairing.accept_token(token)));
     }
 }

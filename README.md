@@ -143,6 +143,10 @@ dsdamp-cli remote --addr 127.0.0.1:57056 --code 135790
 `--advertise NAME` publishes the listener over mDNS. The advertisement does not carry the
 pairing code. `dsdamp-cli remotes` lists listeners that answer.
 
+`dsdamp-cli serve --headless --output system` is the same listener as a daemon, for a machine
+without a screen: it needs no terminal and runs until SIGINT or SIGTERM.
+[Headless daemon](docs/daemon.md) covers who can control it and has a systemd user unit.
+
 ## Another app
 
 `dsdamp-cli mpd` listens for a subset of the MPD text protocol, so another app can list a
@@ -215,6 +219,7 @@ files are in `~/.config/dsdamp` ([where else, and what is in them](docs/control-
 - [DAC matrix](docs/dac-matrix.md): which DAC and OS pairs are checked, and what a real DAC still has to show
 - [Network endpoint protocol](docs/net-protocol.md)
 - [MPD protocol subset](docs/mpd-protocol.md)
+- [Headless daemon](docs/daemon.md)
 - [Linux packaging](docs/packaging.md): Fedora RPM, Flatpak bundles and a .deb
 - [Windows packaging](docs/packaging-windows.md): unsigned installer and portable zip
 - [Crate notes](docs/crates.md): licence, maintenance, advisories and the issues that matter for

@@ -211,6 +211,13 @@ pub fn parse_line(line: &str) -> Result<Option<Cmd>, BadArgs> {
     parse_named(&name, args.trim())
 }
 
+/// Whether `line` is the first line of an HTTP request (`POST / HTTP/1.1`). A command starts in
+/// lower case, so a path such as `HTTP/a.flac` in one is not mistaken for it.
+pub(super) fn is_http(line: &str) -> bool {
+    line.starts_with(|c: char| c.is_ascii_uppercase())
+        && line.trim_end().rsplit(' ').next().is_some_and(|last| last.starts_with("HTTP/"))
+}
+
 /// `ACK` line. The command and the message are kept to one line.
 pub fn ack(code: u32, index: usize, command: &str, message: &str) -> String {
     let command = token(command);
@@ -546,5 +553,14 @@ mod tests {
         let now = std::time::Duration::from_secs(10);
         assert_eq!(apply_seek("+2.5", now), Some(std::time::Duration::from_secs_f64(12.5)));
         assert_eq!(apply_seek("-30", now), Some(std::time::Duration::ZERO));
+    }
+
+    #[test]
+    fn a_request_line_is_told_from_a_command() {
+        assert!(is_http("POST / HTTP/1.1"));
+        assert!(is_http("GET /x HTTP/1.0\r"));
+        assert!(!is_http("add HTTP/a.flac"));
+        assert!(!is_http("status"));
+        assert!(!is_http("Host: 127.0.0.1"));
     }
 }
