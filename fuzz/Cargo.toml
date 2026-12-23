@@ -31,6 +31,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "folder_order"
+path = "fuzz_targets/folder_order.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "http_request"
 path = "fuzz_targets/http_request.rs"
 test = false

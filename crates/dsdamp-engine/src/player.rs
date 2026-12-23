@@ -3,16 +3,17 @@
 //! [`Renderer`].
 
 use crate::error::{Error, Result};
-use crate::playlist_file;
+use crate::expand::{Expanded, Scans, Target, expand};
 use crate::queue::{Playlist, Transport};
 use crate::readahead::{self, FeedReport, FeedStats};
 use crate::renderer::{Delivery, OutputInfo, Renderer, device_channels};
-use crate::sacd::{self, SacdArea};
+use crate::sacd::SacdArea;
 use crate::source::{self, Prerolled, Source, TrackInfo};
 pub use dsdamp_sink::pcm::{EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB};
 use dsdamp_sink::pcm::{EqSettings, Gain, Visualiser};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -112,7 +113,9 @@ impl QueueMeta {
 #[non_exhaustive]
 pub enum Command {
     /// Replace the queue with these files and play the first. An M3U, M3U8 or PLS file is
-    /// replaced by the files it lists.
+    /// replaced by the files it lists, and a folder by the playable files in it
+    /// ([`crate::folder`]). A folder is read in the background: until it is read, the queue
+    /// stays as it is and other commands act on it. A later `Open` replaces this one.
     Open(Vec<PathBuf>),
     /// Play: resume when paused, start the current track when stopped.
     Play,
@@ -131,7 +134,8 @@ pub enum Command {
     /// Play this queue entry from the start, including when playback is stopped.
     PlayIndex(usize),
     /// Append files. Does not start playback and does not interrupt the current entry. An M3U,
-    /// M3U8 or PLS file is replaced by the files it lists.
+    /// M3U8 or PLS file is replaced by the files it lists, and a folder by the playable files
+    /// in it, read in the background as for [`Command::Open`]. The order of requests is kept.
     Enqueue(Vec<PathBuf>),
     /// Remove these entries. Unknown indexes are ignored.
     Remove(Vec<usize>),
@@ -359,6 +363,7 @@ impl Player {
             feed: None,
             prefetched: None,
             playlist: Playlist::new(),
+            scans: Scans::default(),
             track_meta: BTreeMap::new(),
             sacd_area: SacdArea::Stereo,
             volume_db: 0.0,
@@ -440,6 +445,8 @@ struct Core {
     /// The next entry, opened and decoded ahead, when it can't be queued gaplessly.
     prefetched: Option<(usize, PathBuf, Box<dyn Source>)>,
     playlist: Playlist,
+    /// Folders being read for `Open` and `Enqueue`.
+    scans: Scans,
     /// Display metadata for queue entries that supply it (SACD ISO tracks).
     track_meta: BTreeMap<PathBuf, QueueMeta>,
     sacd_area: SacdArea,
@@ -459,6 +466,9 @@ impl Core {
                 Ok(Msg::Command(c)) => self.command(c),
                 Ok(Msg::Quit) | Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {}
+            }
+            while let Some((target, expanded)) = self.scans.poll() {
+                self.add(target, expanded);
             }
             self.tick();
         }
@@ -497,7 +507,15 @@ impl Core {
 
     fn command(&mut self, command: Command) {
         match command {
-            Command::Open(paths) => self.open(paths),
+            Command::Stop => self.scans.hold(true),
+            Command::Play | Command::TogglePause | Command::PlayIndex(_) => self.scans.hold(false),
+            _ => {}
+        }
+        match command {
+            Command::Open(paths) => {
+                self.scans.clear();
+                self.request(Target::Open, paths);
+            }
             Command::Play => self.play(),
             Command::Pause => {
                 if self.state.status == Status::Playing {
@@ -523,12 +541,7 @@ impl Core {
                 let effect = self.playlist.play_index(index);
                 self.apply(effect, PlayPolicy::Always);
             }
-            Command::Enqueue(paths) => {
-                let (paths, meta) = self.expand_inputs(paths);
-                self.track_meta.extend(meta);
-                let effect = self.playlist.enqueue(paths);
-                self.apply(effect, PlayPolicy::IfRunning);
-            }
+            Command::Enqueue(paths) => self.request(Target::Enqueue, paths),
             Command::Remove(indexes) => self.remove(&indexes),
             Command::Move { from, to } => {
                 let effect = self.playlist.relocate(from, to);
@@ -568,47 +581,38 @@ impl Core {
         }
     }
 
-    /// Replaces each M3U, M3U8 or PLS file with the files it lists, and each SACD ISO with
-    /// its tracks (and metadata) for the selected [`SacdArea`]. Entries that can't be read
-    /// are reported with [`Event::TrackFailed`] and left out.
-    fn expand_inputs(&self, paths: Vec<PathBuf>) -> (Vec<PathBuf>, BTreeMap<PathBuf, QueueMeta>) {
-        let mut out = Vec::with_capacity(paths.len());
-        let mut meta = BTreeMap::new();
-        for path in paths {
-            if playlist_file::is_playlist(&path) {
-                match playlist_file::read(&path, playlist_file::Limits::default()) {
-                    Ok(list) => out.extend(list.entries),
-                    Err(e) => self.emit(&Event::TrackFailed { path, error: e.to_string() }),
-                }
-            } else if sacd::is_iso(&path) {
-                match sacd::list_tracks(&path, self.sacd_area) {
-                    Ok(tracks) => {
-                        for tr in tracks {
-                            meta.insert(
-                                tr.path.clone(),
-                                QueueMeta { title: tr.title, artist: tr.artist, duration: tr.duration },
-                            );
-                            out.push(tr.path);
-                        }
-                    }
-                    Err(e) => self.emit(&Event::TrackFailed { path, error: e.to_string() }),
-                }
-            } else {
-                out.push(path);
-            }
+    /// Expands `paths` and adds them to the queue: at once, or in the background when a folder
+    /// has to be read. Files, playlists and ISOs stay on this thread, so commands that follow
+    /// see them in the queue.
+    fn request(&mut self, target: Target, paths: Vec<PathBuf>) {
+        if self.scans.wanted(&paths) {
+            self.scans.push(target, paths, self.sacd_area);
+        } else {
+            self.add(target, expand(paths, self.sacd_area, &AtomicBool::new(false)));
         }
-        (out, meta)
     }
 
-    fn open(&mut self, paths: Vec<PathBuf>) {
-        let (paths, meta) = self.expand_inputs(paths);
+    /// Puts expanded paths in the queue. What could not be read is reported with
+    /// [`Event::TrackFailed`].
+    fn add(&mut self, target: Target, Expanded { paths, meta, failed }: Expanded) {
+        for (path, error) in failed {
+            self.emit(&Event::TrackFailed { path, error });
+        }
+        if target == Target::Enqueue {
+            self.track_meta.extend(meta);
+            let effect = self.playlist.enqueue(paths);
+            self.apply(effect, PlayPolicy::IfRunning);
+            return;
+        }
         self.track_meta = meta;
         self.renderer.stop();
         *lock(&self.live) = None;
         self.queued_tracks.clear();
         self.feed = None;
         let effect = self.playlist.open(paths);
-        self.apply(effect, PlayPolicy::Always);
+        // Stopped while the folder was read: the files are there, playing waits for Play.
+        let policy = if self.scans.held() { PlayPolicy::IfRunning } else { PlayPolicy::Always };
+        self.apply(effect, policy);
     }
 
     fn play(&mut self) {
@@ -617,6 +621,10 @@ impl Core {
             Status::Playing => {}
             Status::Stopped => {
                 if self.playlist.entries().is_empty() {
+                    if self.scans.opening() {
+                        // It plays when the folder is read.
+                        return;
+                    }
                     self.end_queue();
                     return;
                 }

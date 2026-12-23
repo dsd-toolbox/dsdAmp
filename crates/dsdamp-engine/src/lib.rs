@@ -13,6 +13,7 @@
 //!   and for SMB, NFS and sacdfs mounts. HTTP input is not in this version.
 //! - [`renderer`]: where a track plays; [`renderer::LocalRenderer`] feeds a
 //!   `dsdamp_sink::pcm::PcmSink`.
+//! - [`folder`]: a folder read into the playable files in it, for `Open` and `Enqueue`.
 //! - [`player`]: the queue and transport on its own thread, its state and events.
 //! - [`upsample`]: opt-in live conversion to DSD128–DSD1024 through dsd-upsample.
 //!   Playback does not use it. The bytes are counted and dropped; that stands in
@@ -23,6 +24,8 @@
 
 mod decode;
 pub mod error;
+mod expand;
+pub mod folder;
 pub mod player;
 pub mod playlist_file;
 mod queue;

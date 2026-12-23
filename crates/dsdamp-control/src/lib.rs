@@ -26,6 +26,7 @@ pub use dsdamp_engine::player::{
     Command, EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB, Equalizer, Event, HEADROOM_MIN_DB, Preset,
     QueueMeta, Repeat, State, Status, VOLUME_MAX_DB, VOLUME_MIN_DB,
 };
+pub use dsdamp_engine::folder;
 pub use dsdamp_engine::playlist_file;
 pub use dsdamp_engine::readahead::{BYTE_CAP, FeedReport, MountKind, TARGET};
 pub use dsdamp_engine::renderer::{Delivery, MixerResampling, OutputInfo, Renderer};
