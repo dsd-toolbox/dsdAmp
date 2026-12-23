@@ -154,6 +154,7 @@ impl Core {
         let renderer = std::mem::replace(&mut self.renderer, new.renderer);
         let id = std::mem::replace(&mut self.state.output_id, new.id);
         self.state.renderer = self.renderer.name();
+        self.state.own_volume = !self.renderer.engine_gain();
         self.renderer.set_bit_perfect(self.bit_perfect);
         // Before the first sample, so a track does not start at full volume.
         self.push_gain(true);

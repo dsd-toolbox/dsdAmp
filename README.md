@@ -193,10 +193,18 @@ title bar or the O beside the time opens the menu of outputs, which fills up whi
 searched; the track carries on at the same position on the one you pick. Volume and the equalizer apply to PCM
 output only. Click the visualiser to switch between the spectrum, the oscilloscope and off.
 The title bar moves the window, and the EQ and PL buttons and the shade buttons open, close
-and roll up the windows. `--skin` loads a classic `.wsz` skin, and `--zoom` sets the
-size (2, Winamp's double size, by default). Playlist text uses a bundled Liberation Sans font
-(SIL OFL 1.1; `LICENSES/OFL-1.1-LiberationSans.txt`) with system fallback for scripts it lacks.
+and roll up the windows. `--skin` loads a classic `.wsz` skin, and `--zoom` sets the size (2,
+Winamp's double size, at first). Both are remembered, as are the open windows and, except on
+Wayland, the window's place; `--skin none` goes back to the built-in skin. Playlist text uses a
+bundled Liberation Sans font (SIL OFL 1.1; `LICENSES/OFL-1.1-LiberationSans.txt`) with system
+fallback for scripts it lacks.
 On Linux it runs on Wayland or X11, loading their libraries at run time.
+
+The window and `dsdamp-cli tui` share what they remember: volume, balance, mute, equalizer,
+shuffle, repeat, bit-perfect, headroom, fixed volume, the SACD area, and the queue with the place
+in it. The next start shows that queue, stopped; Play goes on from there. Files on the command
+line replace it. `dsdamp-cli play` and the other commands neither use nor change any of this. The
+files are in `~/.config/dsdamp` ([where else, and what is in them](docs/control-api.md#saved-settings)).
 
 ## Documentation
 

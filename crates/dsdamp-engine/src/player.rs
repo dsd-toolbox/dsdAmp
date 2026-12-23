@@ -112,6 +112,26 @@ impl QueueMeta {
     }
 }
 
+/// The settings that shape the sound, for [`Command::LoadSound`]. The fields are those of
+/// [`State`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sound {
+    /// Decibels.
+    pub volume_db: f32,
+    /// `-1` to `1`.
+    pub balance: f32,
+    /// Silence.
+    pub muted: bool,
+    /// The equalizer.
+    pub equalizer: Equalizer,
+    /// Bit-perfect mode.
+    pub bit_perfect: bool,
+    /// Decibels.
+    pub headroom_db: f32,
+    /// Fixed volume.
+    pub fixed_volume: bool,
+}
+
 /// A request to the player.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -119,6 +139,24 @@ pub enum Command {
     /// Replace the queue with these files and play the first. An M3U, M3U8 or PLS file is
     /// replaced by the files it lists.
     Open(Vec<PathBuf>),
+    /// Replace the queue, as it was saved earlier, and play nothing: whatever plays stops, and
+    /// the entry at `index` becomes the current one. The next [`Command::Play`] starts it at
+    /// `position`. The files are not opened or looked for: one that is missing stays in the
+    /// queue and fails when it is played. A playlist file or SACD ISO is not expanded.
+    LoadQueue {
+        /// The entries, as [`State::queue`] listed them.
+        paths: Vec<PathBuf>,
+        /// Their display metadata, as in [`State::queue_meta`].
+        meta: BTreeMap<PathBuf, QueueMeta>,
+        /// The current entry. An index past the end is none.
+        index: Option<usize>,
+        /// Where in that entry to start. From its start when the entry is shorter.
+        position: Duration,
+    },
+    /// Bring back the settings that shape the sound, as they were saved earlier. Every value is
+    /// clamped like the command that sets it. Unlike those commands this is not the user moving
+    /// a control, so an output that keeps its own volume is not turned up or down by it.
+    LoadSound(Sound),
     /// Play: resume when paused, start the current track when stopped.
     Play,
     /// Pause when playing.
@@ -226,7 +264,8 @@ pub struct State {
     pub track: Option<TrackInfo>,
     /// Where it plays and in what format.
     pub output: Option<OutputInfo>,
-    /// Time played of the current track.
+    /// Time played of the current track. While stopped, where [`Command::Play`] will start it:
+    /// zero, except after [`Command::LoadQueue`].
     pub position: Duration,
     /// The renderer's name.
     pub renderer: String,
@@ -254,6 +293,9 @@ pub struct State {
     pub headroom_db: f32,
     /// Fixed volume is on. See [`Command::SetFixedVolume`].
     pub fixed_volume: bool,
+    /// The output keeps its own volume (a network speaker): the engine's volume and equalizer
+    /// do not shape what it plays.
+    pub own_volume: bool,
     /// The identifier of the output in use. Empty when the player was started without one.
     pub output_id: String,
     /// The output being opened by [`Command::SwitchOutput`], until it is in use or has failed.
@@ -283,6 +325,7 @@ impl Default for State {
             bit_perfect: false,
             headroom_db: 0.0,
             fixed_volume: false,
+            own_volume: false,
             output_id: String::new(),
             switching_to: None,
         }
@@ -378,8 +421,12 @@ impl Player {
     pub fn spawn_switchable(first: Opened, open: OpenOutput) -> Result<Player> {
         let Opened { id, renderer } = first;
         let (tx, rx) = mpsc::channel();
-        let state =
-            Arc::new(Mutex::new(State { renderer: renderer.name(), output_id: id, ..State::default() }));
+        let state = Arc::new(Mutex::new(State {
+            renderer: renderer.name(),
+            own_volume: !renderer.engine_gain(),
+            output_id: id,
+            ..State::default()
+        }));
         let subscribers: Subscribers = Arc::default();
         let live = Arc::new(Mutex::new(None));
         let mut core = Core {
@@ -403,6 +450,7 @@ impl Player {
             headroom_db: 0.0,
             fixed_volume: false,
             outputs: Outputs::new(open, tx.clone()),
+            resume: None,
         };
         let thread =
             std::thread::Builder::new().name("dsdamp-player".to_owned()).spawn(move || core.run(&rx))?;
@@ -487,6 +535,8 @@ struct Core {
     fixed_volume: bool,
     /// Switching between outputs.
     outputs: Outputs,
+    /// Where the stopped current entry starts when it is played, after a queue was loaded.
+    resume: Option<Duration>,
 }
 
 impl Core {
@@ -536,6 +586,9 @@ impl Core {
     fn command(&mut self, command: Command) {
         match command {
             Command::Open(paths) => self.open(paths),
+            Command::LoadQueue { paths, meta, index, position } => {
+                self.load_queue(paths, meta, index, position);
+            }
             Command::Play => self.play(),
             Command::Pause => {
                 if self.state.status == Status::Playing {
@@ -572,6 +625,7 @@ impl Core {
                 let effect = self.playlist.relocate(from, to);
                 self.apply(effect, PlayPolicy::IfRunning);
             }
+            Command::LoadSound(sound) => self.load_sound(sound),
             Command::SetVolume(db) => self.set_volume(db),
             Command::SetBalance(balance) => self.set_balance(balance),
             Command::SetMute(muted) => self.set_muted(muted),
@@ -650,6 +704,23 @@ impl Core {
         self.apply(effect, PlayPolicy::Always);
     }
 
+    fn load_queue(
+        &mut self,
+        paths: Vec<PathBuf>,
+        meta: BTreeMap<PathBuf, QueueMeta>,
+        index: Option<usize>,
+        position: Duration,
+    ) {
+        self.track_meta = meta;
+        self.playlist.load(paths, index);
+        self.halt();
+        if self.playlist.current().is_some() && !position.is_zero() {
+            self.resume = Some(position);
+            self.state.position = position;
+        }
+        self.publish();
+    }
+
     fn play(&mut self) {
         match self.state.status {
             Status::Paused => self.set_paused(false),
@@ -661,7 +732,16 @@ impl Core {
                 }
                 let index = self.playlist.current().unwrap_or(0);
                 self.playlist.confirm(index);
+                let resume = self.resume;
                 self.play_from(index);
+                // An output that could not be reached keeps the place for the next try.
+                if let (Some(at), Status::Stopped, Some(_)) =
+                    (resume, self.state.status, self.playlist.current())
+                {
+                    self.resume = resume;
+                    self.state.position = at;
+                    self.publish();
+                }
             }
         }
     }
@@ -684,11 +764,16 @@ impl Core {
                 }
                 self.publish();
             }
-            Transport::Goto(index) => match policy {
-                PlayPolicy::Always => self.play_from(index),
-                PlayPolicy::IfRunning if self.state.status == Status::Stopped => self.publish(),
-                PlayPolicy::IfRunning => self.play_from(index),
-            },
+            Transport::Goto(index) => {
+                // The place to resume belonged to the entry that was current.
+                self.resume = None;
+                if self.state.status != Status::Stopped || matches!(policy, PlayPolicy::Always) {
+                    self.play_from(index);
+                } else {
+                    self.state.position = Duration::ZERO;
+                    self.publish();
+                }
+            }
             Transport::Stop => self.end_queue(),
         }
     }
@@ -724,23 +809,50 @@ impl Core {
     }
 
     fn stop(&mut self) {
+        self.halt();
+        self.publish();
+    }
+
+    /// Stops without telling anyone yet.
+    fn halt(&mut self) {
         self.renderer.stop();
         *lock(&self.live) = None;
         self.queued_tracks.clear();
         self.feed = None;
         self.prefetched = None;
         self.outputs.parked = false;
+        self.resume = None;
         self.state.status = Status::Stopped;
         self.state.track = None;
         self.state.output = None;
         self.state.position = Duration::ZERO;
-        self.publish();
     }
 
     fn end_queue(&mut self) {
         self.playlist.clear_current();
         self.stop();
         self.emit(&Event::QueueEnded);
+    }
+
+    fn load_sound(&mut self, sound: Sound) {
+        // Not a number is the default, 0.
+        let within = |v: f32, min: f32, max: f32| if v.is_finite() { v.clamp(min, max) } else { 0.0 };
+        self.volume_db = within(sound.volume_db, VOLUME_MIN_DB, VOLUME_MAX_DB);
+        self.balance = within(sound.balance, -1.0, 1.0);
+        self.muted = sound.muted;
+        self.equalizer = Equalizer {
+            on: sound.equalizer.on,
+            preamp_db: within(sound.equalizer.preamp_db, EQ_MIN_DB, EQ_MAX_DB),
+            bands_db: sound.equalizer.bands_db.map(|db| within(db, EQ_MIN_DB, EQ_MAX_DB)),
+        };
+        self.bit_perfect = sound.bit_perfect;
+        self.headroom_db = within(sound.headroom_db, HEADROOM_MIN_DB, 0.0);
+        self.fixed_volume = sound.fixed_volume;
+        self.renderer.set_bit_perfect(self.bit_perfect);
+        // Snapped, as at the start of a track: a speaker with its own volume keeps it.
+        self.push_gain(true);
+        self.push_eq(true);
+        self.publish();
     }
 
     fn set_volume(&mut self, db: f32) {
@@ -892,11 +1004,15 @@ impl Core {
     /// reached on another output.
     fn play_at(&mut self, mut index: usize, mut resume: Option<Duration>) {
         self.queued_tracks.clear();
+        // The place in a loaded queue counts for this entry only: when it fails, the next one
+        // starts at its beginning. Unlike `resume`, it says nothing about the file being good.
+        let mut saved = self.resume.take();
         while let Some(path) = self.playlist.entry(index).cloned() {
             self.playlist.confirm(index);
             let next_index = self.playlist.successor();
             let ready = self.take_prefetched(index, &path);
-            match self.start_at(&path, ready, next_index, resume.unwrap_or_default()) {
+            let position = resume.or(saved).unwrap_or_default();
+            match self.start_at(&path, ready, next_index, position) {
                 Ok(()) => return,
                 Err(StartError::Output(e)) if self.revert_output(&e, resume.is_some()) => continue,
                 Err(StartError::Source(e) | StartError::Output(e)) if e.is_output_level() => {
@@ -908,6 +1024,7 @@ impl Core {
                 }
             }
             resume = None;
+            saved = None;
             match self.playlist.skip_broken(index) {
                 Some(next) => index = next,
                 None => break,
@@ -937,6 +1054,8 @@ impl Core {
             (Some(n), Some(ni)) if !same_format(&info, n) => next.take().map(|src| (ni, src)),
             _ => None,
         };
+        // A saved position can be past the end when the file has changed since.
+        let position = if position < info.duration() { position } else { Duration::ZERO };
         let started = self.renderer.start_from(source, next, position).map_err(StartError::Output)?;
         let queued = started.queued;
         self.outputs.started(started.origin);

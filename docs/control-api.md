@@ -204,6 +204,7 @@ meaning.
 |---|---|
 | `output_id` | The identifier of the output in use. Empty for a session started with `Session::start`, which is given a renderer and no name. |
 | `switching_to` | The identifier being opened, or `None`. |
+| `own_volume` | The output keeps its own volume (a network speaker). |
 
 | Event | Meaning |
 |---|---|
@@ -254,6 +255,71 @@ its zones only to a paired extension, so it is one entry for the only zone.
 
 The remote transport and the MPD listener do not carry this command, the two fields or the
 event.
+
+### Loading a saved session
+
+| Command | Effect |
+|---|---|
+| `LoadSound(Sound)` | Bring back volume, balance, mute, the equalizer, bit-perfect mode, headroom and fixed volume together. Values are clamped like the single commands. An output that keeps its own volume is not turned up or down by it. |
+| `LoadQueue { paths, meta, index, position }` | Replace the queue as it was saved, and play nothing. What plays stops, and the entry at `index` becomes the current one (an index past the end is none). The next `Play` starts it at `position`, without a sound from before it. An entry shorter than that starts at the beginning. Files are not opened or looked for, so a missing one stays in the list and fails when it is played. Playlist files and SACD ISOs are not expanded. |
+
+While stopped after `LoadQueue`, `State.position` is the place `Play` will start from. Moving to
+another entry, or `Stop`, sets it back to zero. An output that can't be reached keeps it. The
+command is in-process: the network transport and the MPD listener don't carry it.
+
+### Saved settings
+
+`Session::restore` reads the saved settings and queue, sends the ordinary commands for them, and
+saves changes from then on. It never starts playback. Who calls it is the rule for what is
+remembered:
+
+| Front end | Saved settings and queue |
+|---|---|
+| The skinned window, `dsdamp-cli tui` | Restored at start and saved. Files on the command line replace the saved queue and play; the settings still come back. `--area` wins over the saved area. |
+| `dsdamp-cli play`, `serve`, `mpd`, `remote` and the other commands | Neither read nor written. A script gets the same volume every time, and does not replace the queue somebody left in the player. |
+
+An output that keeps its own volume (`State.own_volume`, a network speaker) is not turned up or
+down when settings come back, and sound settings changed while it is in use are not saved.
+AirPlay and SlimProto have no volume to keep: a track there starts at the restored one. After
+a change to an output the engine applies volume on, the current settings are in force and are
+saved again.
+
+The file is `settings.json` in dsdamp's config folder: `$XDG_CONFIG_HOME/dsdamp` when that is
+set, otherwise `~/.config/dsdamp`, `~/Library/Application Support/dsdamp` on macOS or
+`%APPDATA%\dsdamp` on Windows. It is JSON with `"version": 1`:
+
+```json
+{
+  "version": 1,
+  "sound": { "volume_db": -12.5, "balance": 0.0, "muted": false, "equalizer": true,
+             "preamp_db": 0.0, "bands_db": [4, 3, 1, -1, -1, 1, 3, 4, 4, 3],
+             "bit_perfect": false, "headroom_db": 0.0, "fixed_volume": false },
+  "shuffle": false, "repeat": "all", "sacd_area": "stereo",
+  "queue": { "index": 0, "position_ms": 61000,
+             "entries": [ { "path": "/music/01.dsf" },
+                          { "path": "/music/Caf%E9.flac", "escaped": true } ] }
+}
+```
+
+- Paths are absolute. One that is not UTF-8 is written with `%XX` for its other bytes and
+  `"escaped": true`. SACD entries also carry their title, artist and length (`meta`).
+- A missing key takes its default and a value out of range is brought into it. Unknown keys are
+  written back unchanged.
+- A missing file is not mentioned. One that is damaged, over 16 MiB or from a newer dsdamp is
+  renamed to `settings.json.damaged` or `settings.json.newer` (then `-2` and so on, up to 20) and
+  reported, and the defaults are used. If it can't be read or renamed, nothing is saved in that
+  run, so it is not overwritten.
+- It is written on a thread of its own, at most once a second, and on exit. The position alone is
+  written every 30 seconds. After a crash those are the most that is lost.
+- It is written beside the old one and renamed, with permissions `0600` on Unix, because it names
+  personal files. With two players open the last one to change something wins; one that changes
+  nothing does not write.
+- The first 100 000 queue entries are kept. If the file would still be over 16 MiB, the queue is
+  left out and that is reported.
+
+The skinned window keeps its skin, zoom, open and rolled-up windows and place in `window.json`
+beside it, by the same rules (`settings::Store`, `settings::Autosave`). The core knows nothing
+of that file.
 
 ## Read-ahead report
 

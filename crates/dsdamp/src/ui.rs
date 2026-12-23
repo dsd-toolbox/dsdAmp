@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use crate::chrome::Layout;
 use dsdamp_control::{
     Command, EQ_BANDS, Encoding, Event, OutputList, Preset, Repeat, State, Status, TrackInfo, VOLUME_MIN_DB,
 };
@@ -186,6 +187,26 @@ impl Ui {
             message: None,
             now: Duration::ZERO,
         }
+    }
+
+    /// Which windows are open and rolled up.
+    pub fn layout(&self) -> Layout {
+        Layout {
+            main_shade: self.main_shade,
+            equalizer: self.show_eq,
+            equalizer_shade: self.eq_shade,
+            playlist: self.show_playlist,
+            playlist_shade: self.playlist_shade,
+        }
+    }
+
+    /// Opens, closes and rolls up the windows as `layout` says.
+    pub fn set_layout(&mut self, layout: Layout) {
+        self.main_shade = layout.main_shade;
+        self.show_eq = layout.equalizer;
+        self.eq_shade = layout.equalizer_shade;
+        self.show_playlist = layout.playlist;
+        self.playlist_shade = layout.playlist_shade;
     }
 
     /// The open windows, top to bottom: which, where (y) and how tall.

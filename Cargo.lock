@@ -643,6 +643,7 @@ dependencies = [
  "clap",
  "dsdamp-control",
  "dsdamp-skin",
+ "serde",
  "softbuffer",
  "winit",
 ]

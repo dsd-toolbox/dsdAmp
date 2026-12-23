@@ -141,6 +141,17 @@ impl Playlist {
         Transport::Goto(0)
     }
 
+    /// Replaces the entries like [`Playlist::open`], with `index` current instead of the first
+    /// entry, and starts nothing. An index past the end is no index.
+    pub(crate) fn load(&mut self, paths: Vec<PathBuf>, index: Option<usize>) {
+        let _ = self.open(paths);
+        self.current = index.filter(|i| *i < self.entries.len());
+        if self.shuffle {
+            self.order.clear();
+            self.build_order();
+        }
+    }
+
     pub(crate) fn enqueue(&mut self, paths: Vec<PathBuf>) -> Transport {
         if paths.is_empty() {
             return Transport::None;
@@ -552,6 +563,24 @@ mod tests {
             Transport::Goto(i) => i,
             other => panic!("expected goto, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_loaded_queue_shuffles_from_its_current_entry() {
+        let mut p = Playlist::new();
+        p.set_shuffle(true);
+        p.load(paths(4), Some(2));
+        let mut seen = vec![p.current().unwrap()];
+        assert_eq!(seen, vec![2]);
+        while let Transport::Goto(i) = p.natural_end() {
+            seen.push(i);
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, vec![0, 1, 2, 3]);
+        p.load(paths(2), Some(2));
+        assert_eq!(p.current(), None);
+        p.load(Vec::new(), Some(0));
+        assert_eq!((p.current(), p.entries().len()), (None, 0));
     }
 
     #[test]

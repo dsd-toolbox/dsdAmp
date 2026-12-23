@@ -12,7 +12,8 @@
 //! Version 1 adds queue editing, volume, balance, mute, shuffle, repeat and format fields.
 //! Version 2 adds the equalizer and the visualiser. Version 3 adds bit-perfect mode, headroom,
 //! fixed volume and the read-ahead report. Version 4 adds changing the output while running
-//! ([`Command::SwitchOutput`], [`output`]). The contract is docs/control-api.md.
+//! ([`Command::SwitchOutput`], [`output`]) and saving the settings and the queue between runs
+//! ([`settings`]). The contract is docs/control-api.md.
 //!
 //! ```
 //! use dsdamp_control::{Command, Session, Status, outputs};
@@ -38,6 +39,7 @@ pub use dsdamp_sink::pcm::Visualiser;
 pub mod mpd;
 pub mod output;
 pub mod remote;
+pub mod settings;
 
 pub use output::{OutputEntry, OutputId, OutputKind, OutputList};
 
@@ -51,7 +53,9 @@ pub const API_VERSION: u32 = 4;
 /// A running core: a player on one renderer.
 #[derive(Debug)]
 pub struct Session {
+    // Dropped first: the keeper then saves the player's last state and ends.
     player: Player,
+    keeper: Option<settings::Keeper>,
 }
 
 impl Session {
@@ -68,7 +72,7 @@ impl Session {
 
     /// Starts a core on `first` that opens other outputs with `open`.
     pub fn start_with(first: Opened, open: OpenOutput) -> Result<Session> {
-        Ok(Session { player: Player::spawn_switchable(first, open)? })
+        Ok(Session { player: Player::spawn_switchable(first, open)?, keeper: None })
     }
 
     /// Sends a command.

@@ -4,10 +4,9 @@
 //! (`0o600` on Unix) written atomically via temp file + rename. Never logs token values.
 
 use crate::error::{Error, Result};
-use crate::http::random_u64;
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// Largest config file read from disk.
@@ -24,22 +23,7 @@ pub struct TokenStore {
 
 /// Returns the default path for Roon pairing state in dsdamp's config directory.
 pub fn default_config_path() -> Option<PathBuf> {
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
-        return Some(xdg.join("dsdamp").join("roon.json"));
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
-        return Some(home.join("Library").join("Application Support").join("dsdamp").join("roon.json"));
-    }
-    #[cfg(target_os = "windows")]
-    if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from).filter(|p| p.is_absolute()) {
-        return Some(appdata.join("dsdamp").join("roon.json"));
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
-        return Some(home.join(".config").join("dsdamp").join("roon.json"));
-    }
-    None
+    dsdamp_engine::config::config_dir().map(|dir| dir.join("roon.json"))
 }
 
 impl TokenStore {
@@ -71,35 +55,13 @@ impl TokenStore {
 
     /// Saves pairing credentials atomically to `path` with mode `0o600` on Unix.
     pub fn save(&self, path: &Path) -> Result<()> {
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .ok_or_else(|| Error::Protocol("pairing store path has no parent".to_owned()))?;
-        fs::create_dir_all(parent)?;
         let payload = serde_json::json!({
             "paired_core_id": self.paired_core_id,
             "tokens": self.tokens,
         });
         let bytes = serde_json::to_vec_pretty(&payload)
             .map_err(|e| Error::Protocol(format!("JSON encode pairing store: {e}")))?;
-
-        let tmp = parent.join(format!(".roon.json.tmp-{}-{:016x}", std::process::id(), random_u64()));
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-        let write_res = (|| -> std::io::Result<()> {
-            let mut f = opts.open(&tmp)?;
-            f.write_all(&bytes)?;
-            f.sync_data()?;
-            drop(f);
-            fs::rename(&tmp, path)?;
-            Ok(())
-        })();
-        if write_res.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        write_res?;
+        dsdamp_engine::config::write_private(path, &bytes)?;
         Ok(())
     }
 
@@ -127,6 +89,7 @@ impl TokenStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::random_u64;
 
     #[test]
     fn load_save_roundtrip_and_missing() {
