@@ -1,0 +1,17 @@
+name: macos-label-probe
+on:
+  push:
+    branches: [agent/macos-label-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: probe ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-14, macos-15, macos-26, macos-latest]
+    steps:
+      - run: uname -m && sw_vers
