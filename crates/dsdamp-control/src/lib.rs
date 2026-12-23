@@ -11,7 +11,8 @@
 //!
 //! Version 1 adds queue editing, volume, balance, mute, shuffle, repeat and format fields.
 //! Version 2 adds the equalizer and the visualiser. Version 3 adds bit-perfect mode, headroom,
-//! fixed volume and the read-ahead report. The contract is docs/control-api.md.
+//! fixed volume and the read-ahead report. [`settings`] saves the settings and the queue
+//! between runs. The contract is docs/control-api.md.
 //!
 //! ```
 //! use dsdamp_control::{Command, Session, Status, outputs};
@@ -36,6 +37,7 @@ pub use dsdamp_sink::pcm::Visualiser;
 
 pub mod mpd;
 pub mod remote;
+pub mod settings;
 
 use dsdamp_engine::player::Player;
 use std::path::Path;
@@ -47,13 +49,18 @@ pub const API_VERSION: u32 = 3;
 /// A running core: a player on one renderer.
 #[derive(Debug)]
 pub struct Session {
+    // Dropped first: the keeper then saves the player's last state and ends.
     player: Player,
+    keeper: Option<settings::Keeper>,
+    /// Whether the engine applies volume on this output. A network speaker has its own.
+    engine_gain: bool,
 }
 
 impl Session {
     /// Starts a core playing through `renderer`.
     pub fn start(renderer: Box<dyn Renderer>) -> Result<Session> {
-        Ok(Session { player: Player::spawn(renderer)? })
+        let engine_gain = renderer.engine_gain();
+        Ok(Session { player: Player::spawn(renderer)?, keeper: None, engine_gain })
     }
 
     /// Sends a command.

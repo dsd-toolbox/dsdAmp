@@ -116,6 +116,22 @@ fn main() {
     net_message_seeds();
     dsd_pack_seeds();
     playlist_seeds();
+    settings_seeds();
+}
+
+/// Settings files for `saved_settings`: the defaults, everything set, and a newer version.
+fn settings_seeds() {
+    use dsdamp_control::settings::{Settings, encode};
+    let dir = Path::new("corpus/saved_settings");
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join("defaults.json"), encode(&Settings::default()).unwrap().0).unwrap();
+    let full = br#"{"version":1,"sound":{"volume_db":-12.5,"balance":0.5,"muted":true,"equalizer":true,
+"preamp_db":-3,"bands_db":[1,2,3,4,5,-1,-2,-3,-4,-5.5],"bit_perfect":true,"headroom_db":-6,"fixed_volume":true},
+"shuffle":true,"repeat":"one","sacd_area":"multichannel","queue":{"index":1,"position_ms":61000,"entries":[
+{"path":"/m/Caf%E9 100%25.flac","escaped":true},
+{"path":"/m/d.iso#sacd:stereo:1","meta":{"title":"T","artist":"A","duration_ms":9000}}]},"output":{"name":"DAC"}}"#;
+    fs::write(dir.join("full.json"), full).unwrap();
+    fs::write(dir.join("newer.json"), br#"{"version":2,"sound":7}"#).unwrap();
 }
 
 /// Inputs for `playlist_file`: a kind byte (0 M3U, 1 M3U8, 2 PLS), then the file.

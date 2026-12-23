@@ -101,6 +101,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "saved_settings"
+path = "fuzz_targets/saved_settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "source_read"
 path = "fuzz_targets/source_read.rs"
 test = false
