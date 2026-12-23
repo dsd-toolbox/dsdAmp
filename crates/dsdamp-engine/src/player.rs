@@ -114,6 +114,21 @@ pub enum Command {
     /// Replace the queue with these files and play the first. An M3U, M3U8 or PLS file is
     /// replaced by the files it lists.
     Open(Vec<PathBuf>),
+    /// Replace the queue, as it was saved earlier, and play nothing: whatever plays stops, and
+    /// the entry at `index` becomes the current one. The next [`Command::Play`] starts it at
+    /// `position`. The files are not opened or looked for: one that is missing stays in the
+    /// queue and fails when it is played. A playlist file or SACD ISO is not expanded.
+    LoadQueue {
+        /// The entries, as [`State::queue`] listed them.
+        paths: Vec<PathBuf>,
+        /// Their display metadata, as in [`State::queue_meta`].
+        meta: BTreeMap<PathBuf, QueueMeta>,
+        /// The current entry. An index past the end is none.
+        index: Option<usize>,
+        /// Where in that entry to start. From its start when the output can't seek, or when the
+        /// entry is shorter.
+        position: Duration,
+    },
     /// Play: resume when paused, start the current track when stopped.
     Play,
     /// Pause when playing.
@@ -216,7 +231,8 @@ pub struct State {
     pub track: Option<TrackInfo>,
     /// Where it plays and in what format.
     pub output: Option<OutputInfo>,
-    /// Time played of the current track.
+    /// Time played of the current track. While stopped, where [`Command::Play`] will start it:
+    /// zero, except after [`Command::LoadQueue`].
     pub position: Duration,
     /// The renderer's name.
     pub renderer: String,
@@ -368,6 +384,7 @@ impl Player {
             bit_perfect: false,
             headroom_db: 0.0,
             fixed_volume: false,
+            resume: None,
         };
         let thread =
             std::thread::Builder::new().name("dsdamp-player".to_owned()).spawn(move || core.run(&rx))?;
@@ -450,6 +467,8 @@ struct Core {
     bit_perfect: bool,
     headroom_db: f32,
     fixed_volume: bool,
+    /// Where the stopped current entry starts when it is played, after a queue was loaded.
+    resume: Option<Duration>,
 }
 
 impl Core {
@@ -498,6 +517,9 @@ impl Core {
     fn command(&mut self, command: Command) {
         match command {
             Command::Open(paths) => self.open(paths),
+            Command::LoadQueue { paths, meta, index, position } => {
+                self.load_queue(paths, meta, index, position);
+            }
             Command::Play => self.play(),
             Command::Pause => {
                 if self.state.status == Status::Playing {
@@ -611,6 +633,23 @@ impl Core {
         self.apply(effect, PlayPolicy::Always);
     }
 
+    fn load_queue(
+        &mut self,
+        paths: Vec<PathBuf>,
+        meta: BTreeMap<PathBuf, QueueMeta>,
+        index: Option<usize>,
+        position: Duration,
+    ) {
+        self.track_meta = meta;
+        self.playlist.load(paths, index);
+        self.halt();
+        if self.playlist.current().is_some() && !position.is_zero() {
+            self.resume = Some(position);
+            self.state.position = position;
+        }
+        self.publish();
+    }
+
     fn play(&mut self) {
         match self.state.status {
             Status::Paused => self.set_paused(false),
@@ -622,7 +661,20 @@ impl Core {
                 }
                 let index = self.playlist.current().unwrap_or(0);
                 self.playlist.confirm(index);
+                if self.resume.is_some() && self.renderer.engine_gain() {
+                    // The stream opens at the track's start: silent until it has moved on.
+                    self.renderer.set_gain(Gain { muted: true, ..Gain::default() }, true);
+                }
+                let resume = self.resume;
                 self.play_from(index);
+                // An output that could not be reached keeps the place for the next try.
+                if let (Some(at), Status::Stopped, Some(_)) =
+                    (resume, self.state.status, self.playlist.current())
+                {
+                    self.resume = resume;
+                    self.state.position = at;
+                    self.publish();
+                }
             }
         }
     }
@@ -645,11 +697,16 @@ impl Core {
                 }
                 self.publish();
             }
-            Transport::Goto(index) => match policy {
-                PlayPolicy::Always => self.play_from(index),
-                PlayPolicy::IfRunning if self.state.status == Status::Stopped => self.publish(),
-                PlayPolicy::IfRunning => self.play_from(index),
-            },
+            Transport::Goto(index) => {
+                // The place to resume belonged to the entry that was current.
+                self.resume = None;
+                if self.state.status != Status::Stopped || matches!(policy, PlayPolicy::Always) {
+                    self.play_from(index);
+                } else {
+                    self.state.position = Duration::ZERO;
+                    self.publish();
+                }
+            }
             Transport::Stop => self.end_queue(),
         }
     }
@@ -677,16 +734,22 @@ impl Core {
     }
 
     fn stop(&mut self) {
+        self.halt();
+        self.publish();
+    }
+
+    /// Stops without telling anyone yet.
+    fn halt(&mut self) {
         self.renderer.stop();
         *lock(&self.live) = None;
         self.queued_tracks.clear();
         self.feed = None;
         self.prefetched = None;
+        self.resume = None;
         self.state.status = Status::Stopped;
         self.state.track = None;
         self.state.output = None;
         self.state.position = Duration::ZERO;
-        self.publish();
     }
 
     fn end_queue(&mut self) {
@@ -864,6 +927,8 @@ impl Core {
         ready: Option<Box<dyn Source>>,
         next_index: Option<usize>,
     ) -> Result<()> {
+        // For this entry only: when it fails, the next one starts at its beginning.
+        let resume = self.resume.take();
         let source = match ready {
             Some(s) => s,
             None => readahead::open_buffered(path)?,
@@ -879,10 +944,12 @@ impl Core {
             _ => None,
         };
         let (out, queued) = self.renderer.start_gapless(source, next)?;
+        let resume = resume.filter(|at| *at < info.duration());
         self.state.status = Status::Playing;
         self.state.track = Some(info);
         self.state.output = Some(out);
-        self.state.position = Duration::ZERO;
+        // An output that can't seek plays from the start.
+        self.state.position = resume.and_then(|at| self.renderer.seek(at).ok()).unwrap_or(Duration::ZERO);
         self.feed = feed;
         self.queued_tracks.clear();
         if queued {

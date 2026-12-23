@@ -1594,3 +1594,114 @@ fn flac_with_unknown_header_length_plays_every_frame() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Loads `paths` as a saved queue.
+fn load(player: &Player, paths: Vec<PathBuf>, index: Option<usize>, position: Duration) {
+    let meta = std::collections::BTreeMap::new();
+    player.send(Command::LoadQueue { paths, meta, index, position }).unwrap();
+}
+
+/// The player's state once every command sent so far has run.
+fn settled(player: &Player) -> dsdamp_engine::player::State {
+    let events = player.subscribe();
+    let marker = if player.state().headroom_db == -1.0 { -2.0 } else { -1.0 };
+    player.send(Command::SetHeadroom(marker)).unwrap();
+    wait_for(&events, |e| matches!(e, Event::State(s) if s.headroom_db == marker));
+    player.state()
+}
+
+#[test]
+fn a_loaded_queue_is_silent_and_keeps_missing_files() {
+    let (dir, mut files) = queue_of_three("load-silent");
+    files.insert(1, dir.join("gone.wav"));
+    let (sink, captured, _) = CaptureSink::new(44_100, Pace::RealTime);
+    let player = Player::spawn(Box::new(LocalRenderer::new(sink))).unwrap();
+    let events = player.subscribe();
+    load(&player, files.clone(), Some(1), Duration::from_millis(40));
+    let s = settled(&player);
+    assert_eq!((s.status, s.index, s.position), (Status::Stopped, Some(1), Duration::from_millis(40)));
+    assert_eq!(s.queue, files);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(captured.lock().unwrap().is_empty());
+    assert!(events.try_iter().all(|e| matches!(e, Event::State(s) if s.status == Status::Stopped)));
+
+    // The missing entry fails when it is played; the next one starts at its beginning.
+    player.send(Command::Play).unwrap();
+    let seen = wait_for(&events, |e| matches!(e, Event::State(s) if s.status == Status::Playing));
+    assert!(seen.iter().any(|e| matches!(e, Event::TrackFailed { path, .. } if *path == files[1])));
+    let Some(Event::State(s)) = seen.last() else { panic!("no state") };
+    assert_eq!((s.index, s.position), (Some(2), Duration::ZERO));
+
+    // An index past the end is no index, and loading over a playing queue stops it.
+    load(&player, files.clone(), Some(9), Duration::from_secs(1));
+    let s = settled(&player);
+    assert_eq!((s.status, s.index, s.position), (Status::Stopped, None, Duration::ZERO));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_loaded_queue_resumes_at_its_place_without_a_sound_from_the_start() {
+    let dir = scratch("load-resume");
+    let path = dir.join("index.wav");
+    write_wav_frame_index(&path, 44_100, 30_000);
+    let (sink, captured, _) = CaptureSink::new(44_100, Pace::RealTime);
+    let player = Player::spawn(Box::new(LocalRenderer::new(sink))).unwrap();
+    let events = player.subscribe();
+    load(&player, vec![path.clone()], Some(0), Duration::from_millis(500));
+    player.send(Command::Play).unwrap();
+    wait_for(&events, |e| matches!(e, Event::QueueEnded));
+    let left: Vec<i64> = captured.lock().unwrap().iter().step_by(2).map(|s| frame_index(*s)).collect();
+    let first = left.iter().copied().find(|i| *i != 0).unwrap();
+    assert!((22_000..22_100).contains(&first), "sound began at frame {first}");
+    assert!(left.iter().all(|i| *i == 0 || *i >= first), "a sound from before the saved place");
+    assert_eq!(left.iter().max(), Some(&29_999));
+
+    // A place past the end of the file starts it from the beginning.
+    load(&player, vec![path], Some(0), Duration::from_secs(60));
+    player.send(Command::Play).unwrap();
+    let seen = wait_for(&events, |e| matches!(e, Event::State(s) if s.status == Status::Playing));
+    assert!(matches!(seen.last(), Some(Event::State(s)) if s.position == Duration::ZERO));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn moving_to_another_entry_forgets_the_loaded_place() {
+    let (dir, files) = queue_of_three("load-move");
+    let player = Player::spawn(Box::new(LocalRenderer::new(NullSink::new(Pace::RealTime)))).unwrap();
+    load(&player, files.clone(), Some(1), Duration::from_millis(50));
+    // Edits around the entry keep its place.
+    player.send(Command::Move { from: 1, to: 0 }).unwrap();
+    let s = settled(&player);
+    assert_eq!((s.index, s.position), (Some(0), Duration::from_millis(50)));
+    player.send(Command::Next).unwrap();
+    let s = settled(&player);
+    assert_eq!((s.status, s.index, s.position), (Status::Stopped, Some(1), Duration::ZERO));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unreachable_output_keeps_the_loaded_place() {
+    let (dir, files) = queue_of_three("load-lost");
+    let player = Player::spawn(Box::new(LocalRenderer::new(ClosedSink))).unwrap();
+    let events = player.subscribe();
+    load(&player, files, Some(2), Duration::from_millis(70));
+    player.send(Command::Play).unwrap();
+    wait_for(&events, |e| matches!(e, Event::OutputLost { .. }));
+    let s = settled(&player);
+    assert_eq!((s.status, s.index, s.position), (Status::Stopped, Some(2), Duration::from_millis(70)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An output with no device behind it.
+#[derive(Debug)]
+struct ClosedSink;
+
+impl PcmSink for ClosedSink {
+    fn name(&self) -> String {
+        "no device".to_owned()
+    }
+
+    fn open(&mut self, _spec: StreamSpec) -> dsdamp_sink::Result<PcmStream> {
+        Err(dsdamp_sink::Error::Device("unplugged".to_owned()))
+    }
+}
