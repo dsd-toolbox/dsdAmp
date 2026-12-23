@@ -1250,7 +1250,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dsdamp-airplay-test-{}", random_u64()));
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("tone.wav");
-        let frames = 1024usize;
+        // Ten seconds, so the track is still playing when the volume changes below.
+        let frames = 441_000usize;
         let mut data = Vec::with_capacity(frames * 4);
         for i in 0..frames {
             let s = ((i as f32 * 0.1).sin() * 10_000.0) as i16;
@@ -1297,7 +1298,12 @@ mod tests {
         renderer.set_paused(true).unwrap();
         renderer.set_paused(false).unwrap();
         renderer.set_gain(Gain { muted: true, ..Gain::default() }, true);
-        std::thread::sleep(Duration::from_millis(40));
+        // The stream thread sends the volume; stop once the speaker has it.
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !seen_methods.lock().unwrap().iter().any(|m| m == "SET_PARAMETER:volume: -144.000000") {
+            assert!(Instant::now() < deadline, "saw {:?}", seen_methods.lock().unwrap());
+            std::thread::sleep(Duration::from_millis(5));
+        }
         renderer.stop();
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);

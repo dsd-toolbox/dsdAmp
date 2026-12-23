@@ -24,32 +24,26 @@ expect green pull_request '{"changes":{"result":"success","outputs":{"code":"fal
 expect red   pull_request '{"changes":{"result":"success","outputs":{}},"lint":{"result":"skipped"}}'   # no explicit output
 expect red   merge_group "{$chg,$base,\"test-other\":{\"result\":\"skipped\"}}"
 expect green merge_group "{$chg,$base,\"test-other\":{$ok},\"dependency-review\":{\"result\":\"skipped\"},\"fuzz-affected\":{\"result\":\"skipped\"}}"
-# The macOS tests on a push to main: skipped only with the merge queue's proof for the same commit.
-mv() { echo "\"merge-verified\":{\"result\":\"$1\",\"outputs\":{\"verified\":\"$2\"}}"; }
-mac_skip='"test-macos":{"result":"skipped"}'
-expect green push "{$chg,$base,$mac_skip,$(mv success true)}"
-expect red   push "{$chg,$base,$mac_skip,$(mv success false)}"
-expect red   push "{$chg,$base,$mac_skip,$(mv failure true)}"                        # the check itself broke
-expect red   push "{$chg,$base,$mac_skip,$(mv skipped true)}"
-expect red   push "{$chg,$base,$mac_skip}"                                           # no merge-verified at all
-expect red   push "{$chg,$base,$mac_skip,$(mv success '')}"
-expect red   merge_group "{$chg,$base,$mac_skip,$(mv success true)}"                # the queue always runs it
-expect green merge_group "{$chg,$base,\"test-macos\":{$ok},$(mv success false)}"
-expect green pull_request "{$chg,$base,$mac_skip,\"merge-verified\":{\"result\":\"skipped\"}}"
-expect red   push "{$chg,$base,\"test-macos\":{\"result\":\"cancelled\"},$(mv success true)}"   # verified does not excuse a red run
-expect red   push "{$chg,$base,\"test-macos\":{\"result\":\"failure\"},$(mv success false)}"
-
 # A macOS job GitHub never started (no runner, no step) stays red and says why; a test failure
-# does not get that message.
-needs_cancelled="{$chg,$base,\"test-macos\":{\"result\":\"cancelled\"},$(mv success false)}"
-unstarted='{"jobs":[{"name":"tests (aarch64-macos)","conclusion":"cancelled","runner_name":"","steps":[]}]}'
-ran='{"jobs":[{"name":"tests (aarch64-macos)","conclusion":"failure","runner_name":"Mac 7","steps":[{"name":"Tests (debug)"}]}]}'
-verdict() { NEEDS_JSON="$needs_cancelled" EVENT=push JOBS_JSON="$1" "$script" 2>&1; }
+# does not get that message. Attempts 2 and 3 are skipped when attempt 1 never ran.
+needs_failed="{$chg,$base,\"test-macos\":{\"result\":\"failure\"}}"
+att() { echo "{\"name\":\"macOS tests, attempt $1\",\"conclusion\":\"$2\",\"runner_name\":\"$3\",\"steps\":$4}"; }
+step='[{"name":"Tests (debug)"}]'
+unstarted="{\"jobs\":[$(att 1 cancelled '' '[]'),$(att 2 cancelled '' '[]'),$(att 3 skipped '' '[]')]}"
+ran="{\"jobs\":[$(att 1 cancelled '' '[]'),$(att 2 failure 'Mac 7' "$step")]}"
+none='{"jobs":[]}'
+verdict() { NEEDS_JSON="$needs_failed" EVENT=push JOBS_JSON="$1" "$script" 2>&1; }
 out=$(verdict "$unstarted"); rc=$?
-[[ $rc == 1 && "$out" == *"GitHub had no Mac runner"* ]] || { echo "FAIL: never-started macOS job: rc=$rc $out"; fail=1; }
+[[ $rc == 1 && "$out" == *"GitHub had no Mac runner"* ]] || { echo "FAIL: never-started macOS: rc=$rc $out"; fail=1; }
 out=$(verdict "$ran"); rc=$?
-[[ $rc == 1 && "$out" != *"no Mac runner"* && "$out" == *"RED      test-macos (cancelled)"* ]] || { echo "FAIL: a macOS job that ran: rc=$rc $out"; fail=1; }
-out=$(verdict ''); rc=$?
-[[ $rc == 1 && "$out" != *"no Mac runner"* ]] || { echo "FAIL: no job data: rc=$rc $out"; fail=1; }
+[[ $rc == 1 && "$out" != *"no Mac runner"* && "$out" == *"RED      test-macos (failure)"* ]] || { echo "FAIL: macOS that ran: rc=$rc $out"; fail=1; }
+for j in "$none" ''; do
+    out=$(verdict "$j"); rc=$?
+    [[ $rc == 1 && "$out" != *"no Mac runner"* ]] || { echo "FAIL: no job data: rc=$rc $out"; fail=1; }
+done
+# merge-verified: skipped only on a pull request.
+expect green pull_request "{$chg,$base,\"merge-verified\":{\"result\":\"skipped\"}}"
+expect red   push "{$chg,$base,\"merge-verified\":{\"result\":\"skipped\"}}"
+expect green push "{$chg,$base,\"merge-verified\":{$ok}}"
 [[ $fail == 0 ]] && echo "ci-ok self-test: all cases behave"
 exit $fail

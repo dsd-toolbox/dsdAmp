@@ -4,7 +4,9 @@
 # docs/, the licence texts, NOTICE, CITATION.cff) gives `code=false`, and the build, test, MSRV,
 # cargo-deny and CodeQL jobs skip; skipped jobs and steps count as passing for the required
 # checks. Everything else, workflows included, gives `code=true`, and so does any event other
-# than a pull request, or a diff that cannot be read.
+# than a pull request, or a diff that cannot be read. A moved file counts for both its old and its
+# new path (--no-renames; by default git names only the new one), so code moved into docs/ is a
+# code change. Self-test: changes-test.sh.
 #
 #     EVENT=pull_request BASE_SHA=... HEAD_SHA=... .github/scripts/changes.sh
 set -uo pipefail
@@ -15,7 +17,7 @@ docs='^(docs/.*|.*\.md|LICENSES/.*|LICENSE-[A-Z]+|COPYING|NOTICE|CITATION\.cff)$
 decide() {
     [[ "${EVENT:-}" == pull_request ]] || { echo true; return; }
     local files
-    files=$(git diff --name-only "${BASE_SHA:?}...${HEAD_SHA:?}") || { echo true; return; }
+    files=$(git diff --no-renames --name-only "${BASE_SHA:?}...${HEAD_SHA:?}") || { echo true; return; }
     [[ -n "$files" ]] || { echo true; return; }
     if grep -qvE "$docs" <<< "$files"; then echo true; else echo false; fi
 }
@@ -44,7 +46,7 @@ deep() {
     all=$(shards engine control netout net sink skin)
     if [[ "${EVENT:-}" != pull_request ]]; then echo "[] false false"; return; fi
     local files
-    files=$(git diff --name-only "${BASE_SHA:?}...${HEAD_SHA:?}") || { echo "$all true true"; return; }
+    files=$(git diff --no-renames --name-only "${BASE_SHA:?}...${HEAD_SHA:?}") || { echo "$all true true"; return; }
     if grep -qE '^(Cargo\.lock|Cargo\.toml|fuzz/|rust-toolchain.*|\.github/(workflows|scripts)/)' <<< "$files"; then
         echo "$all true true"; return
     fi

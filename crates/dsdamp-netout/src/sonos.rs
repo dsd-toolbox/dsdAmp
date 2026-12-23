@@ -494,10 +494,9 @@ mod tests {
     #[test]
     fn group_coordinators_are_found_in_linear_time() {
         let state = "<ZoneGroup Coordinator=\"a\">".repeat(1_000_000 / 26);
-        let t = Instant::now();
-        assert_eq!(coordinator_in(&state, "RINCON_X", &[known("a", "10.0.0.5:1400")]), None);
-        let limit = if cfg!(debug_assertions) { Duration::from_secs(2) } else { Duration::from_millis(100) };
-        assert!(t.elapsed() < limit, "took {:?}", t.elapsed());
+        crate::upnp::tests::assert_fast("coordinator_in of 1 MB of groups", || {
+            assert_eq!(coordinator_in(&state, "RINCON_X", &[known("a", "10.0.0.5:1400")]), None);
+        });
     }
 
     #[test]

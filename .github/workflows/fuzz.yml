@@ -3,6 +3,10 @@
 # and the resampler's header rates. Long tier: not on pull requests (ci.yml is the fast tier).
 # 60 s per target on every push to main and every night, 10 minutes per target every week
 # (.github/scripts/fuzz-smoke.sh). A crash's input is uploaded as an artifact.
+# The weekly run is split into two shards: 18 targets at 10 minutes are 3 hours, 90 minutes per
+# shard, on two of the organisation's shared runners. A shard has time for 10 targets, so from the
+# 21st target on add a third shard; until then the run fails and names the targets it had no
+# time for.
 name: fuzz
 
 on:
@@ -28,9 +32,19 @@ env:
 
 jobs:
   fuzz:
-    name: fuzz
+    name: fuzz (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ github.event.schedule == '23 3 * * 2' && 90 || 30 }}
+    # Longer than the fuzz step's own limit: a step that runs out of time fails, and the steps after
+    # it still report; a job that does is only `cancelled`.
+    timeout-minutes: ${{ matrix.job_minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The shard, seconds per target, and the limits of the fuzz step (build included) and the job.
+        include: >-
+          ${{ fromJSON(github.event.schedule == '23 3 * * 2'
+          && '[{"shard": 1, "seconds": 600, "minutes": 110, "job_minutes": 125}, {"shard": 2, "seconds": 600, "minutes": 110, "job_minutes": 125}]'
+          || '[{"shard": 1, "seconds": 60, "minutes": 30, "job_minutes": 45}]') }}
     container:
       # Fedora 44, pinned by digest, as in ci.yml: alsa-lib-devel for cpal, cmake and gcc-c++
       # for libFLAC (libflac-sys), libasan because cc-rs builds libFLAC with -fsanitize=address.
@@ -51,15 +65,22 @@ jobs:
           workspaces: fuzz -> target
           save-if: ${{ github.ref == 'refs/heads/main' }}  # PRs read main's cache, only main writes it
           prefix-key: v0-rust-fedora44-fuzz
+          shared-key: fuzz  # ci.yml's fuzz-affected jobs read this cache: same keys, toolchain and env there
       - name: cargo-fuzz (pinned version, its own lock file)
         run: cargo install cargo-fuzz --locked --version "$CARGO_FUZZ_VERSION"
-      - name: Every target
+      - name: This shard's targets
+        id: fuzz
+        timeout-minutes: ${{ matrix.minutes }}
         env:
-          SECONDS_PER_TARGET: ${{ github.event.schedule == '23 3 * * 2' && 600 || 60 }}
+          FUZZ_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          SECONDS_PER_TARGET: ${{ matrix.seconds }}
         run: .github/scripts/fuzz-smoke.sh "$SECONDS_PER_TARGET"
+      - name: Every target had its time
+        if: always() && steps.fuzz.outcome != 'skipped'
+        run: .github/scripts/fuzz-smoke.sh --check
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: failure()
         with:
-          name: fuzz-artifacts
+          name: fuzz-artifacts-${{ matrix.shard }}
           path: fuzz/artifacts/
           retention-days: 30
