@@ -31,6 +31,7 @@ mod queue;
 pub mod readahead;
 pub mod renderer;
 pub mod resample;
+pub mod room;
 pub mod sacd;
 pub mod source;
 pub mod upsample;
