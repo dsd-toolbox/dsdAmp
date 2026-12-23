@@ -875,7 +875,11 @@ mod tests {
 
     /// True if the server has closed `c` (end of stream or a reset) within `within`.
     fn closed_within(c: &mut TcpStream, within: Duration) -> bool {
-        c.set_read_timeout(Some(within)).unwrap();
+        if let Err(e) = c.set_read_timeout(Some(within)) {
+            // macOS refuses socket options with EINVAL once the connection is closed.
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{e}");
+            return true;
+        }
         let mut b = [0u8; 16];
         match c.read(&mut b) {
             Ok(n) => n == 0,
