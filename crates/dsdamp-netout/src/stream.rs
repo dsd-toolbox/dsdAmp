@@ -212,6 +212,7 @@ mod tests {
     use std::io::Read as _;
     use std::net::TcpStream;
     use std::path::{Path, PathBuf};
+    use std::sync::mpsc::{Receiver, Sender, channel};
     use std::time::Instant;
 
     /// A 16-bit stereo 44.1 kHz WAV of `secs` seconds of a quiet sine.
@@ -239,13 +240,16 @@ mod tests {
         std::fs::write(path, b).unwrap();
     }
 
-    /// A source that reads slowly, and fails once it is `fail_after` reads in.
+    /// A source that reads slowly, waits at its gate (a frame number and the signal that
+    /// opens it), and fails once it is `fail_after` reads in.
     #[derive(Debug)]
     struct Slow {
         inner: Box<dyn Source>,
         delay: Duration,
         reads: usize,
         fail_after: Option<usize>,
+        frames: u64,
+        gate: Option<(u64, Receiver<()>)>,
     }
 
     impl Source for Slow {
@@ -254,12 +258,18 @@ mod tests {
         }
 
         fn read(&mut self, out: &mut Vec<f32>) -> dsdamp_engine::Result<usize> {
+            if let Some((_, open)) = self.gate.take_if(|(at, _)| self.frames >= *at) {
+                // The limit only ends a test that has already gone wrong.
+                let _ = open.recv_timeout(Duration::from_secs(30));
+            }
             self.reads += 1;
             if self.fail_after.is_some_and(|n| self.reads > n) {
                 return Err(dsdamp_engine::Error::Unsupported("test failure".to_owned()));
             }
             std::thread::sleep(self.delay);
-            self.inner.read(out)
+            let n = self.inner.read(out)?;
+            self.frames += n as u64;
+            Ok(n)
         }
     }
 
@@ -274,16 +284,38 @@ mod tests {
 
     fn slow(wav: &Path, delay: Duration, fail_after: Option<usize>) -> Box<dyn Source> {
         let inner = dsdamp_engine::source::open(wav).unwrap();
-        Box::new(Slow { inner, delay, reads: 0, fail_after })
+        Box::new(Slow { inner, delay, reads: 0, fail_after, frames: 0, gate: None })
+    }
+
+    /// A source that stops one second in until the returned sender is used.
+    fn gated(wav: &Path, fail_after: Option<usize>) -> (Box<dyn Source>, Sender<()>) {
+        let inner = dsdamp_engine::source::open(wav).unwrap();
+        let (open, gate) = channel();
+        let gate = Some((44_100, gate));
+        (Box::new(Slow { inner, delay: Duration::ZERO, reads: 0, fail_after, frames: 0, gate }), open)
     }
 
     /// Sends `req` (a request line plus headers) and returns the status line, the head and
     /// the body read to the end of the connection.
     fn get(url: &str, extra: &str) -> (String, String, Vec<u8>) {
+        get_then(url, extra, || {})
+    }
+
+    /// [`get`] that calls `at_body` once the first bytes of the body are here.
+    fn get_then(url: &str, extra: &str, at_body: impl FnOnce()) -> (String, String, Vec<u8>) {
         let u = parse_url(url).unwrap();
         let mut c = TcpStream::connect(&u.authority).unwrap();
         write!(c, "GET {} HTTP/1.1\r\nHost: x\r\n{extra}Connection: close\r\n\r\n", u.path).unwrap();
         let mut all = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while !all.windows(4).position(|w| w == b"\r\n\r\n").is_some_and(|end| all.len() > end + 4) {
+            let n = c.read(&mut chunk).unwrap();
+            if n == 0 {
+                break;
+            }
+            all.extend_from_slice(&chunk[..n]);
+        }
+        at_body();
         c.read_to_end(&mut all).unwrap();
         let end = all.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
         let head = String::from_utf8_lossy(&all[..end]).into_owned();
@@ -296,18 +328,20 @@ mod tests {
         let (dir, wav) = setup("grow", 10);
         let out = dir.join("out.flac");
         let file = File::create(&out).unwrap();
-        // Ten seconds of audio in about 2.5 seconds.
-        let enc = Encoding::start(slow(&wav, Duration::from_millis(10), None), 48_000, file).unwrap();
-        enc.wait_head(Duration::from_secs(2)).unwrap();
+        let (source, open) = gated(&wav, None);
+        let enc = Encoding::start(source, 48_000, file).unwrap();
+        enc.wait_head(Duration::from_secs(1)).unwrap();
         assert!(!enc.growth().ended(), "the head start came before the end of the encode");
         assert_eq!((enc.format.rate, enc.format.channels, enc.format.frames), (44_100, 2, 441_000));
         let server = MediaServer::bind("127.0.0.1".parse().unwrap()).unwrap();
         let url = server.publish_growing(out.clone(), "audio/flac", "flac", Some(enc.growth()));
-        let started = Instant::now();
-        let (status, head, body) = get(&url, "");
+        // The encode cannot go on until the device has the start of the stream.
+        let (status, head, body) = get_then(&url, "", || {
+            assert!(!enc.growth().ended(), "the stream followed the encode");
+            open.send(()).unwrap();
+        });
         assert_eq!(status, "HTTP/1.1 200 OK");
         assert!(!head.to_ascii_lowercase().contains("content-length"), "{head}");
-        assert!(started.elapsed() > Duration::from_millis(500), "the stream followed the encode");
         assert!(enc.growth().complete());
         enc.check().unwrap();
         let fin = std::fs::read(&out).unwrap();
@@ -364,12 +398,16 @@ mod tests {
         let (dir, wav) = setup("fail", 10);
         let out = dir.join("out.flac");
         let file = File::create(&out).unwrap();
-        // Reads are a few thousand frames each: fail well after two seconds.
-        let enc = Encoding::start(slow(&wav, Duration::from_millis(5), Some(60)), 48_000, file).unwrap();
+        // The 60th read is well after the gate, so the failure comes while the device reads.
+        let (source, open) = gated(&wav, Some(60));
+        let enc = Encoding::start(source, 48_000, file).unwrap();
         enc.wait_head(Duration::from_millis(200)).unwrap();
         let server = MediaServer::bind("127.0.0.1".parse().unwrap()).unwrap();
         let url = server.publish_growing(out.clone(), "audio/flac", "flac", Some(enc.growth()));
-        let (status, _, body) = get(&url, "");
+        let (status, _, body) = get_then(&url, "", || {
+            assert!(!enc.growth().ended(), "the encode failed before the device had read anything");
+            open.send(()).unwrap();
+        });
         assert_eq!(status, "HTTP/1.1 200 OK");
         assert!(enc.growth().failed());
         assert!(!body.is_empty());
