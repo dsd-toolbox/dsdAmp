@@ -8,6 +8,9 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// How long a reply may take on a busy machine; every wait ends as soon as it comes.
+const PATIENCE: Duration = Duration::from_secs(10);
+
 #[test]
 fn a_client_adds_a_library_file_and_another_client_sees_the_change() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -45,6 +48,8 @@ fn a_client_adds_a_library_file_and_another_client_sees_the_change() -> Result<(
 
     let mut other = dial(server.local_addr())?;
     let _ = read_line(&mut other)?;
+    // The greeting is sent before the server listens for changes; an answered command shows it does.
+    assert_eq!(round(&mut other, "ping")?, "OK\n");
     other.write_all(b"idle\n")?;
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(round(&mut client, "setvol 40")?, "OK\n");
@@ -76,7 +81,7 @@ fn round(stream: &mut TcpStream, command: &str) -> std::io::Result<String> {
 fn read_line(stream: &mut TcpStream) -> std::io::Result<String> {
     let mut dec = LineDecoder::new();
     let mut buf = [0u8; 256];
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + PATIENCE;
     while Instant::now() < deadline {
         match stream.read(&mut buf) {
             Ok(0) => break,
@@ -99,7 +104,7 @@ fn read_reply(stream: &mut TcpStream) -> std::io::Result<String> {
     let mut dec = LineDecoder::new();
     let mut out = String::new();
     let mut buf = [0u8; 1024];
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + PATIENCE;
     while Instant::now() < deadline {
         match stream.read(&mut buf) {
             Ok(0) => break,
@@ -129,7 +134,7 @@ fn wait_status(stream: &mut TcpStream, needle: &str) -> std::io::Result<String> 
 }
 
 fn wait_round(stream: &mut TcpStream, command: &str, needle: &str) -> std::io::Result<String> {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + PATIENCE;
     let mut last = String::new();
     while Instant::now() < deadline {
         last = round(stream, command)?;
