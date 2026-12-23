@@ -9,16 +9,16 @@
 #   rebuilt instrumented (-Zbuild-std);
 # - asan: the network outputs' unit tests under AddressSanitizer, for the libFLAC FFI in
 #   crates/dsdamp-netout/src/flac.rs (Miri cannot call C).
-# All three on every pull request that touches code, on main, every week and by hand.
+# All three are the long tier: on every push to main that touches code, every night and by hand,
+# not on pull requests (ci.yml is the fast tier).
 name: sanitizers
 
 on:
-  pull_request:
-    paths-ignore: ["**.md"]
   push:
     branches: [main]
+    paths-ignore: ["**.md"]
   schedule:
-    - cron: "47 3 * * 3"  # Wednesdays, 03:47 UTC
+    - cron: "47 3 * * *"  # nightly, 03:47 UTC
   workflow_dispatch:
 
 concurrency:
