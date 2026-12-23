@@ -14,6 +14,10 @@ ignore = [
     # public key (no private key exists or is decrypted). rsa 0.10.0 requires Rust 1.87, which
     # exceeds the library MSRV (1.85).
     { id = "RUSTSEC-2023-0071", reason = "RSA public-key encryption only; no private key decryption; rsa 0.10 needs Rust 1.87 (> MSRV 1.85)" },
+    # MPRIS in dsdamp-media (docs/crates.md). deny-programs.toml has the same three.
+    { id = "RUSTSEC-2026-0370", reason = "dsdamp-media uses zbus 5; zvariant is part of zbus since 6.0, which needs Rust 1.89 (> MSRV 1.85). A notice that the crate moved, not a vulnerability" },
+    { id = "RUSTSEC-2026-0371", reason = "dsdamp-media uses zbus 5; zbus_names is part of zbus since 6.0, which needs Rust 1.89 (> MSRV 1.85). A notice that the crate moved, not a vulnerability" },
+    { id = "RUSTSEC-2026-0372", reason = "dsdamp-media uses zbus 5; zvariant_derive is part of zbus since 6.0, which needs Rust 1.89 (> MSRV 1.85). A notice that the crate moved, not a vulnerability" },
 ]
 
 [licenses]
@@ -50,6 +54,10 @@ skip = [
     { crate = "windows-link@0.2", reason = "cpal's Windows backend and the windows crates use different windows-link releases" },
     # The network outputs (dsdamp-netout): rustls with the ring provider.
     { crate = "windows-sys@0.52", reason = "ring 0.17 (rustls's crypto provider, Cast control) uses windows-sys 0.52; the rest of the tree uses 0.61" },
+    # Media keys (dsdamp-media): zbus 5.13, the last release line within the MSRV.
+    { crate = "winnow@0.7", reason = "zbus 5.13 uses winnow 0.7; its build-time TOML parser uses 1" },
+    { crate = "windows-sys@0.101", reason = "polling 3.12 and the other async-io crates under zbus use windows-sys 0.101; the rest use 0.61" },
+    { crate = "getrandom@0.2", reason = "the control transport and ring use getrandom 0.2; tempfile (zbus's uds_windows) uses 0.4" },
     # Skins (dsdamp-skin): image's PNG decoder pulls in two miniz_oxide releases.
     { crate = "miniz_oxide@0.8", reason = "png 0.18 (image) uses miniz_oxide 0.8 directly and 0.9 through flate2 1.1; dsdamp-skin uses 0.8 like png" },
     { crate = "dsd2pcm@0.1", reason = "dsd-upsample 0.2.0 on crates.io still depends on dsd2pcm 0.1.2; dsdamp pins dsd2pcm 0.2.1. Remove this when a dsd-upsample release uses 0.2." },

@@ -900,6 +900,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsdamp-media"
+version = "0.1.0-beta.1"
+dependencies = [
+ "dsdamp-control",
+ "thiserror 2.0.21",
+ "windows",
+ "zbus",
+]
+
+[[package]]
 name = "dsdamp-net"
 version = "0.1.0-beta.1"
 dependencies = [

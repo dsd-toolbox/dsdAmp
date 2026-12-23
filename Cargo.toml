@@ -9,6 +9,7 @@ members = [
     "crates/dsdamp-engine",
     "crates/dsdamp-control",
     "crates/dsdamp-netout",
+    "crates/dsdamp-media",
     "crates/dsdamp-net",
     "crates/dsdamp-endpoint",
     "crates/dsdamp-cli",
@@ -36,6 +37,7 @@ dsdamp-sink = { path = "crates/dsdamp-sink" }
 dsdamp-engine = { path = "crates/dsdamp-engine" }
 dsdamp-control = { path = "crates/dsdamp-control" }
 dsdamp-netout = { path = "crates/dsdamp-netout" }
+dsdamp-media = { path = "crates/dsdamp-media" }
 dsdamp-net = { path = "crates/dsdamp-net" }
 dsd2pcm = { version = "=0.2.1", default-features = false, features = ["flac"] }
 # Published 0.2.0 still depends on dsd2pcm 0.1. The duplicate is a cargo-deny skip until a

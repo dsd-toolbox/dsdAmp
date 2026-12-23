@@ -1,0 +1,25 @@
+[package]
+name = "dsdamp-media"
+description = "Media keys and now playing for dsdamp's front ends: MPRIS on Linux, the system media controls on Windows"
+license = "MIT OR Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[dependencies]
+dsdamp-control.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The release rfd (the file dialogs) already locks: 5.14 and later need Rust 1.87 (docs/crates.md).
+zbus = { version = "5.13.2", default-features = false, features = ["async-io", "blocking-api"] }
+
+[target.'cfg(windows)'.dependencies]
+# The release cpal already uses.
+windows = { version = "0.62.2", features = ["Foundation", "Media", "Media_Playback"] }
+
+[lints]
+workspace = true

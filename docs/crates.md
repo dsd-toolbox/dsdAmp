@@ -568,3 +568,24 @@ June 2026. What matters here:
 
 `pollster` (Apache-2.0 or MIT, no dependencies) waits for rfd's answer, and `log` (MIT OR
 Apache-2.0) carries its errors. rfd already brings both in.
+
+### zbus 5.13.2 and windows 0.62.2, used directly
+
+Checked on 23 December 2026 for media keys (`dsdamp-media`, #56). Neither is new to the tree.
+
+**Verdict: adopt zbus 5.13.2 while the MSRV is 1.85.** MIT, published 19 January 2026. rfd
+already locks this release; 5.14 to 5.19 need Rust 1.87 and 6.x needs 1.89. Features `async-io`
+and `blocking-api` only, so no tokio. MPRIS needs an object on the session bus with properties
+and signals, which is most of what zbus does; writing D-Bus by hand would mean a second parser
+of outside input. The library is now also in the graph of `deny.toml`, with the same three
+"merged into zbus 6" notices ignored as in `deny-programs.toml`. They report no vulnerability.
+The ignored notices go when the MSRV reaches 1.89.
+
+**Verdict: adopt windows 0.62.2.** MIT OR Apache-2.0, Microsoft's own bindings, published
+6 October 2025, MSRV 1.82. cpal already uses this release on Windows, so the newer 0.101 would
+be a second copy. The features added here are `Foundation`, `Media` and `Media_Playback`. All
+calls used are safe functions.
+
+The advisory database (cargo-deny) holds nothing else against either. Their issue trackers were
+not read for this note, because the session that wrote it could not reach them; that part of the
+vetting is open.

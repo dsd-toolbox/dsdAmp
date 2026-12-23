@@ -236,8 +236,8 @@ files are in `~/.config/dsdamp` ([where else, and what is in them](docs/control-
 
 ## Licence and credits
 
-The library crates (`dsdamp-sink`, `dsdamp-engine`, `dsdamp-control`, `dsdamp-net`) are
-licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option;
+The library crates (`dsdamp-sink`, `dsdamp-engine`, `dsdamp-control`, `dsdamp-media`,
+`dsdamp-net`) are licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option;
 `dsdamp-skin`, forked from g-amp, is [MIT](crates/dsdamp-skin/LICENSE-MIT) only, with g-amp's
 notice in [its NOTICE](crates/dsdamp-skin/NOTICE). The programs (`dsdamp`, `dsdamp-cli`,
 `dsdamp-quality`, `dsdamp-endpoint`) and, later, the ASIO backend `dsdamp-asio` are licensed under

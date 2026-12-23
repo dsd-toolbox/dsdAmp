@@ -23,7 +23,7 @@ finish-args:
   - --socket=x11
   - --share=ipc
   # Network speakers fetch audio from this program, and discovery sends its own
-  # SSDP and mDNS packets, so a session bus name is not required.
+  # SSDP and mDNS packets, so neither needs a session bus name.
   - --share=network
   # Files the user names. home covers the usual music and downloads folders;
   # the xdg paths cover those folders when they sit outside home.
@@ -35,6 +35,9 @@ finish-args:
   # Device reservation names are org.freedesktop.ReserveDevice1.Audio0 and so on.
   # OWN includes talk, so the program can request the name and ask the owner to release it.
   - --own-name=org.freedesktop.ReserveDevice1.*
+  # Media keys and now playing (MPRIS). A second instance uses a name below the first.
+  - --own-name=org.mpris.MediaPlayer2.dsdamp
+  - --own-name=org.mpris.MediaPlayer2.dsdamp.*
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   env:
