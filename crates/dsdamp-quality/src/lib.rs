@@ -1,7 +1,8 @@
 //! Turns a generated DSF or WAV into the PCM the resampler paths produce, so dsd-measure can
 //! score them.
 //!
-//! Every path decodes with the engine (DSD64 becomes 88.2 kHz) and then resamples 88.2 kHz to
+//! [`decode_file`] is the engine's DSD-to-PCM conversion alone, at any DSD rate. Every
+//! resampler path decodes with the engine (DSD64 becomes 88.2 kHz) and then resamples 88.2 kHz to
 //! 44.1 kHz with the FFT resampler. That stage is shared, so a comparison sees only what follows:
 //!
 //! - [`Route::Fft`]: 44,100 Hz to 48,000 Hz, one FFT resampler.
@@ -79,19 +80,27 @@ pub enum Error {
 
 /// Reads `input`, renders `route` and writes a 32-bit float WAV at 48 kHz.
 pub fn process_file(route: Route, input: &Path, output: &Path) -> Result<(), Error> {
+    let (pcm, channels, rate) = decode(input)?;
+    let out = render(route, &pcm, channels, rate)?;
+    wav::write(output, &out, channels, DEVICE_RATE)?;
+    Ok(())
+}
+
+/// Reads `input` and writes what the engine's source delivers, at its own rate and not
+/// resampled: the DSD-to-PCM conversion alone, for any DSD rate.
+pub fn decode_file(input: &Path, output: &Path) -> Result<(), Error> {
+    let (pcm, channels, rate) = decode(input)?;
+    wav::write(output, &pcm, channels, rate)?;
+    Ok(())
+}
+
+fn decode(input: &Path) -> Result<(Vec<f32>, usize, u32), Error> {
     let mut src = source::open(input)?;
     let rate = src.info().rate;
     let channels = usize::from(src.info().channels);
     let mut pcm = Vec::new();
-    loop {
-        let n = src.read(&mut pcm)?;
-        if n == 0 {
-            break;
-        }
-    }
-    let out = render(route, &pcm, channels, rate)?;
-    wav::write(output, &out, channels, DEVICE_RATE)?;
-    Ok(())
+    while src.read(&mut pcm)? > 0 {}
+    Ok((pcm, channels, rate))
 }
 
 /// Resamples interleaved `pcm` (`channels` at `rate`) and returns interleaved 48 kHz audio.

@@ -13,6 +13,7 @@ borrowed item gets a row before it lands (AGENTS.md, "Licence boundary").
 | `crates/dsdamp-skin/src/default_skin/` | g-amp's `tools/skin-gen` at the same commit, which draws its default skin "GAMP Classic". Changed: draws the sheets in memory at start-up instead of writing a `.wsz` file; titles and logo say DSDAMP | MIT, as above | The built-in skin |
 | `crates/dsdamp-skin/src/sprites.json` | Webamp's sprite table (https://github.com/captbaritone/webamp), as carried by g-amp at the same commit, unchanged | MIT, Copyright (c) Jordan Eldredge | Sprite rectangles of the Winamp 2 skin format |
 | `crates/dsdamp/assets/LiberationSans-Regular.ttf`, `crates/dsdamp/assets/LiberationSans-Bold.ttf`, `LICENSES/OFL-1.1-LiberationSans.txt` | Liberation Sans (https://github.com/liberationfonts/liberation-fonts), unmodified | SIL Open Font License 1.1 (`LICENSES/OFL-1.1-LiberationSans.txt`), Copyright (c) 2010 Google Corporation (RFN Arimo, Tinos, Cousine); Copyright (c) 2012 Red Hat, Inc. (RFN Liberation) | Bundled default playlist font in `dsdamp` |
+| `crates/dsdamp-engine/src/highrate.rs` (temporary, until dsd2pcm converts these rates) | Written for dsdamp. The filters are Kaiser-windowed sincs that the program computes when a track opens, from J. F. Kaiser's published design formulas; no coefficient or code is taken from another project | MIT OR Apache-2.0 | DSD128 to DSD1024, and DSD of the 48 kHz family, to PCM |
 
 ## Planned sources
 

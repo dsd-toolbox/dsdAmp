@@ -16,7 +16,7 @@ use crate::upnp::{self, didl_metadata, element_text, parse_clock, tags, tcp_reac
 use crate::workdir::WorkDir;
 use dsdamp_engine::player::{VOLUME_MAX_DB, VOLUME_MIN_DB};
 use dsdamp_engine::renderer::{Delivery, OutputInfo, Progress, Renderer};
-use dsdamp_engine::source::{Container, Encoding, Source, TrackInfo, khz};
+use dsdamp_engine::source::{Container, Encoding, Source, TrackInfo, dsd_name, khz};
 use dsdamp_sink::pcm::Gain;
 use std::io::BufWriter;
 use std::path::PathBuf;
@@ -463,7 +463,7 @@ impl UpnpRenderer {
     fn direct_output_info(&self, info: &TrackInfo) -> OutputInfo {
         let format = match info.encoding {
             Encoding::Dsd { rate } => {
-                format!("{} DSD{}, {} ch", info.container, rate / 44_100, info.channels)
+                format!("{} {}, {} ch", info.container, dsd_name(rate), info.channels)
             }
             Encoding::Pcm { rate } => match info.bit_depth {
                 Some(bits) => format!("{} {bits}-bit {}, {} ch", info.container, khz(rate), info.channels),

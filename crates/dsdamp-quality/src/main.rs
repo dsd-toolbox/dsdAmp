@@ -1,14 +1,14 @@
 //! Command dsd-measure runs as a class A device, and the sample comparison beside that gate.
 //!
 //! ```text
-//! dsdamp-quality fft|sinc|gapless|seek INPUT.dsf OUTPUT.wav
+//! dsdamp-quality fft|sinc|gapless|seek|decode INPUT.dsf OUTPUT.wav
 //! dsdamp-quality maxdiff MAX FRAME_SLACK A.wav B.wav
 //! ```
 //!
-//! `maxdiff` exits 0 when the absolute sample difference is at most `MAX` and the frame counts
+//! `decode` writes the source's own PCM without the resampler. `maxdiff` exits 0 when the absolute sample difference is at most `MAX` and the frame counts
 //! differ by at most `FRAME_SLACK`. It prints the figures either way.
 
-use dsdamp_quality::{Route, max_abs_diff, process_file};
+use dsdamp_quality::{Route, decode_file, max_abs_diff, process_file};
 use std::env;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -38,7 +38,7 @@ impl std::fmt::Display for Fail {
         match self {
             Fail::Usage(text) => write!(
                 f,
-                "{text}\nusage: dsdamp-quality fft|sinc|gapless|seek INPUT OUTPUT\n       dsdamp-quality maxdiff MAX FRAME_SLACK A.wav B.wav\n       dsdamp-quality --version"
+                "{text}\nusage: dsdamp-quality fft|sinc|gapless|seek|decode INPUT OUTPUT\n       dsdamp-quality maxdiff MAX FRAME_SLACK A.wav B.wav\n       dsdamp-quality --version"
             ),
             Fail::Run(e) => write!(f, "{e}"),
         }
@@ -54,13 +54,21 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<(), Fail> {
     if cmd == "maxdiff" {
         return maxdiff(&mut args);
     }
-    let route = Route::parse(&cmd).ok_or_else(|| Fail::Usage(format!("unknown command {cmd}")))?;
+    let route = match cmd.as_str() {
+        "decode" => None,
+        _ => Some(Route::parse(&cmd).ok_or_else(|| Fail::Usage(format!("unknown command {cmd}")))?),
+    };
     let input = args.next().ok_or_else(|| Fail::Usage("missing input file".to_owned()))?;
     let output = args.next().ok_or_else(|| Fail::Usage("missing output file".to_owned()))?;
     if args.next().is_some() {
         return Err(Fail::Usage("unexpected extra argument".to_owned()));
     }
-    process_file(route, PathBuf::from(input).as_path(), PathBuf::from(output).as_path()).map_err(Fail::Run)
+    let (input, output) = (PathBuf::from(input), PathBuf::from(output));
+    match route {
+        Some(route) => process_file(route, &input, &output),
+        None => decode_file(&input, &output),
+    }
+    .map_err(Fail::Run)
 }
 
 fn maxdiff(args: &mut impl Iterator<Item = String>) -> Result<(), Fail> {

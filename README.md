@@ -14,7 +14,7 @@ SACD ISO images (plain DSD and DST-compressed, via `scarletbook`, streamed on th
 the same DSD path as DSF and DFF; stereo by default, `--area multichannel` when the disc carries
 one; converted to PCM only on PCM outputs), WAV and FLAC files through the shared core, on the
 system output (Bluetooth included), a Sonos speaker or a Chromecast. Converted audio is labelled
-as converted; nothing here is bit-perfect yet. DSF and DFF above DSD64 are refused. AAC, ALAC,
+as converted; nothing here is bit-perfect yet. DSF and DFF play from DSD64 to DSD1024. AAC, ALAC,
 MP1, MP2, MP3, Vorbis, ADPCM, Opus, WavPack, Monkey's Audio, TTA, AIFF, CAF, MP4, Ogg, Matroska,
 Wave64, A-law and mu-law were surveyed on 20 December 2026 and are not played. Each verdict is in
 [the crate notes](docs/crates.md#formats-surveyed-on-20-december-2026) and
@@ -68,8 +68,10 @@ of a stereo pair. Building needs the ALSA development files on Linux (`alsa-lib-
 and RHEL, `libasound2-dev` on Debian and Ubuntu). `--output null` plays into nothing, for tests.
 CI uses that null sink as the stand-in for system output, Bluetooth included: a DSD64 track is
 labelled converted to PCM, the output line is PCM, and neither line claims bit-perfect playback.
-That check stands in for hardware. A listen on a real Bluetooth route is still open, and DSD128
-and above stay refused until a newer dsd2pcm can convert them (this build converts DSD64 only).
+That check stands in for hardware. A listen on a real Bluetooth route is still open.
+DSD64 to DSD1024 all become PCM at 88.2 kHz (96 kHz for DSD of the 48 kHz family). dsd2pcm
+converts DSD64; the higher rates use a temporary filter in dsdamp until dsd2pcm has them. A seek
+in a DSF or DFF file reads it from the start, so far into a long DSD1024 file it takes a while.
 If the output cannot be reached, playback stops on the current track and reports that once;
 it does not fail the rest of the queue. A file that cannot be read is still skipped.
 

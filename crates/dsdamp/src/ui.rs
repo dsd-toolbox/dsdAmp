@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use dsdamp_control::{
-    Command, EQ_BANDS, Encoding, Event, Preset, Repeat, State, Status, TrackInfo, VOLUME_MIN_DB,
+    Command, EQ_BANDS, Encoding, Event, Preset, Repeat, State, Status, TrackInfo, VOLUME_MIN_DB, dsd_name,
 };
 use dsdamp_skin::vis::{Analyzer, VisMode};
 use dsdamp_skin::{Frame, Skin, eq_window, main_window, playlist_window};
@@ -849,7 +849,7 @@ fn volume_frac(db: f32) -> f32 {
 /// What the main window's kHz digits can't show: the DSD rate, or PCM from 100 kHz.
 fn format_note(t: &TrackInfo) -> Option<String> {
     match t.encoding {
-        Encoding::Dsd { rate } => Some(format!("DSD{}", rate / 44_100)),
+        Encoding::Dsd { rate } => Some(dsd_name(rate)),
         Encoding::Pcm { rate } if rate >= 100_000 => {
             let k = f64::from(rate) / 1000.0;
             Some(if rate % 1000 == 0 { format!("{k:.0} KHZ") } else { format!("{k:.1} KHZ") })
