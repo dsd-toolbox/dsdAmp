@@ -1,4 +1,4 @@
-# zizmor for .github/workflows/zizmor.yml, installed with `pip install --require-hashes`
+# zizmor for .github/workflows/ci.yml (job zizmor), installed with `pip install --require-hashes`
 # in the job's UBI container (the zizmor action would run zizmor's own container image).
 # Bump the version and the hash together: https://pypi.org/project/zizmor/#files
 zizmor==1.33.1 \
