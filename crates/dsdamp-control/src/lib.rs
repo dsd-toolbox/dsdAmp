@@ -35,7 +35,7 @@ pub use dsdamp_engine::renderer::{Delivery, MixerResampling, OutputInfo, Rendere
 pub use dsdamp_engine::sacd::{self, SacdArea, SacdTrackMeta};
 pub use dsdamp_engine::source::{Container, Encoding, TrackInfo, dsd_name};
 pub use dsdamp_engine::{Error, Result};
-pub use dsdamp_sink::pcm::Visualiser;
+pub use dsdamp_sink::pcm::{GUARD_CEILING_DB, PeakGuardReport, Visualiser};
 
 mod conns;
 pub mod mpd;
@@ -96,6 +96,12 @@ impl Session {
     /// nothing local plays.
     pub fn clipped_samples(&self) -> u64 {
         self.player.clipped_samples()
+    }
+
+    /// What the true-peak guard has done on the current stream: whether it works, how far it
+    /// turns the level down and the highest true peak it met.
+    pub fn peak_guard(&self) -> PeakGuardReport {
+        self.player.peak_guard()
     }
 
     /// The latest visualiser window and its band levels. Empty when playback is stopped or

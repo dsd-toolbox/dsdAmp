@@ -87,6 +87,7 @@ fn everything_comes_back_and_nothing_plays() {
         Command::SetBitPerfect(true),
         Command::SetHeadroom(-6.0),
         Command::SetFixedVolume(true),
+        Command::SetPeakGuard(true),
         Command::SetShuffle(true),
         Command::SetRepeat(Repeat::One),
         Command::SetSacdArea(SacdArea::Multichannel),
@@ -121,6 +122,7 @@ fn everything_comes_back_and_nothing_plays() {
     assert!(s.equalizer.on);
     assert_eq!((s.equalizer.preamp_db, s.equalizer.bands_db[9]), (-3.0, 4.5));
     assert_eq!((s.bit_perfect, s.headroom_db, s.fixed_volume), (true, -6.0, true));
+    assert!(s.peak_guard);
     assert_eq!((s.shuffle, s.repeat, s.sacd_area), (true, Repeat::One, SacdArea::Multichannel));
     assert_eq!(s.queue, [track, iso.clone()]);
     assert_eq!(s.queue_meta[&iso].title, "Title");

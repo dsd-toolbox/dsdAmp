@@ -151,7 +151,7 @@ fn control_remote_seeds() {
     let meta = QueueMeta::new("One", Some("Someone".to_owned()), std::time::Duration::from_secs(61));
     state.queue_meta.insert("disc.iso#1".into(), meta);
     state.output = Some(OutputInfo::new("DAC", "PCM 48 kHz, 2 ch"));
-    let detailed = Snapshot::detailed(&state, 7);
+    let detailed = Snapshot::detailed(&state, 7, &dsdamp_control::PeakGuardReport::default());
     let mut frames = vec![
         Frame::Hello { api: 3, token: Some("ab".repeat(32)) },
         Frame::Challenge,

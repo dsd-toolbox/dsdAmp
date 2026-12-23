@@ -7,7 +7,8 @@
 
 use super::wire::{finite, finite_f32, json_len, path_string, truncate_chars};
 use crate::{
-    Delivery, Encoding, FeedReport, MixerResampling, MountKind, OutputInfo, SacdArea, State, TrackInfo,
+    Delivery, Encoding, FeedReport, MixerResampling, MountKind, OutputInfo, PeakGuardReport, SacdArea, State,
+    TrackInfo,
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -30,10 +31,14 @@ pub struct Details {
     pub headroom_db: f32,
     /// Fixed volume is on.
     pub fixed_volume: bool,
+    /// The true-peak guard is on.
+    pub peak_guard: bool,
     /// `stereo` or `multichannel`: which area of a SACD ISO `open` and `enqueue` read.
     pub sacd_area: String,
     /// Samples clipped to full scale on the current stream.
     pub clipped_samples: u64,
+    /// What the true-peak guard has done on the current stream.
+    pub guard: Guard,
     /// Read-ahead of the current track.
     pub feed: Feed,
     /// The current track, when there is one.
@@ -42,6 +47,24 @@ pub struct Details {
     pub output: Option<Output>,
     /// Titles of the entries in [`super::Snapshot::queue`] whose container names them.
     pub queue_meta: Vec<QueueEntry>,
+}
+
+/// What the true-peak guard has done on the current stream.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Guard {
+    /// It is working on the stream. False on a path it leaves alone.
+    pub active: bool,
+    /// Frames it turned down.
+    pub limited_frames: u64,
+    /// How far it turns the level down now, in decibels.
+    #[serde(deserialize_with = "finite_f32")]
+    pub reduction_db: f32,
+    /// The furthest it has.
+    #[serde(deserialize_with = "finite_f32")]
+    pub max_reduction_db: f32,
+    /// The highest true peak that reached it, in dBTP, when any sound has.
+    pub true_peak_db: Option<f32>,
 }
 
 /// Read-ahead of the current track.
@@ -124,18 +147,37 @@ pub struct QueueEntry {
 
 impl Details {
     /// The wire view of `state`. `queued` is how many queue entries the snapshot carries.
-    pub(super) fn from_state(state: &State, clipped_samples: u64, queued: usize) -> Details {
+    pub(super) fn from_state(
+        state: &State,
+        clipped_samples: u64,
+        guard: &PeakGuardReport,
+        queued: usize,
+    ) -> Details {
         Details {
             api: crate::API_VERSION,
             bit_perfect: state.bit_perfect,
             headroom_db: finite(state.headroom_db, 0.0),
             fixed_volume: state.fixed_volume,
+            peak_guard: state.peak_guard,
             sacd_area: area_name(state.sacd_area).to_owned(),
             clipped_samples,
+            guard: Guard::from_report(guard),
             feed: Feed::from_report(&state.feed),
             track: state.track.as_ref().map(Track::from_info),
             output: state.output.as_ref().map(Output::from_info),
             queue_meta: queue_meta(state, queued),
+        }
+    }
+}
+
+impl Guard {
+    fn from_report(guard: &PeakGuardReport) -> Guard {
+        Guard {
+            active: guard.active,
+            limited_frames: guard.limited_frames,
+            reduction_db: finite(guard.reduction_db, 0.0),
+            max_reduction_db: finite(guard.max_reduction_db, 0.0),
+            true_peak_db: guard.true_peak_db.filter(|db| db.is_finite()),
         }
     }
 }

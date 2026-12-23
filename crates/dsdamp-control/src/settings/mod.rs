@@ -85,6 +85,8 @@ pub struct Sound {
     pub headroom_db: f32,
     /// Fixed volume.
     pub fixed_volume: bool,
+    /// The true-peak guard.
+    pub peak_guard: bool,
 }
 
 /// The queue and the place in it.
@@ -269,6 +271,7 @@ impl Sound {
             bit_perfect: state.bit_perfect,
             headroom_db: state.headroom_db,
             fixed_volume: state.fixed_volume,
+            peak_guard: state.peak_guard,
         }
     }
 
@@ -295,6 +298,7 @@ impl Sound {
             bit_perfect: self.bit_perfect,
             headroom_db: self.headroom_db,
             fixed_volume: self.fixed_volume,
+            peak_guard: self.peak_guard,
         })
     }
 }

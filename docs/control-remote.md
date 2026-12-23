@@ -102,8 +102,8 @@ A listener takes a `hello` with an `api` from 3 up to its own control API versio
 `set_preamp` (`db`), `set_eq_band` (`band`, `db`), `set_eq_preset` (`preset` of `flat`, `rock`,
 `pop`, `jazz` or `classical`).
 
-With details: `set_bit_perfect` (`on`), `set_headroom` (`db`), `set_fixed_volume` (`on`) and
-`set_sacd_area` (`area` of `stereo` or `multichannel`).
+With details: `set_bit_perfect` (`on`), `set_headroom` (`db`), `set_fixed_volume` (`on`),
+`set_peak_guard` (`on`) and `set_sacd_area` (`area` of `stereo` or `multichannel`).
 
 A decibel or balance value outside its range is clamped to it. A number that does not fit a
 32-bit float, an unknown band, mode, preset or area, or a value of the wrong type closes the
@@ -129,7 +129,9 @@ same process still reads it from the control API.
 |---|---|
 | `api` | The listener's control API version. |
 | `bit_perfect`, `headroom_db`, `fixed_volume`, `sacd_area` | The version 3 settings. |
+| `peak_guard` | The true-peak guard is on. |
 | `clipped_samples` | Samples clipped to full scale on the current stream. A rising count does not push a state by itself; send `details` again to read it. |
+| `guard` | What the true-peak guard has done on the current stream: `active`, `limited_frames`, `reduction_db` (now), `max_reduction_db`, `true_peak_db` (absent before any sound). Like `clipped_samples`, it does not push a state by itself. |
 | `feed` | The read-ahead report: `mount` (`local`, `smb`, `nfs`, `sacdfs`, `other`), `stalls`, `stall_wait_ms`, `buffered_bytes`, `target_ms`, `byte_cap`. |
 | `track` | The current track: `artist`, `container`, `encoding` (`dsd` or `pcm`), `source_rate`, `channels`, `rate`, `duration_ms`, `converted`, `bit_depth`, `bit_rate_bps`. |
 | `output` | Where it plays: `device`, `format`, `rate`, `resampled_from`, `mixer` (`none`, `known`, `may_resample`, `unknown`), `mixer_rate`, `delivery` (`pcm` or `dsd`). |

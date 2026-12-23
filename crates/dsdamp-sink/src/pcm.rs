@@ -20,8 +20,10 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 mod eqvis;
+mod guard;
 
 pub use eqvis::{EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB, EqSettings, LEVEL_BANDS, Visualiser};
+pub use guard::{GUARD_CEILING_DB, PeakGuardReport, delay_frames as guard_delay_frames};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -80,11 +82,15 @@ pub struct Gain {
     pub muted: bool,
     /// When false, samples are left untouched (native DSD, or a renderer that owns volume).
     pub enabled: bool,
+    /// Hold the true peak at or below [`GUARD_CEILING_DB`], after the gain and the equalizer.
+    /// The stream is then heard [`guard_delay_frames`] later. Off, or with `enabled` off, no
+    /// sample is touched for it. [`Shared::configure_ramp`] has to have run.
+    pub guard: bool,
 }
 
 impl Default for Gain {
     fn default() -> Gain {
-        Gain { volume_db: 0.0, balance: 0.0, muted: false, enabled: true }
+        Gain { volume_db: 0.0, balance: 0.0, muted: false, enabled: true, guard: false }
     }
 }
 
@@ -140,6 +146,8 @@ pub struct Shared {
     vis: Vec<AtomicU32>,
     /// Samples the shaper clipped to full scale.
     clipped: AtomicU64,
+    /// The true-peak guard.
+    guard: guard::Guard,
 }
 
 impl Default for Shared {
@@ -182,6 +190,7 @@ impl Default for Shared {
             vis_channels: AtomicU32::new(0),
             vis: eqvis::blank_meter(),
             clipped: AtomicU64::new(0),
+            guard: guard::Guard::default(),
         }
     }
 }
@@ -269,6 +278,12 @@ impl Shared {
         let step = 1.0 / ((rate.max(1) as f32) * 0.020);
         self.step.store(step.to_bits(), Ordering::Relaxed);
         eqvis::configure(self, rate);
+        guard::configure(self, rate);
+    }
+
+    /// What the true-peak guard has done since this stream opened.
+    pub fn guard_report(&self) -> PeakGuardReport {
+        guard::report(self)
     }
 
     /// Snaps the equalizer to `eq`. Zero decibels skips that stage.
@@ -314,6 +329,7 @@ impl Shared {
             self.current_right.store(right.to_bits(), Ordering::Relaxed);
         }
         self.enabled.store(gain.enabled, Ordering::Relaxed);
+        guard::set_on(self, gain.enabled && gain.guard);
         self.generation.fetch_add(1, Ordering::Release);
     }
 }
@@ -447,11 +463,13 @@ fn shape(shared: &Shared, channels: usize, out: &mut [f32]) {
     }
     #[cfg(test)]
     SHAPED_CALLS.with(|calls| calls.set(calls.get() + 1));
+    // The guard, when it runs after this, needs the overs as they are.
+    let clip = !guard::engaged(shared, channels);
     if !eqvis::eq_idle(&eq) {
-        eqvis::apply_eq(shared, generation, &mut eq, channels, out);
+        eqvis::apply_eq(shared, generation, &mut eq, channels, out, clip);
     }
     if !gain_idle(&gain) {
-        let clipped = apply_volume(&mut gain, channels, out);
+        let clipped = apply_volume(&mut gain, channels, out, clip);
         shared.count_clipped(clipped);
     }
     if shared.generation.load(Ordering::Acquire) == generation {
@@ -461,9 +479,9 @@ fn shape(shared: &Shared, channels: usize, out: &mut [f32]) {
     }
 }
 
-/// Multiplies by the ramped gains and clips anything past full scale (an inter-sample peak
-/// from the resampler, say). Returns the samples clipped.
-fn apply_volume(gain: &mut GainNow, channels: usize, out: &mut [f32]) -> u64 {
+/// Multiplies by the ramped gains and, with `clip`, clips anything past full scale (an
+/// inter-sample peak from the resampler, say). Returns the samples clipped.
+fn apply_volume(gain: &mut GainNow, channels: usize, out: &mut [f32], clip: bool) -> u64 {
     let frames = out.len() / channels;
     let mut clipped = 0u64;
     for frame in 0..frames {
@@ -481,7 +499,7 @@ fn apply_volume(gain: &mut GainNow, channels: usize, out: &mut [f32]) -> u64 {
             }
         }
         for sample in &mut out[base..base + channels] {
-            if sample.abs() > 1.0 {
+            if clip && sample.abs() > 1.0 {
                 *sample = sample.clamp(-1.0, 1.0);
                 clipped += 1;
             }
@@ -516,10 +534,12 @@ pub fn fill(ring: &mut Consumer<f32>, shared: &Shared, channels: usize, out: &mu
             chunk.commit_all();
             shared.consumed.fetch_add(samples as u64, Ordering::Release);
             shape(shared, channels, &mut out[..samples]);
-            eqvis::tap(shared, channels, &out[..samples]);
         }
     }
     out[samples..].fill(0.0);
+    let clipped = guard::run(shared, channels, out);
+    shared.count_clipped(clipped);
+    eqvis::tap(shared, channels, &out[..samples]);
     // Silence written in place of a discarded prefix is not an underrun. A short read that
     // also played some kept frames is.
     if frames < wanted && (frames > 0 || discarded == 0) {

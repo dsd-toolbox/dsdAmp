@@ -214,7 +214,7 @@ On Linux it runs on Wayland or X11, loading their libraries at run time. The fil
 is the desktop portal's (`xdg-desktop-portal`), or `zenity` when there is no portal.
 
 The window and `dsdamp-cli tui` share what they remember: volume, balance, mute, equalizer,
-shuffle, repeat, bit-perfect, headroom, fixed volume, the SACD area, and the queue with the place
+shuffle, repeat, bit-perfect, headroom, fixed volume, the true-peak guard, the SACD area, and the queue with the place
 in it. The next start shows that queue, stopped; Play goes on from there. Files on the command
 line replace it. `dsdamp-cli play` and the other commands neither use nor change any of this. The
 files are in `~/.config/dsdamp` ([where else, and what is in them](docs/control-api.md#saved-settings)).

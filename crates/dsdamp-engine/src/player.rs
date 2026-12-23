@@ -10,7 +10,7 @@ use crate::renderer::{Delivery, OutputInfo, Renderer, device_channels};
 use crate::sacd::SacdArea;
 use crate::source::{self, Prerolled, Source, TrackInfo};
 pub use dsdamp_sink::pcm::{EQ_BANDS, EQ_FREQUENCIES_HZ, EQ_MAX_DB, EQ_MIN_DB};
-use dsdamp_sink::pcm::{EqSettings, Gain, Visualiser};
+use dsdamp_sink::pcm::{EqSettings, Gain, PeakGuardReport, Visualiser};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -131,6 +131,8 @@ pub struct Sound {
     pub headroom_db: f32,
     /// Fixed volume.
     pub fixed_volume: bool,
+    /// The true-peak guard.
+    pub peak_guard: bool,
 }
 
 /// A request to the player.
@@ -227,6 +229,10 @@ pub enum Command {
     /// Fixed volume, for an external preamp: engine volume and balance stay at unity while
     /// their settings are kept. Mute, headroom and the equalizer still apply.
     SetFixedVolume(bool),
+    /// The true-peak guard: on DSP paths (as for headroom) a look-ahead limiter keeps the peaks
+    /// between samples below full scale, so equalizer boosts and resampled loud masters don't
+    /// clip. It delays the sound by about 2 ms. A plain PCM path stays untouched.
+    SetPeakGuard(bool),
     /// Which area to read when opening or enqueuing a SACD ISO. Stereo is the default.
     SetSacdArea(SacdArea),
     /// Move playback to the output with this identifier, keeping the queue, the position and
@@ -297,6 +303,8 @@ pub struct State {
     pub headroom_db: f32,
     /// Fixed volume is on. See [`Command::SetFixedVolume`].
     pub fixed_volume: bool,
+    /// The true-peak guard is on. See [`Command::SetPeakGuard`].
+    pub peak_guard: bool,
     /// The output keeps its own volume (a network speaker): the engine's volume and equalizer
     /// do not shape what it plays.
     pub own_volume: bool,
@@ -329,6 +337,7 @@ impl Default for State {
             bit_perfect: false,
             headroom_db: 0.0,
             fixed_volume: false,
+            peak_guard: false,
             own_volume: false,
             output_id: String::new(),
             switching_to: None,
@@ -454,6 +463,7 @@ impl Player {
             bit_perfect: false,
             headroom_db: 0.0,
             fixed_volume: false,
+            peak_guard: false,
             outputs: Outputs::new(open, tx.clone()),
             resume: None,
         };
@@ -469,6 +479,12 @@ impl Player {
     /// counter.
     pub fn clipped_samples(&self) -> u64 {
         lock(&self.live).as_ref().map_or(0, |s| s.clipped_samples())
+    }
+
+    /// What the true-peak guard has done on the current stream. The default, inactive, when
+    /// nothing local plays.
+    pub fn peak_guard(&self) -> PeakGuardReport {
+        lock(&self.live).as_ref().map(|s| s.guard_report()).unwrap_or_default()
     }
 
     pub fn visualiser(&self) -> Visualiser {
@@ -540,6 +556,7 @@ struct Core {
     bit_perfect: bool,
     headroom_db: f32,
     fixed_volume: bool,
+    peak_guard: bool,
     /// Switching between outputs.
     outputs: Outputs,
     /// Where the stopped current entry starts when it is played, after a queue was loaded.
@@ -584,6 +601,7 @@ impl Core {
         self.state.bit_perfect = self.bit_perfect;
         self.state.headroom_db = self.headroom_db;
         self.state.fixed_volume = self.fixed_volume;
+        self.state.peak_guard = self.peak_guard;
         self.state.gain_applied = self.gain_enabled();
     }
 
@@ -668,6 +686,7 @@ impl Core {
             Command::SetBitPerfect(on) => self.set_bit_perfect(on),
             Command::SetHeadroom(db) => self.set_headroom(db),
             Command::SetFixedVolume(on) => self.set_fixed_volume(on),
+            Command::SetPeakGuard(on) => self.set_peak_guard(on),
             Command::SetSacdArea(area) => {
                 self.sacd_area = area;
                 self.publish();
@@ -858,6 +877,7 @@ impl Core {
         self.bit_perfect = sound.bit_perfect;
         self.headroom_db = within(sound.headroom_db, HEADROOM_MIN_DB, 0.0);
         self.fixed_volume = sound.fixed_volume;
+        self.peak_guard = sound.peak_guard;
         self.renderer.set_bit_perfect(self.bit_perfect);
         // Snapped, as at the start of a track: a speaker with its own volume keeps it.
         self.push_gain(true);
@@ -950,6 +970,12 @@ impl Core {
         self.publish();
     }
 
+    fn set_peak_guard(&mut self, on: bool) {
+        self.peak_guard = on;
+        self.push_gain(false);
+        self.publish();
+    }
+
     /// Whether the current output is a DSP path: resampled, converted from DSD, or equalized.
     fn dsp_path(&self) -> bool {
         let resampled = self.state.output.as_ref().is_some_and(|o| o.resampled_from.is_some());
@@ -963,13 +989,15 @@ impl Core {
         let enabled = self.gain_enabled();
         let (volume_db, balance) =
             if self.fixed_volume { (0.0, 0.0) } else { (self.volume_db, self.balance) };
-        let headroom = if self.dsp_path() { self.headroom_db } else { 0.0 };
+        let dsp = self.dsp_path();
+        let headroom = if dsp { self.headroom_db } else { 0.0 };
         self.renderer.set_gain(
             Gain {
                 volume_db: (volume_db + headroom).max(VOLUME_MIN_DB + HEADROOM_MIN_DB),
                 balance,
                 muted: self.muted,
                 enabled,
+                guard: dsp && self.peak_guard,
             },
             snap,
         );

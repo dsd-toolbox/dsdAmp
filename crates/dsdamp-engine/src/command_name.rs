@@ -52,6 +52,7 @@ names! {
     Command::SetBitPerfect(_) => "set_bit_perfect",
     Command::SetHeadroom(_) => "set_headroom",
     Command::SetFixedVolume(_) => "set_fixed_volume",
+    Command::SetPeakGuard(_) => "set_peak_guard",
     Command::SetSacdArea(_) => "set_sacd_area",
     Command::SwitchOutput(_) => "switch_output",
 }

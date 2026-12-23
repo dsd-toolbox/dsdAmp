@@ -186,8 +186,15 @@ pub(super) fn eq_idle(eq: &EqNow) -> bool {
         && eq.target_band.iter().chain(eq.current_band.iter()).all(|db| zero_db(*db))
 }
 
-/// Ramps `eq`, runs the filters and clips. No allocation and no locks.
-pub(super) fn apply_eq(shared: &Shared, seen: u64, eq: &mut EqNow, channels: usize, out: &mut [f32]) {
+/// Ramps `eq`, runs the filters and, with `clip`, clips. No allocation and no locks.
+pub(super) fn apply_eq(
+    shared: &Shared,
+    seen: u64,
+    eq: &mut EqNow,
+    channels: usize,
+    out: &mut [f32],
+    clip: bool,
+) {
     let channels = channels.max(1);
     let frames = out.len() / channels;
     if frames == 0 {
@@ -207,7 +214,7 @@ pub(super) fn apply_eq(shared: &Shared, seen: u64, eq: &mut EqNow, channels: usi
         let slot = &mut out[base..base + width];
         let mut shaped = apply_preamp(slot, eq.current_preamp);
         shaped |= apply_bands(slot, eq, &mut coeff, &mut z1, &mut z2);
-        if shaped {
+        if clip && shaped {
             for sample in slot {
                 if sample.abs() > 1.0 {
                     *sample = sample.clamp(-1.0, 1.0);

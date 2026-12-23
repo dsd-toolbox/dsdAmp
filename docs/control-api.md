@@ -277,11 +277,39 @@ its zones only to a paired extension, so it is one entry for the only zone.
 The remote transport and the MPD listener do not carry this command, the two fields or the
 event.
 
+### True-peak guard
+
+| Command | Effect |
+|---|---|
+| `SetPeakGuard(bool)` | On: a look-ahead limiter keeps the peaks between samples below full scale on DSP paths. Off, the default, changes nothing. |
+
+A converter draws a curve through the samples, and the curve can pass full scale where no
+sample does. The guard looks for that (eight points per sample at 44.1 and 48 kHz, four at 88.2
+and 96, two at 176.4 and 192; the samples themselves above that), turns the level down
+over 1.5 ms before such a peak to -0.2 dBTP (`GUARD_CEILING_DB`), and lets it return with a time
+constant of 0.2 s. All channels get the same gain. It works last, after the equalizer and the
+volume, so with the volume down it has little or nothing to do.
+
+It applies where headroom does: a stream the engine resamples, PCM converted from DSD, or the
+equalizer away from flat, on an output the engine applies volume on. A plain PCM path and
+bit-perfect mode are never touched. While it applies, the sound comes about 1.8 ms later, and a
+signal that needs no limiting comes out bit for bit. Switching it while playing cross-fades.
+
+Headroom and the guard do different things: headroom turns everything down by a fixed amount
+and leaves the dynamics alone; the guard acts only on the peaks. With both, headroom comes
+first.
+
+`State.peak_guard` is the setting. `Session::peak_guard` returns the live `PeakGuardReport`:
+`active`, `limited_frames`, `reduction_db` (now), `max_reduction_db` and `true_peak_db` (the
+highest true peak that reached it). It counts per stream, like `Session::clipped_samples`, which
+stays at zero while the guard works except for overs in the few milliseconds around switching it
+on or off.
+
 ### Loading a saved session
 
 | Command | Effect |
 |---|---|
-| `LoadSound(Sound)` | Bring back volume, balance, mute, the equalizer, bit-perfect mode, headroom and fixed volume together. Values are clamped like the single commands. An output that keeps its own volume is not turned up or down by it. |
+| `LoadSound(Sound)` | Bring back volume, balance, mute, the equalizer, bit-perfect mode, headroom, fixed volume and the true-peak guard together. Values are clamped like the single commands. An output that keeps its own volume is not turned up or down by it. |
 | `LoadQueue { paths, meta, index, position }` | Replace the queue as it was saved, and play nothing. What plays stops, and the entry at `index` becomes the current one (an index past the end is none). The next `Play` starts it at `position`, without a sound from before it. An entry shorter than that starts at the beginning. Files are not opened or looked for, so a missing one stays in the list and fails when it is played. Playlist files and SACD ISOs are not expanded. |
 
 While stopped after `LoadQueue`, `State.position` is the place `Play` will start from. Moving to
@@ -314,7 +342,8 @@ set, otherwise `~/.config/dsdamp`, `~/Library/Application Support/dsdamp` on mac
   "version": 1,
   "sound": { "volume_db": -12.5, "balance": 0.0, "muted": false, "equalizer": true,
              "preamp_db": 0.0, "bands_db": [4, 3, 1, -1, -1, 1, 3, 4, 4, 3],
-             "bit_perfect": false, "headroom_db": 0.0, "fixed_volume": false },
+             "bit_perfect": false, "headroom_db": 0.0, "fixed_volume": false,
+             "peak_guard": false },
   "shuffle": false, "repeat": "all", "sacd_area": "stereo",
   "queue": { "index": 0, "position_ms": 61000,
              "entries": [ { "path": "/music/01.dsf" },

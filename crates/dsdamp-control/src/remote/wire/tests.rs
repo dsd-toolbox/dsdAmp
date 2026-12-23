@@ -91,6 +91,7 @@ fn carried() -> Vec<Command> {
         Command::SetBitPerfect(true),
         Command::SetHeadroom(-3.0),
         Command::SetFixedVolume(true),
+        Command::SetPeakGuard(true),
         Command::SetSacdArea(SacdArea::Multichannel),
     ]
 }
@@ -157,6 +158,7 @@ fn detailed_state() -> State {
     state.bit_perfect = true;
     state.headroom_db = -3.0;
     state.fixed_volume = true;
+    state.peak_guard = true;
     state.sacd_area = SacdArea::Multichannel;
     state.feed.mount = crate::MountKind::Nfs;
     state.feed.stalls = 2;
@@ -170,13 +172,21 @@ fn detailed_state() -> State {
 
 #[test]
 fn the_details_carry_version_3_and_roundtrip() {
-    let snapshot = Snapshot::detailed(&detailed_state(), 7);
+    let mut guard = PeakGuardReport::default();
+    guard.active = true;
+    guard.limited_frames = 9;
+    guard.max_reduction_db = 2.5;
+    guard.true_peak_db = Some(f32::INFINITY);
+    let snapshot = Snapshot::detailed(&detailed_state(), 7, &guard);
     let details = snapshot.details.clone().unwrap();
     assert_eq!(details.api, crate::API_VERSION);
     assert!(details.bit_perfect && details.fixed_volume);
     assert_eq!(details.headroom_db, -3.0);
     assert_eq!(details.sacd_area, "multichannel");
     assert_eq!(details.clipped_samples, 7);
+    assert!(details.peak_guard && details.guard.active);
+    assert_eq!((details.guard.limited_frames, details.guard.max_reduction_db), (9, 2.5));
+    assert_eq!(details.guard.true_peak_db, None);
     assert_eq!(
         (details.feed.mount.as_str(), details.feed.stalls, details.feed.stall_wait_ms),
         ("nfs", 2, 40)
@@ -224,7 +234,8 @@ fn a_state_without_details_has_the_fields_it_always_had() {
 /// A later version may add fields to the details, or leave some out.
 #[test]
 fn details_from_another_version_are_read() {
-    let mut json = serde_json::to_value(Snapshot::detailed(&detailed_state(), 0)).unwrap();
+    let mut json =
+        serde_json::to_value(Snapshot::detailed(&detailed_state(), 0, &PeakGuardReport::default())).unwrap();
     let details = json["details"].as_object_mut().unwrap();
     details.remove("feed");
     details.insert("later".to_owned(), serde_json::json!({"x": [1, 2]}));
@@ -251,7 +262,7 @@ fn a_queue_of_long_paths_still_fits_in_a_frame() {
     let mut output = crate::OutputInfo::new("\u{5}".repeat(9_000), "\"".repeat(9_000));
     output.rate = Some(u32::MAX);
     state.output = Some(output);
-    let snapshot = Snapshot::detailed(&state, u64::MAX);
+    let snapshot = Snapshot::detailed(&state, u64::MAX, &PeakGuardReport::default());
     assert_eq!(snapshot.queue_total, 600);
     assert!(!snapshot.queue.is_empty() && snapshot.queue.len() < MAX_QUEUE);
     assert!(!snapshot.details.as_ref().unwrap().queue_meta.is_empty());

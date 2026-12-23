@@ -66,7 +66,10 @@ impl Hub {
     fn publish(&self, event: &Event, session: &Mutex<Session>) {
         let notice = match event {
             Event::State(state) => {
-                Notice::State { state: Snapshot::detailed(state, lock(session).clipped_samples()) }
+                let session = lock(session);
+                Notice::State {
+                    state: Snapshot::detailed(state, session.clipped_samples(), &session.peak_guard()),
+                }
             }
             other => match Notice::from_event(other) {
                 Some(notice) => notice,
@@ -103,7 +106,7 @@ impl Shared {
     fn snapshot(&self, detailed: bool) -> Snapshot {
         let session = lock(&self.session);
         if detailed {
-            Snapshot::detailed(&session.state(), session.clipped_samples())
+            Snapshot::detailed(&session.state(), session.clipped_samples(), &session.peak_guard())
         } else {
             Snapshot::from_state(&session.state())
         }

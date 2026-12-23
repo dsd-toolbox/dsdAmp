@@ -1106,6 +1106,50 @@ fn headroom_applies_on_dsp_paths_and_fixed_volume_holds_unity() {
 }
 
 #[test]
+fn the_peak_guard_works_on_dsp_paths_only() {
+    let dir = scratch("peak-guard");
+    let wav = dir.join("sine.wav");
+    write_wav_sine(&wav, 44_100, 997.0, 0, 30_000);
+    let unity = capture(&wav, |_| {});
+    let plain = capture(&wav, |player| player.send(Command::SetPeakGuard(true)).unwrap());
+    assert!(unity.iter().zip(&plain).all(|(a, b)| a.to_bits() == b.to_bits()), "plain path changed");
+    let exact = capture(&wav, |player| {
+        player.send(Command::SetPeakGuard(true)).unwrap();
+        player.send(Command::SetEqPreset(Preset::Rock)).unwrap();
+        player.send(Command::SetBitPerfect(true)).unwrap();
+    });
+    assert!(unity.iter().zip(&exact).all(|(a, b)| a.to_bits() == b.to_bits()), "bit-perfect changed");
+
+    let boosted = |guard: bool| {
+        let (sink, captured, _) = CaptureSink::new(48_000, Pace::RealTime);
+        let player = Player::spawn(Box::new(LocalRenderer::new(sink))).unwrap();
+        let events = player.subscribe();
+        player.send(Command::SetPeakGuard(guard)).unwrap();
+        player.send(Command::SetPreamp(12.0)).unwrap();
+        player.send(Command::SetEqEnabled(true)).unwrap();
+        player.send(Command::Open(vec![wav.clone()])).unwrap();
+        // Read while it plays: the counters go with the stream.
+        let mut last = (0, player.peak_guard());
+        while events.try_iter().all(|e| e != Event::QueueEnded) {
+            let now = (player.clipped_samples(), player.peak_guard());
+            if now.1.true_peak_db.is_some() || now.0 > 0 {
+                last = now;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(player.state().peak_guard, guard);
+        let peak = captured.lock().unwrap().iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        (last.0, last.1, peak)
+    };
+    let (clipped, report, peak) = boosted(false);
+    assert!(clipped > 0 && peak == 1.0 && !report.active, "{clipped} {report:?} {peak}");
+    let (clipped, report, peak) = boosted(true);
+    assert!(clipped == 0 && peak < 0.98, "{clipped} {peak}");
+    assert!(report.active && report.limited_frames > 0 && report.max_reduction_db > 1.0, "{report:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_prefetched_entry_of_another_rate_plays_whole() {
     let dir = scratch("prefetch");
     let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));

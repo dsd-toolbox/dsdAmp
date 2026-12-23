@@ -8,8 +8,8 @@
 use super::details::{Details, queue_paths};
 use super::{Error, Result};
 use crate::{
-    Command, EQ_BANDS, EQ_MAX_DB, EQ_MIN_DB, Event, HEADROOM_MIN_DB, Preset, Repeat, SacdArea, State, Status,
-    VOLUME_MAX_DB, VOLUME_MIN_DB,
+    Command, EQ_BANDS, EQ_MAX_DB, EQ_MIN_DB, Event, HEADROOM_MIN_DB, PeakGuardReport, Preset, Repeat,
+    SacdArea, State, Status, VOLUME_MAX_DB, VOLUME_MIN_DB,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use std::path::{Path, PathBuf};
@@ -204,6 +204,11 @@ pub enum WireCmd {
         /// On when true.
         on: bool,
     },
+    /// The true-peak guard on or off.
+    SetPeakGuard {
+        /// On when true.
+        on: bool,
+    },
     /// Which area of a SACD ISO `open` and `enqueue` read.
     SetSacdArea {
         /// `stereo` or `multichannel`.
@@ -219,6 +224,7 @@ impl WireCmd {
             WireCmd::SetBitPerfect { .. }
                 | WireCmd::SetHeadroom { .. }
                 | WireCmd::SetFixedVolume { .. }
+                | WireCmd::SetPeakGuard { .. }
                 | WireCmd::SetSacdArea { .. }
         )
     }
@@ -302,10 +308,10 @@ pub enum Notice {
 
 impl Snapshot {
     /// The wire view of `state` with [`Snapshot::details`]. `clipped_samples` is
-    /// [`crate::Session::clipped_samples`].
-    pub fn detailed(state: &State, clipped_samples: u64) -> Snapshot {
+    /// [`crate::Session::clipped_samples`] and `guard` [`crate::Session::peak_guard`].
+    pub fn detailed(state: &State, clipped_samples: u64, guard: &PeakGuardReport) -> Snapshot {
         let mut snapshot = Snapshot::from_state(state);
-        let details = Details::from_state(state, clipped_samples, snapshot.queue.len());
+        let details = Details::from_state(state, clipped_samples, guard, snapshot.queue.len());
         snapshot.details = Some(Box::new(details));
         snapshot
     }
@@ -455,6 +461,7 @@ pub fn to_command(cmd: WireCmd) -> Result<Command> {
         WireCmd::SetBitPerfect { on } => Command::SetBitPerfect(on),
         WireCmd::SetHeadroom { db } => Command::SetHeadroom(db_of(db, HEADROOM_MIN_DB, 0.0)?),
         WireCmd::SetFixedVolume { on } => Command::SetFixedVolume(on),
+        WireCmd::SetPeakGuard { on } => Command::SetPeakGuard(on),
         WireCmd::SetSacdArea { area } => Command::SetSacdArea(area_of(&area)?),
     })
 }
@@ -495,6 +502,7 @@ pub fn from_command(cmd: Command) -> Result<WireCmd> {
         Command::SetBitPerfect(on) => WireCmd::SetBitPerfect { on },
         Command::SetHeadroom(db) => WireCmd::SetHeadroom { db },
         Command::SetFixedVolume(on) => WireCmd::SetFixedVolume { on },
+        Command::SetPeakGuard(on) => WireCmd::SetPeakGuard { on },
         Command::SetSacdArea(area) => WireCmd::SetSacdArea { area: area_name(area)?.to_owned() },
         // A new command is a decision: carry it above, or list it in `NOT_CARRIED` in the tests.
         _ => return Err(Error::Unsupported),
