@@ -486,6 +486,7 @@ jobs:
         with:
           persist-credentials: false
       - run: .github/scripts/ci-ok-test.sh
+      - run: .github/scripts/scheduled-failure-issue-test.sh
 
   # The single required check. It fails closed (.github/scripts/ci-ok.sh): a skipped job passes
   # only when `changes` succeeded and its explicit output says that job's area was untouched (or

@@ -14,6 +14,8 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   Miri and sanitizers, Linux packages: `fuzz.yml`, `sanitizers.yml`, `packaging.yml`) does not run
   on pull requests: it runs on every push to `main` and every night, so `main` has a verdict on
   every merge. Run it by hand on a branch with `gh workflow run <name> --ref <branch>`.
+  A scheduled run that fails opens or updates one issue, "Scheduled run failing: <workflow>"
+  (`scheduled-failure-issue.yml`; a new scheduled workflow is added to its list).
   The unsigned Windows installer and portable zip are `.github/workflows/windows-packaging.yml`
   (nightly and manual dispatch), not part of `make check`. A version tag (`v*`) runs
   `.github/workflows/release.yml`: it checks the tag against `Cargo.toml` and that
