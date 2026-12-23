@@ -56,7 +56,7 @@ The full-screen terminal UI is the same player:
 cargo run --release -p dsdamp-cli -- tui "01 - Track.dsf" "02 - Track.flac"
 ```
 
-It shows the transport, the playlist, the format and a level meter, and it only sends control API commands. Keys are the terminal rows of the keymap (`?` lists them). The mouse clicks the transport buttons, drags the progress bar and scrolls the playlist. `--output` is the same as `play`, including `--output null`. It needs a terminal. Click the output in the first line, or press `u`, to choose another output while playing. Quit while audio is playing asks first; F10 quits immediately.
+It shows the transport, the playlist, the format and a level meter, and it only sends control API commands. Keys are the terminal rows of the keymap (`?` lists them). The mouse clicks the transport buttons, drags the progress bar and scrolls the playlist. `--output` is the same as `play`, including `--output null`. It needs a terminal. Click the output in the first line, or press `u`, to choose another output while playing. Press `/` and type to find an entry in the queue, then Enter plays it. F3 shows file info: for the selected entry in the playlist, otherwise for the track that plays, with what dsdamp does to its samples. Quit while audio is playing asks first; F10 quits immediately.
 
 `play` uses the system's default output (`--output system`): speakers, headphones, or Bluetooth
 earbuds once the system routes them. The operating system's mixer handles the stream, so this

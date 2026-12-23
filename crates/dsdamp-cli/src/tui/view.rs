@@ -151,6 +151,9 @@ pub(crate) fn on_pointer(ui: &mut Ui, state: &State, frame: &Frame, pointer: Poi
     if ui.pane == Pane::Outputs {
         return ui.outputs_pointer(state, frame.playlist_origin, frame.playlist_rows, pointer);
     }
+    if ui.pane == Pane::Find {
+        return ui.find_pointer(state, frame.playlist_origin, frame.playlist_rows, pointer);
+    }
     match pointer {
         Pointer::Up => {
             ui.dragging = false;
@@ -241,11 +244,16 @@ fn fill_body(ui: &mut Ui, state: &State, lines: &mut [String], list: Option<(u16
         return Body { origin: 0, rows: 0, scroll: 0, len: 0, cursor: None, queue: false };
     };
     let count = usize::from(rows);
+    let width = lines.first().map_or(0, |line| columns(line));
     let pane = ui.pane.clone();
     match pane {
         Pane::Help => help_body(ui, lines, origin, count),
         Pane::Dialog(dialog) => {
-            for (index, line) in dialog_lines(&dialog, state).into_iter().take(count).enumerate() {
+            let text = match dialog {
+                Dialog::FileInfo => ui.info.lines(state, width),
+                Dialog::Quit | Dialog::Unavailable => dialog_lines(&dialog),
+            };
+            for (index, line) in text.into_iter().take(count).enumerate() {
                 put(lines, origin + u16_from(index), &line);
             }
             Body { origin, rows, scroll: 0, len: 0, cursor: None, queue: false }
@@ -253,6 +261,14 @@ fn fill_body(ui: &mut Ui, state: &State, lines: &mut [String], list: Option<(u16
         Pane::Outputs => {
             let (text, selected) = ui.outputs.lines(state, count);
             for (index, line) in text.iter().enumerate() {
+                put(lines, origin + u16_from(index), line);
+            }
+            let cursor = selected.map(|row| origin + u16_from(row));
+            Body { origin, rows, scroll: 0, len: 0, cursor, queue: false }
+        }
+        Pane::Find => {
+            let (text, selected) = ui.find.lines(state, count, width);
+            for (index, line) in text.iter().take(count).enumerate() {
                 put(lines, origin + u16_from(index), line);
             }
             let cursor = selected.map(|row| origin + u16_from(row));
@@ -310,40 +326,13 @@ fn queue_row(ui: &Ui, state: &State, index: usize, path: &std::path::Path) -> St
     }
 }
 
-fn dialog_lines(dialog: &Dialog, state: &State) -> Vec<String> {
-    match dialog {
-        Dialog::Quit => vec!["Quit while playing?".to_string(), "F10 quits. Esc stays.".to_string()],
-        Dialog::Unavailable => vec!["Not available yet.".to_string(), "Esc closes.".to_string()],
-        Dialog::FileInfo => file_info(state),
-    }
-}
-
-fn file_info(state: &State) -> Vec<String> {
-    let mut lines = vec!["File info".to_string()];
-    match &state.track {
-        Some(track) => {
-            lines.push(track.path.display().to_string());
-            lines.push(track.describe());
-            lines.push(format!("{}  {}", depth(track.bit_depth), kbps(track.bit_rate_bps)));
-        }
-        None => lines.push("No track.".to_string()),
-    }
-    lines.push("Esc closes.".to_string());
-    lines
-}
-
-fn depth(bits: Option<u16>) -> String {
-    match bits {
-        Some(n) => format!("{n} bit"),
-        None => "depth unknown".to_string(),
-    }
-}
-
-fn kbps(rate: Option<u64>) -> String {
-    match rate {
-        Some(bps) => format!("{} kbps", bps / 1000),
-        None => "rate unknown".to_string(),
-    }
+fn dialog_lines(dialog: &Dialog) -> Vec<String> {
+    let text = if *dialog == Dialog::Quit {
+        ["Quit while playing?", "F10 quits. Esc stays."]
+    } else {
+        ["Not available yet.", "Esc closes."]
+    };
+    text.map(str::to_string).to_vec()
 }
 
 fn scroll(ui: &mut Ui, state: &State, frame: &Frame, delta: i32) {
@@ -354,7 +343,7 @@ fn scroll(ui: &mut Ui, state: &State, frame: &Frame, delta: i32) {
             ui.scroll_help(lines, rows, delta);
         }
         Pane::Main | Pane::Playlist => ui.scroll_list(state.queue.len(), rows, delta),
-        Pane::Dialog(_) | Pane::Outputs => {}
+        Pane::Dialog(_) | Pane::Outputs | Pane::Find => {}
     }
 }
 
@@ -544,6 +533,7 @@ fn message_line(ui: &Ui) -> String {
         Pane::Help => "Esc closes help".to_string(),
         Pane::Dialog(_) => "Esc closes".to_string(),
         Pane::Outputs => "Enter plays there, Esc closes".to_string(),
+        Pane::Find => "Enter plays the match, Esc closes".to_string(),
         Pane::Main | Pane::Playlist => "? help".to_string(),
     }
 }
@@ -571,7 +561,7 @@ fn contains(band: Band, x: u16, y: u16) -> bool {
     band.w > 0 && y == band.y && x >= band.x && x < band.x.saturating_add(band.w)
 }
 
-fn columns(text: &str) -> usize {
+pub(crate) fn columns(text: &str) -> usize {
     text.chars().map(|ch| if ch.is_ascii() { 1 } else { 2 }).sum()
 }
 
@@ -594,6 +584,37 @@ fn fit(text: &str, width: usize) -> String {
         used += 1;
     }
     out
+}
+
+/// `text` broken into lines of at most `width` columns, without losing any of it. At least
+/// one line.
+pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    let mut used = 0;
+    for ch in text.chars().filter(|ch| !ch.is_control()) {
+        let w = if ch.is_ascii() { 1 } else { 2 };
+        if used > 0 && used + w > width {
+            lines.push(String::new());
+            used = 0;
+        }
+        if let Some(line) = lines.last_mut() {
+            line.push(ch);
+        }
+        used += w;
+    }
+    lines
+}
+
+/// The end of `text` that fits in `width` columns.
+pub(crate) fn tail(text: &str, width: usize) -> &str {
+    let mut used = 0;
+    for (at, ch) in text.char_indices().rev() {
+        used += if ch.is_ascii() { 1 } else { 2 };
+        if used > width {
+            return &text[at + ch.len_utf8()..];
+        }
+    }
+    text
 }
 
 fn u16_from(n: usize) -> u16 {

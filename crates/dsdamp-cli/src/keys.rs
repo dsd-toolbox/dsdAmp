@@ -25,6 +25,7 @@ const ACTIONS: &[&str] = &[
     "quit",
     "position",
     "find",
+    "erase",
     "add-files",
     "add-file",
     "add-location",
@@ -311,6 +312,7 @@ fn display_one(key: &str) -> String {
         "space" => "Space",
         "enter" => "Enter",
         "esc" => "Esc",
+        "backspace" => "Backspace",
         "delete" => "Delete",
         "insert" => "Insert",
         "up" => "Up",
@@ -867,6 +869,11 @@ mod tests {
         assert_eq!(action("tui", "help", true, "?"), "close-help");
         assert_eq!(action("tui", "help", false, "f1"), "close-help");
         assert_eq!(action("tui", "text", true, "q"), "character");
+        assert_eq!(action("tui", "text", true, "up"), "move");
+        assert_eq!(action("tui", "text", true, "enter"), "play-selected");
+        assert_eq!(action("tui", "text", true, "backspace"), "erase");
+        assert_eq!(action("tui", "text", true, "esc"), "close");
+        assert_eq!(action("tui", "text", true, "x"), "NONE");
         assert_eq!(action("tui", "main", true, "?"), "help");
         assert_eq!(action("tui", "main", false, "f1"), "help");
         assert_eq!(action("tui", "main", true, "/"), "find");

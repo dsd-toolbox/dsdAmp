@@ -7,6 +7,8 @@
 //! This module does not call crossterm's cursor-position or keyboard-enhancement queries.
 //! Those reads can block when the terminal never answers.
 
+mod find;
+mod info;
 mod model;
 mod outputs;
 mod term;
