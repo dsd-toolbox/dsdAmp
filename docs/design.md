@@ -106,6 +106,8 @@ apply from the first line of code.
 - Seeking (`Command::Seek`) marks the samples already committed to the output ring. The real-time callback drops only those (no allocation, no locks) and keeps samples pushed after the mark, including when it does not run within the seek's wait of at most 250 ms. The source is then seeked back by a pre-roll window, the resampler is reset, and both the filter delay and the pre-roll output are trimmed so playback lands at steady state with no click or lost transient.
 - Mid-track device or format changes (Bluetooth profile switches, unplugged headsets) are flagged by cpal's error callback (ignoring transient xruns and real-time priority denials). The local renderer closes the invalidated stream, opens the device at its new format and asks the decoder thread to rebuild the resampler and resume from the same track position with pre-roll.
 - Quality of the FFT and sinc backends at 44.1 to 48 kHz is measured (see above). A CPU comparison is still open.
+- The sinc fallback is also measured at a rate playback itself sends to it, 44,100 Hz to 48,001 Hz (co-prime, like a 44,101 Hz file on a 48,000 Hz device), straight through, across a gapless join and after a seek. Its figures equal those of the forced sinc at 48,000 Hz. After a seek at such a ratio the audio lands less than one output frame off the unseeked timeline; it is clean from the first frame.
+- The gate has no frequency response. `dsdamp-quality response FROM TO` prints it for any rate pair. When the rate is lowered the FFT backend loses treble, up to 10.9 dB at 18 kHz from 176.4 to 44.1 kHz and 11.1 dB at 14 kHz from 352.8 to 44.1 kHz; raising the rate from 44.1 to 48 kHz is flat to 20 kHz (#233).
 
 ## Network outputs limits (L1)
 
