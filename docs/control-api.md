@@ -364,6 +364,28 @@ The slow-source tests that exercise this buffer stand in for a long play from a 
 a DAC. They do not open a share and they do not play to hardware. A real soak, and a listen
 on a real DAC, are still open.
 
+## Finding entries and file info
+
+These are functions, not commands, so they do not change the version. Every front end uses
+them, so a search finds the same entries and a file has the same description everywhere.
+
+`find::find(state, query)` returns the queue indexes that match, in queue order. The query is
+split at spaces. Each word must be in the entry's `find::label` (`Artist - Title` when the
+metadata is known, else the file name without its extension) or in its file name, in any
+order, in upper or lower case. The folder is not searched. An empty query matches everything.
+
+`FileInfo::of(track)` turns a `TrackInfo` into a heading, the path and labelled rows: format,
+audio (DSD or PCM rate and bits), channels, uncompressed bit rate and length. `FileInfo::read(path)`
+opens a file that is not playing and can wait for a slow disk. `FileInfo::playing(state)` adds
+how the track reaches the output:
+
+- `Output`: the device and the format it receives.
+- `Signal path`: what dsdamp does to the samples, for example `converted from DSD to PCM,
+  volume -6.0 dB`, or `not changed by dsdamp`. It speaks for dsdamp alone, so it never says that
+  playback is bit-perfect. It is left out for a network speaker that reports no conversion,
+  because that speaker's format is all that is known.
+- `Bit-perfect mode`, when it is on.
+
 ## From another app
 
 A subset of the MPD text protocol sends these same commands. The command list, the library

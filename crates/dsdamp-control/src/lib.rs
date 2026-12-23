@@ -38,6 +38,8 @@ pub use dsdamp_engine::{Error, Result};
 pub use dsdamp_sink::pcm::Visualiser;
 
 mod conns;
+pub mod file_info;
+pub mod find;
 pub mod mpd;
 pub mod output;
 pub mod remote;
