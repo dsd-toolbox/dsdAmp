@@ -5,27 +5,47 @@
 # in fuzz/artifacts/<target>/ (the workflow uploads it).
 #
 #     .github/scripts/fuzz-smoke.sh [SECONDS]
+#     .github/scripts/fuzz-smoke.sh --check    # after a run, even one that was stopped
+#
+# A target that did not get its time is a failure, never a silent gap: a source in fuzz_targets/
+# that cargo-fuzz does not list and a run shorter than SECONDS are errors, and `--check` fails and
+# names the targets that the last run planned but never finished (a job that ran out of time).
 #
 # FUZZ_CRATE=<crate> (netout, engine, ...) limits the run to the targets that use that crate.
 # FUZZ_SHARD=i/n then runs only the i-th of n slices of those targets.
-# Does nothing (exit 0) when fuzz/ does not exist.
+# Self-test: fuzz-smoke-test.sh.
 set -euo pipefail
 
-seconds=${1:-60}
-if [[ ! -f fuzz/Cargo.toml ]]; then
-    echo "fuzz/ does not exist: nothing to fuzz"
+[[ -f fuzz/Cargo.toml ]] || { echo "::error::no fuzz/Cargo.toml: run this from the repository root"; exit 1; }
+cd fuzz
+# The planned targets that have not finished yet, one per line.
+pending=target/fuzz-pending
+
+if [[ "${1:-}" == --check ]]; then
+    [[ -f "$pending" ]] || { echo "::error::no fuzz target ran: the run stopped before it had a list"; exit 1; }
+    while read -r t; do echo "::error::fuzz target $t did not run to the end"; done < "$pending"
+    [[ ! -s "$pending" ]] || exit 1
+    echo "Every planned fuzz target ran to the end."
     exit 0
 fi
-cd fuzz
+
+seconds=${1:-60}
+mkdir -p target
+rm -f "$pending"
 # The fuzz targets: the binaries whose source is fuzz_targets/<name>.rs (fuzz/ may hold
 # helper binaries too, such as a seed generator).
+listed=$(cargo fuzz list)
+for f in fuzz_targets/*.rs; do
+    t=$(basename "$f" .rs)
+    grep -qxF "$t" <<< "$listed" || { echo "::error::$f is not a [[bin]] in fuzz/Cargo.toml: it would never run"; exit 1; }
+done
 targets=()
 while read -r t; do
     [[ -f "fuzz_targets/$t.rs" ]] || continue
     # FUZZ_CRATE=netout: only the targets that use dsdamp_netout (a pull request's affected targets).
     if [[ -n "${FUZZ_CRATE:-}" ]] && ! grep -q "dsdamp_${FUZZ_CRATE}\b" "fuzz_targets/$t.rs"; then continue; fi
     targets+=("$t")
-done < <(cargo fuzz list)
+done <<< "$listed"
 # FUZZ_SHARD=i/n keeps every n-th target from the i-th (a crate's targets split across jobs).
 if [[ -n "${FUZZ_SHARD:-}" ]]; then
     idx=${FUZZ_SHARD%/*}; cnt=${FUZZ_SHARD#*/}
@@ -36,6 +56,7 @@ if [[ -n "${FUZZ_SHARD:-}" ]]; then
     targets=("${kept[@]}")
 fi
 [[ ${#targets[@]} -gt 0 ]] || { echo "::error::cargo fuzz list found no targets"; exit 1; }
+printf '%s\n' "${targets[@]}" > "$pending"
 cargo fuzz build -O
 # Seeds made by the crate's own writers (nothing binary is committed).
 if [[ -f src/bin/make_seeds.rs ]]; then
@@ -48,13 +69,20 @@ for t in "${targets[@]}"; do
     # A copy of the seeds: the run adds its finds to the first directory, not to the repository's.
     work=$(mktemp -d)
     cp -r "corpus/$t/." "$work/"
+    begin=$SECONDS
     if cargo fuzz run -O "$t" "$work" -- -max_total_time="$seconds" -timeout=10 -rss_limit_mb=2048 -print_final_stats=1; then
-        echo "$t: no failures in $seconds s"
+        if (( SECONDS - begin >= seconds )); then
+            echo "$t: no failures in $seconds s"
+        else
+            echo "::error::fuzz target $t stopped after $((SECONDS - begin)) s of $seconds s"
+            status=1
+        fi
     else
         echo "::error::fuzz target $t failed (input in fuzz/artifacts/$t/)"
         status=1
     fi
     rm -rf "$work"
+    sed -i "/^$t\$/d" "$pending"
     echo "::endgroup::"
 done
 exit $status
