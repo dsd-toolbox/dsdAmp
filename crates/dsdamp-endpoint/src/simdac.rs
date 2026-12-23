@@ -218,6 +218,7 @@ mod alsa_play {
         configure(&cap, layout, period)?;
         hold(&play)?;
         hold(&cap)?;
+        run_past_the_clip(&play)?;
         play.prepare().map_err(dev)?;
         cap.prepare().map_err(dev)?;
         prefill(&play, parts, stride)?;
@@ -281,6 +282,18 @@ mod alsa_play {
         let sw = pcm.sw_params_current().map_err(dev)?;
         sw.set_start_threshold(buffer as alsa::pcm::Frames).map_err(dev)?;
         pcm.sw_params(&sw).map_err(dev)?;
+        Ok(())
+    }
+
+    /// Keeps the playback side running when the clip has been played. Nothing follows the clip, so
+    /// with the default threshold the driver reports an underrun in the same timer tick that
+    /// completes the capture, and that stops the linked capture before it is read. The capture
+    /// keeps its default: an overrun there still fails the check.
+    fn run_past_the_clip(play: &PCM) -> Result<(), SimError> {
+        let sw = play.sw_params_current().map_err(dev)?;
+        let boundary = sw.get_boundary().map_err(dev)?;
+        sw.set_stop_threshold(boundary).map_err(dev)?;
+        play.sw_params(&sw).map_err(dev)?;
         Ok(())
     }
 

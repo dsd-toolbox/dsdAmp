@@ -7,7 +7,7 @@ name: scheduled-failure-issue
 
 on:
   workflow_run:  # zizmor: ignore[dangerous-triggers] -- no checkout of the run's code, no secrets, issues: write only
-    workflows: [codeql, fuzz, macos-pcm, packaging, release-plan, sanitizers, scorecard, simulated-dac, windows-packaging]
+    workflows: [cargo-deny weekly, codeql, fuzz, macos-pcm, packaging, release-plan, sanitizers, scorecard, simulated-dac, windows-packaging]
     types: [completed]
   workflow_dispatch:
     inputs:

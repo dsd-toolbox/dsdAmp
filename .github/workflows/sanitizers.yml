@@ -18,7 +18,7 @@ on:
     branches: [main]
     paths-ignore: ["**.md"]
   schedule:
-    - cron: "47 3 * * *"  # nightly, 03:47 UTC
+    - cron: "47 1 * * *"  # nightly, 01:47 UTC
   workflow_dispatch:
 
 concurrency:

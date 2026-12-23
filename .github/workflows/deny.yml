@@ -1,0 +1,39 @@
+# cargo-deny once a week: a new security advisory (or a yanked crate) appears without a code
+# change, so the `cargo-deny` job of ci.yml, which runs on changes only, would not report it in a
+# quiet week. A workflow of its own, not a schedule on ci.yml: the rest of the fast tier has
+# nothing to do then, and `ci-ok` would have to accept skips of every job.
+name: cargo-deny weekly
+
+on:
+  schedule:
+    - cron: "41 5 * * 1"  # Mondays, 05:41 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deny:
+    name: cargo-deny (weekly)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container:
+      # UBI 10 (ubi10/ubi 10.3), pinned by digest, as in ci.yml; cargo from UBI, for `cargo metadata`.
+      image: registry.access.redhat.com/ubi10/ubi@sha256:1e9193f051ac70582821c8a941325c5053488c54c75cd0c31b577d871ac29dba
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Packages
+        run: dnf -y -q --setopt=install_weak_deps=False install git-core cargo python3 && dnf clean all
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: cargo-deny (.github/scripts/deny-setup.sh)
+        run: .github/scripts/deny-setup.sh
+      - name: Libraries (deny.toml) and programs (deny-programs.toml)
+        run: .github/scripts/deny.sh

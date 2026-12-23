@@ -8,7 +8,7 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: "37 2 * * *"  # nightly, 02:37 UTC
+    - cron: "37 0 * * *"  # nightly, 00:37 UTC
   workflow_call:
   workflow_dispatch:
 

@@ -47,7 +47,8 @@ The device half runs when `DSDAMP_ALOOP=1` and snd-aloop is loaded. Playback is
 `hw:Loopback,0,0` and capture is `hw:Loopback,1,0`. The clip is one period of about 20 ms.
 It is written before the device starts, and playback and capture are started together,
 because the driver copies on a timer and will insert silence if capture runs ahead. That
-silence fails the check. A missing device is a failure, and so is a refused rate at or under
+silence fails the check. Playback is told to run on past the end of the clip, because an
+underrun there would stop the linked capture before it is read. A missing device is a failure, and so is a refused rate at or under
 768 kHz. Without `DSDAMP_ALOOP=1` only the in-memory checks run, so a normal test run does
 not need the module.
 
@@ -56,5 +57,15 @@ sudo modprobe snd-aloop
 DSDAMP_ALOOP=1 cargo test -p dsdamp-endpoint --lib loopback -- --nocapture
 ```
 
-The GitHub workflow that loads the module is nightly and manual. It is not part of a pull
+Some kernels are built without sound, among them Ubuntu's 7.0 kernels for Azure and AWS, which
+the GitHub runners use. There, and in a container, `.github/scripts/loopback-vm.sh` runs the
+compiled test in a small virtual machine with Ubuntu's generic kernel. It needs an Ubuntu host
+and QEMU, uses KVM when it can, and passes only when the guest reports that the test passed.
+
+```sh
+cargo test -p dsdamp-endpoint --lib --no-run   # prints the path of the test program
+.github/scripts/loopback-vm.sh target/debug/.../dsdamp_endpoint-...
+```
+
+The GitHub workflow that does this is nightly and manual. It is not part of a pull
 request, because the shared runner pool is small. It runs on x86_64 and aarch64.

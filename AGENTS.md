@@ -10,10 +10,12 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   Windows x86_64 (those two only in the merge queue and on `main`), MSRV, cargo-deny (`make deny`),
   zizmor, dependency review and the resampler quality gate, all jobs of `.github/workflows/ci.yml`,
   the fast tier, whose single required check is `ci-ok` (it passes when every job passed or was
-  skipped). CodeQL (`codeql.yml`) and Scorecard are their own workflows. The long tier (fuzz,
+  skipped). `deny.yml` repeats cargo-deny every Monday, so a new advisory is noticed without a code
+  change. CodeQL (`codeql.yml`) and Scorecard are their own workflows. The long tier (fuzz,
   Miri and sanitizers, Linux packages: `fuzz.yml`, `sanitizers.yml`, `packaging.yml`) does not run
   on pull requests: it runs on every push to `main` and every night, so `main` has a verdict on
-  every merge. Run it by hand on a branch with `gh workflow run <name> --ref <branch>`.
+  every merge. Run it by hand on a branch with `gh workflow run <name> --ref <branch>`. On Tuesdays
+  the fuzz run gives every target 10 minutes, in two shards.
   A scheduled run that fails opens or updates one issue, "Scheduled run failing: <workflow>"
   (`scheduled-failure-issue.yml`; a new scheduled workflow is added to its list).
   The unsigned Windows installer and portable zip are `.github/workflows/windows-packaging.yml`
@@ -28,6 +30,21 @@ docs/ci-cd.md and QUALITY.md). The rules that apply here:
   A pull request that changes only documentation (Markdown, `docs/`, licence texts) skips the
   build, test, MSRV, cargo-deny and CodeQL work (`.github/scripts/changes.sh`); the required
   checks still report as passed. Workflow changes always run everything.
+- **Undoing `ci-ok` as the required check.** The order matters: a required check that no workflow
+  reports stays pending for ever, and the pull request that would fix it is blocked too.
+  1. Restore the `main` ruleset first: take `ci-ok` off the required checks and put the names from
+     before back (`fmt + clippy + docs`, `tests (x86_64-linux)`, `tests (aarch64-linux)`,
+     `tests (aarch64-macos)`, `tests (x86_64-windows)`, `msrv`, `cargo-deny`, `zizmor`,
+     `changelog`; `analyze (rust)` and `analyze (actions)` stay required throughout). If the
+     `test-other-deferred` job is already gone, pull requests no longer report the macOS and
+     Windows names: leave those two off until step 2 is merged.
+  2. Then merge the pull request that reverts the workflows.
+  3. Pull requests that were already open need a new run, because their last one used the old
+     workflows: push to the branch, or close and reopen it. "Re-run jobs" is not enough; it
+     repeats the old commit's workflows.
+
+  The same holds in the other direction: when `ci-ok` becomes required, pull requests whose last
+  run is older than it need a new run.
 - **One core, thin front ends.** Every feature lives in the shared core (`dsdamp-engine` behind
   `dsdamp-control`). The command line, the TUI, the GUI and the Android remote hold no playback,
   library, playlist, conversion or settings logic: they send commands and render state and
@@ -145,7 +162,8 @@ The build environment holds gcc, make, python3 and the Rust toolchain in `RUST_S
 Dependabot updates the GitHub Actions pins, the Cargo dependencies and the hash-pinned
 zizmor requirement (`.github/requirements/zizmor.txt`). It cannot bump the remaining pins,
 so when one of them moves, change the version and its checksum together: the UBI 10 digest
-in `.github/workflows/ci.yml` (jobs `deny` and `zizmor`), the Fedora 44 digest in
-`.github/workflows/ci.yml` (all its Fedora jobs), `fuzz.yml`, `sanitizers.yml`, `packaging.yml` and `packaging/flatpak/build.sh`, `DENY_VERSION` and `DENY_SHA256` in the `deny` job of `ci.yml`,
+in `.github/workflows/ci.yml` (jobs `deny` and `zizmor`) and `deny.yml`, the Fedora 44 digest in
+`.github/workflows/ci.yml` (all its Fedora jobs), `fuzz.yml`, `sanitizers.yml`, `packaging.yml` and `packaging/flatpak/build.sh`, the cargo-deny
+version and SHA-256 in `.github/scripts/deny-setup.sh`,
 the rustup-init version and SHA-256 in `.github/scripts/rust-setup.sh`, and `RUST_STABLE`
 in `ci.yml`.

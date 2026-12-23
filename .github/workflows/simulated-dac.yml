@@ -1,7 +1,9 @@
-# Simulated DAC (#7). snd-aloop on the Ubuntu runners stands in for a DAC: PCM up to
+# Simulated DAC (#7). snd-aloop stands in for a DAC: PCM up to
 # 768 kHz, DoP from DSD64 to DSD256, and native DSD at rates the driver accepts.
 # Capture is compared with the bytes written. A rate the driver refuses at or under
 # 768 kHz fails the job.
+# The runners' own kernels are built without sound, so the test runs in a small virtual
+# machine with Ubuntu's generic kernel (.github/scripts/loopback-vm.sh).
 # Not on pull requests. The organisation shares a small runner pool, so this stays
 # nightly and manual. See docs/dac-matrix.md.
 name: simulated-dac
@@ -21,7 +23,6 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUST_STABLE: 1.100.0
-  DSDAMP_ALOOP: "1"
 
 jobs:
   loopback:
@@ -31,17 +32,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        include:
+          - {runner: ubuntu-24.04, qemu: qemu-system-x86}
+          - {runner: ubuntu-24.04-arm, qemu: qemu-system-arm}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: ALSA loopback
+      - name: Packages (ALSA library, virtual machine)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config
-          sudo modprobe snd-aloop
-          aplay -l
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev pkg-config libasound2-data busybox-static cpio kmod zstd "$QEMU"
+          # KVM on the x86_64 runners. The aarch64 ones have none and emulate.
+          if [ -e /dev/kvm ]; then sudo chmod 0666 /dev/kvm; fi
+        env:
+          QEMU: ${{ matrix.qemu }}
       - name: Rust
         run: |
           rustup toolchain install "$RUST_STABLE" --profile minimal
@@ -52,4 +58,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           prefix-key: v0-simdac
       - name: Loopback matrix
-        run: cargo test -p dsdamp-endpoint --locked --lib loopback -- --nocapture
+        run: |
+          set -o pipefail
+          test_bin=$(cargo test -p dsdamp-endpoint --locked --lib --no-run \
+            --message-format=json-render-diagnostics |
+            jq -r 'select(.reason == "compiler-artifact" and .profile.test) | .executable // empty')
+          .github/scripts/loopback-vm.sh "$test_bin"
