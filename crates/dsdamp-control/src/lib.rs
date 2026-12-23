@@ -34,6 +34,7 @@ pub use dsdamp_engine::source::{Container, Encoding, TrackInfo};
 pub use dsdamp_engine::{Error, Result};
 pub use dsdamp_sink::pcm::Visualiser;
 
+mod conns;
 pub mod mpd;
 pub mod remote;
 

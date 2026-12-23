@@ -57,6 +57,22 @@ fn a_client_adds_a_library_file_and_another_client_sees_the_change() -> Result<(
     Ok(())
 }
 
+/// A page in this machine's browser can send a request to the loopback interface.
+#[test]
+fn a_web_page_cannot_send_commands_in_a_request_body() -> Result<(), Box<dyn std::error::Error>> {
+    let session = Arc::new(Mutex::new(Session::start(outputs::null())?));
+    let server = MpdServer::spawn(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), Arc::clone(&session), None)?;
+    let mut page = dial(server.local_addr())?;
+    page.write_all(b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 9\r\n\r\nsetvol 1\n")?;
+    let mut answer = String::new();
+    let _ = page.read_to_string(&mut answer);
+    assert_eq!(answer, "OK MPD 0.21.0\n");
+    let mut client = dial(server.local_addr())?;
+    let _ = read_line(&mut client)?;
+    assert!(round(&mut client, "status")?.contains("volume: 100\n"));
+    Ok(())
+}
+
 fn dial(addr: SocketAddr) -> std::io::Result<TcpStream> {
     let stream = TcpStream::connect(addr)?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;

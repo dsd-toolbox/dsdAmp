@@ -32,6 +32,8 @@ client needs the address.
 `--output` chooses where this machine plays. The default is the null output, the same stand-in
 as the tests. `--output system` uses the system output. Neither is a real-DAC check.
 
+`--headless` runs the listener as [a daemon](daemon.md): no terminal, until SIGINT or SIGTERM.
+
 `dsdamp-cli remote --addr HOST:PORT --code CODE` sends the same keys as `play`.
 `dsdamp-cli remotes` lists advertisements for two seconds.
 
@@ -57,10 +59,23 @@ The JSON object has an `op` field:
 | `bye` | client to listener | The client is done. |
 
 An unpaired client has five seconds to pair. Four bad codes on one connection close it. Eight
-bad codes on the listener pause pairing for five seconds. A command before pairing is rejected.
+bad codes on the listener pause pairing for five seconds, and each further eight for twice as
+long as before, up to five minutes, until a client pairs. A paired client is not affected. A
+command before pairing is rejected.
 
-The secret is 32 random bytes, hex-encoded. The listener remembers 32 of them. A wrong secret
+The secret is 32 random bytes, hex-encoded. The listener remembers the 32 newest until it stops.
+A wrong secret
 is treated as unpaired, so the client can still present the code.
+
+The connection is not encrypted. The code and the secret can be read by anyone who can read the
+traffic, so use a network you trust, an SSH tunnel or a VPN.
+
+A listener serves 8 connections at once. It drops one that does not take its data within five
+seconds. A paired connection that has been silent for 30 seconds gets a `position` event, so
+one whose client lost its network is found and closed.
+
+A paired client names files on the playing machine, and can play any regular file the player's
+user can read. A named pipe or a device is refused.
 
 ## Older and newer peers
 
@@ -131,5 +146,5 @@ version) and `name`. It does not have the pairing code or the secret.
 ## Not in this version
 
 The full-screen terminal UI does not drive this transport yet. `remote` is the command-line
-keys only. A security review of the parser is still open. A listen on a real DAC is still
+keys only. A listen on a real DAC is still
 issue #7.

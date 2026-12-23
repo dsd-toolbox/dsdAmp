@@ -5,6 +5,7 @@ use super::io::{read_frames, write_frame};
 use super::pair::Pairing;
 use super::wire::{Frame, Notice, Snapshot, WIRE_API, WireCmd, to_command};
 use super::{Error, Result};
+use crate::conns::{ACCEPT_RETRY, Conns, WRITE_WAIT, wake};
 use crate::{Event, Session};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -21,6 +22,9 @@ const PAIR_WAIT: Duration = Duration::from_secs(5);
 const APPLY: Duration = Duration::from_millis(250);
 /// Bad codes on one connection before it is closed.
 const ATTEMPTS: u8 = 4;
+/// How long a paired connection may stay silent before the listener sends the position. A
+/// client that lost its network never closes; the write is what finds out, and frees its slot.
+const HEARTBEAT: Duration = Duration::from_secs(30);
 
 struct Hub {
     seq: AtomicU64,
@@ -89,7 +93,7 @@ impl Hub {
 
 struct Shared {
     stop: Arc<AtomicBool>,
-    session: Mutex<Session>,
+    session: Arc<Mutex<Session>>,
     pairing: Pairing,
     hub: Hub,
     active: AtomicUsize,
@@ -112,7 +116,7 @@ pub struct RemoteServer {
     stop: Arc<AtomicBool>,
     accept: Option<JoinHandle<()>>,
     fanout: Option<JoinHandle<()>>,
-    joins: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    conns: Arc<Conns>,
     _advertiser: Option<Advertiser>,
 }
 
@@ -134,17 +138,27 @@ impl RemoteServer {
         pairing: Pairing,
         advertise: Option<&str>,
     ) -> Result<RemoteServer> {
+        RemoteServer::spawn_shared(addr, Arc::new(Mutex::new(session)), pairing, advertise)
+    }
+
+    /// [`Self::spawn`] for a session another listener serves too ([`crate::mpd::MpdServer`]).
+    pub fn spawn_shared(
+        addr: SocketAddr,
+        session: Arc<Mutex<Session>>,
+        pairing: Pairing,
+        advertise: Option<&str>,
+    ) -> Result<RemoteServer> {
         let listener = TcpListener::bind(addr)?;
         let local = listener.local_addr()?;
         let advertiser = match advertise {
             Some(name) => Some(Advertiser::start(name, local.port())?),
             None => None,
         };
-        let snap = Snapshot::from_state(&session.state());
+        let snap = Snapshot::from_state(&lock(&session).state());
         let stop = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(Shared {
             stop: Arc::clone(&stop),
-            session: Mutex::new(session),
+            session,
             pairing,
             hub: Hub::new(snap),
             active: AtomicUsize::new(0),
@@ -155,19 +169,19 @@ impl RemoteServer {
             .name("dsdamp-remote-events".to_owned())
             .spawn(move || fanout(events, fanout_shared))
             .map_err(Error::Io)?;
-        let joins = Arc::new(Mutex::new(Vec::new()));
+        let conns = Arc::new(Conns::default());
         let accept_shared = Arc::clone(&shared);
-        let accept_joins = Arc::clone(&joins);
+        let accept_conns = Arc::clone(&conns);
         let accept = std::thread::Builder::new()
             .name("dsdamp-remote-accept".to_owned())
-            .spawn(move || accept_loop(listener, accept_shared, accept_joins))
+            .spawn(move || accept_loop(&listener, &accept_shared, &accept_conns))
             .map_err(Error::Io)?;
         Ok(RemoteServer {
             local,
             stop,
             accept: Some(accept),
             fanout: Some(fanout),
-            joins,
+            conns,
             _advertiser: advertiser,
         })
     }
@@ -181,16 +195,14 @@ impl RemoteServer {
 impl Drop for RemoteServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        let _ = TcpStream::connect_timeout(&self.local, Duration::from_millis(200));
+        wake(self.local);
         if let Some(thread) = self.accept.take() {
             let _ = thread.join();
         }
         if let Some(thread) = self.fanout.take() {
             let _ = thread.join();
         }
-        for thread in lock(&self.joins).drain(..) {
-            let _ = thread.join();
-        }
+        self.conns.close();
     }
 }
 
@@ -207,7 +219,7 @@ fn fanout(events: Receiver<Event>, shared: Arc<Shared>) {
     }
 }
 
-fn accept_loop(listener: TcpListener, shared: Arc<Shared>, joins: Arc<Mutex<Vec<JoinHandle<()>>>>) {
+fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>, conns: &Conns) {
     loop {
         if shared.stop.load(Ordering::Relaxed) {
             break;
@@ -217,15 +229,16 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>, joins: Arc<Mutex<Vec<
                 if shared.stop.load(Ordering::Relaxed) {
                     break;
                 }
-                spawn_conn(stream, &shared, &joins);
+                spawn_conn(stream, shared, conns);
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
+            // A peer that is already gone, or no free descriptor: neither ends the listener.
+            Err(_) => std::thread::sleep(ACCEPT_RETRY),
         }
     }
 }
 
-fn spawn_conn(stream: TcpStream, shared: &Arc<Shared>, joins: &Mutex<Vec<JoinHandle<()>>>) {
+fn spawn_conn(stream: TcpStream, shared: &Arc<Shared>, conns: &Conns) {
     let prev = shared.active.fetch_add(1, Ordering::Relaxed);
     if prev >= MAX_CONN {
         shared.active.fetch_sub(1, Ordering::Relaxed);
@@ -234,7 +247,7 @@ fn spawn_conn(stream: TcpStream, shared: &Arc<Shared>, joins: &Mutex<Vec<JoinHan
     let events = shared.hub.subscribe();
     let shared = Arc::clone(shared);
     let on_fail = Arc::clone(&shared);
-    let handle = std::thread::Builder::new().name("dsdamp-remote-conn".to_owned()).spawn(move || {
+    let served = conns.serve("dsdamp-remote-conn", stream, move |stream| {
         let conn = Conn {
             stream,
             dec: super::wire::Decoder::new(),
@@ -242,16 +255,14 @@ fn spawn_conn(stream: TcpStream, shared: &Arc<Shared>, joins: &Mutex<Vec<JoinHan
             detailed: false,
             attempts: 0,
             started: std::time::Instant::now(),
+            last_sent: std::time::Instant::now(),
             events,
         };
         conn.run(&shared);
         shared.active.fetch_sub(1, Ordering::Relaxed);
     });
-    match handle {
-        Ok(thread) => lock(joins).push(thread),
-        Err(_) => {
-            on_fail.active.fetch_sub(1, Ordering::Relaxed);
-        }
+    if served.is_err() {
+        on_fail.active.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -263,6 +274,7 @@ struct Conn {
     detailed: bool,
     attempts: u8,
     started: std::time::Instant,
+    last_sent: std::time::Instant,
     events: Receiver<Notice>,
 }
 
@@ -270,13 +282,16 @@ impl Conn {
     fn run(mut self, shared: &Shared) {
         let _ = self.stream.set_nodelay(true);
         let _ = self.stream.set_read_timeout(Some(Duration::from_millis(200)));
-        let _ = self.stream.set_write_timeout(Some(PAIR_WAIT));
+        let _ = self.stream.set_write_timeout(Some(WRITE_WAIT));
         let mut scratch = [0u8; 8192];
         loop {
             if shared.stop.load(Ordering::Relaxed) || (!self.authed && self.started.elapsed() > PAIR_WAIT) {
                 break;
             }
-            let _ = self.flush_events();
+            // A failed write may have sent half a frame, so the connection can't go on.
+            if self.flush_events().and_then(|()| self.heartbeat(shared)).is_err() {
+                break;
+            }
             match read_frames(&mut self.stream, &mut self.dec, &mut scratch) {
                 Ok(frames) if frames.is_empty() => continue,
                 Ok(frames) => {
@@ -370,13 +385,26 @@ impl Conn {
         Ok(())
     }
 
+    fn heartbeat(&mut self, shared: &Shared) -> Result<()> {
+        if !self.authed || self.last_sent.elapsed() < HEARTBEAT {
+            return Ok(());
+        }
+        let position = lock(&shared.session).state().position;
+        match Notice::from_event(&Event::Position(position)) {
+            Some(event) => self.send(&Frame::Event { event }),
+            None => Ok(()),
+        }
+    }
+
     fn reject(&mut self, why: &str) -> Result<bool> {
         self.send(&Frame::Reject { why: why.to_owned() })?;
         Ok(true)
     }
 
     fn send(&mut self, frame: &Frame) -> Result<()> {
-        write_frame(&mut self.stream, frame)
+        write_frame(&mut self.stream, frame)?;
+        self.last_sent = std::time::Instant::now();
+        Ok(())
     }
 }
 

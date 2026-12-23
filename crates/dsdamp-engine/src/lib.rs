@@ -28,6 +28,7 @@ pub mod player;
 pub mod playlist_file;
 mod queue;
 pub mod readahead;
+mod regular;
 pub mod renderer;
 pub mod resample;
 pub mod sacd;

@@ -70,6 +70,7 @@ pub fn is_playlist(path: &Path) -> bool {
 pub fn read(path: &Path, limits: Limits) -> Result<PlaylistFile> {
     let kind = Kind::from_path(path)
         .ok_or_else(|| Error::Unsupported(format!("not a playlist: {}", path.display())))?;
+    crate::regular::check(path)?;
     let len = std::fs::metadata(path)?.len();
     if len > limits.bytes as u64 {
         return Err(Error::Unsupported(format!("playlist larger than {} bytes", limits.bytes)));

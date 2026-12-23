@@ -23,6 +23,11 @@ a URI from another machine. An OpenHome renderer is a later piece of work.
 null output, the same stand-in as the tests. `--output system` uses the system output. Neither
 is a real-DAC check. The greeting is `OK MPD 0.21.0`. `commands` lists what is implemented.
 
+The protocol has no pairing: whoever reaches the address controls the player, so leave it on the
+loopback interface. [The daemon](daemon.md) serves it beside the paired transport with
+`serve --mpd`, on a loopback address only. A line that starts an HTTP request closes the
+connection, so a web page open on this machine can't send commands in a request body.
+
 The command prints `listen` and, when `--root` is set, `library`. Type `q` to stop.
 
 ## Commands

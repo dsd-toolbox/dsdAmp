@@ -344,6 +344,7 @@ pub fn open(path: &Path) -> Result<Box<dyn Source>> {
 }
 
 fn sniff(path: &Path) -> Result<Container> {
+    crate::regular::check(path)?;
     let mut magic = [0u8; 4];
     File::open(path)?.read_exact(&mut magic).map_err(|e| {
         if e.kind() == std::io::ErrorKind::UnexpectedEof {

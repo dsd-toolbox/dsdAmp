@@ -126,6 +126,7 @@ pub fn parse_track_ref(path: &Path) -> Option<(PathBuf, SacdArea, u32)> {
 
 /// Opens a SACD image file through `scarletbook`.
 fn open_disc(path: &Path) -> Result<Disc<BufReader<File>>> {
+    crate::regular::check(path)?;
     let file = File::open(path)?;
     Disc::open(BufReader::new(file))
         .map_err(|e| Error::Unsupported(format!("not a playable SACD ISO ({}): {e}", path.display())))
