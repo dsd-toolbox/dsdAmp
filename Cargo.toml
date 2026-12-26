@@ -56,19 +56,19 @@ rustls = { version = "0.23.49", default-features = false, features = ["ring", "s
 serde_json = "1"
 mdns-sd = { version = "0.23.1", default-features = false }
 # AirPlay 1 (RAOP) handshake and frame encryption (1.85-compatible RustCrypto releases).
-aes = "0.8.4"
+aes = "0.9.2"
 base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
-cbc = { version = "0.1.2", default-features = false, features = ["alloc"] }
+cbc = { version = "0.2.1", default-features = false, features = ["alloc"] }
 rsa = { version = "0.9.10", default-features = false, features = ["std", "u64_digit", "sha1", "getrandom"] }
-sha1 = { version = "0.10.6", default-features = false }
+sha1 = { version = "0.11.0", default-features = false }
 dsdamp-skin = { path = "crates/dsdamp-skin" }
 # Skins (dsdamp-skin): BMP/PNG sheets in zip archives (read by its own bounded reader), text.
 image = { version = "0.25.9", default-features = false, features = ["bmp", "png"] }
 # Same release as png (image) uses, so the tree keeps one.
-miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 serde = { version = "1.0.230", features = ["derive"] }
 # Tokens for the control transport. 0.2.17 is already in the tree (transitive).
-getrandom = "0.2.17"
+getrandom = "0.4.4"
 skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
 ab_glyph_rasterizer = "0.1.10"
 
